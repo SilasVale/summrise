@@ -69,6 +69,12 @@
 .app .live-dot{display:inline-flex; align-items:center; gap:4px; font-size:10px; font-weight:600; color:#0f7a4c; background:var(--green-soft); border:1px solid #cdecdd; padding:2px 7px; border-radius:999px}
 .app .live-dot i{width:5px; height:5px; border-radius:50%; background:#18a05f}
 .app .ops-sub{padding:0 4px; margin:5px 0 11px; font-size:11.5px; color:var(--muted); overflow-wrap:anywhere}
+.app .ops-quota{display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 8px; margin:-4px 4px 10px; font-size:10px; line-height:1.45; color:var(--muted)}
+.app .ops-quota .quota-count{font-weight:600; color:var(--ink2); font-variant-numeric:tabular-nums}
+.app .ops-quota[data-lf-session-quota-state="near"] .quota-count{color:#7a4a00}
+.app .ops-quota[data-lf-session-quota-state="full"] .quota-count{color:#8f2a20}
+.app .ops-quota .quota-note{color:var(--muted)}
+.app .ops-quota[data-lf-session-quota-state="near"] .quota-note{color:#7a4a00}
 .app .chips{display:flex; gap:6px; padding:0 2px 11px}
 .app .chip{font-size:11px; font-weight:500; color:var(--muted); border:1px solid var(--line); background:#fff; border-radius:999px; padding:4px 9px; white-space:nowrap}
 .app .chip.on{background:#121318; color:#fff; border-color:#121318; font-weight:600}

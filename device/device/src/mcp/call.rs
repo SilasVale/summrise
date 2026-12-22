@@ -534,7 +534,10 @@ impl DeviceServer {
                 subject
             };
             approval_handled = true;
-            let created = match self.begin_auto_task(&scope_input, now_ms).await {
+            let created = match self
+                .begin_auto_task(&scope_input, now_ms, resolution.supersede_auto.as_ref())
+                .await
+            {
                 Ok(task) => task,
                 Err(refusal) => {
                     if !auto_call_started {
@@ -571,6 +574,7 @@ impl DeviceServer {
             task_guard = Some(TaskCallGuard::new(&self.txns, &task.txn));
             resolution.task = Some(task.clone());
             resolution.auto_task = false;
+            resolution.supersede_auto = None;
             resolution.candidate = Some(task.txn.clone());
             resolution.counted = Some(task.txn.clone());
             resolution.carried = Some(task.txn.clone());

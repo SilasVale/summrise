@@ -969,6 +969,54 @@ describe("Option D workbench on the local page", () => {
 
 });
 
+describe("task session quota in the ops sidebar", () => {
+  const quotaTask = (now: number, origin: "auto" | "api", count: number) => {
+    const base = autoFixture(now);
+    const sessions = Array.from({ length: count }, (_, index) => ({
+      id: `quota-session-${index}`,
+      kind: "terminal",
+      tool: "terminal.create",
+      state: "open",
+      started_at_ms: now - 5_000
+    }));
+    return { ...base.task, origin, session_limit: 128, sessions };
+  };
+
+  it("shows the live count, warns near the limit and says an auto task rotates", async () => {
+    const now = Date.now();
+    const task = quotaTask(now, "auto", 103);
+    seed("task-auto");
+    makeWorkbench({ tasks: [task], details: { "task-auto": { task, calls: [] } }, pending: [] });
+    vi.stubGlobal("EventSource", FakeSource);
+    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
+    await waitFor(() => expect(document.querySelector('[data-lf-session-quota="true"]')).toBeTruthy(), { timeout: 4_000 });
+    const quota = document.querySelector('[data-lf-session-quota="true"]')!;
+    expect(quota.getAttribute("data-lf-session-quota-state")).toBe("near");
+    expect(quota.textContent ?? "").toContain("会话 103/128");
+    expect(quota.textContent ?? "").toContain("下一次会话调用将自动转到新任务");
+    expect(document.querySelector("[data-lf-session-quota-full]")).toBeNull();
+  });
+
+  it("at the limit shows the full notice with an end entry for an explicit task", async () => {
+    const now = Date.now();
+    const task = quotaTask(now, "api", 128);
+    seed("task-auto");
+    makeWorkbench({ tasks: [task], details: { "task-auto": { task, calls: [] } }, pending: [] });
+    vi.stubGlobal("EventSource", FakeSource);
+    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
+    await waitFor(() => expect(document.querySelector("[data-lf-session-quota-full]")).toBeTruthy(), { timeout: 4_000 });
+    const quota = document.querySelector('[data-lf-session-quota="true"]')!;
+    expect(quota.getAttribute("data-lf-session-quota-state")).toBe("full");
+    expect(quota.textContent ?? "").toContain("会话 128/128");
+    const full = document.querySelector("[data-lf-session-quota-full]")!;
+    expect(full.textContent ?? "").toContain("会话配额已满");
+    expect(full.textContent ?? "").toContain("结束此任务后再开始新任务");
+    fireEvent.click(full.querySelector("[data-lf-session-quota-end]")!);
+    await waitFor(() => expect(document.querySelector("[data-lf-end-dialog]")).toBeTruthy(), { timeout: 4_000 });
+    expect(document.querySelector("[data-lf-end-dialog]")?.textContent ?? "").toContain("结束任务");
+  });
+});
+
 describe("readableArg", () => {
   it("turns JSON and scrubbed call summaries into one bounded human line", () => {
     expect(readableArg('{"text":"npm run build","cwd":"~/summrise-product"}', "", "fallback")).toBe("npm run build");

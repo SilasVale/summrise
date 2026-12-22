@@ -865,7 +865,8 @@ async fn a_worker_limit_refusal_has_no_accepted_answer_no_side_effects_and_one_c
 
     // The production registry cap is 64 live `wait: false` workers. Pin every slot with a run
     // that cannot finish during this test; no test-only knob is added to the device. A task may
-    // attribute at most 32 sessions, so rotate to a fresh task every 16 runs.
+    // attribute at most `MAX_TASK_SESSIONS` sessions; ending every 16 runs keeps this fixture
+    // well under the per-task cap.
     for i in 0..MAX_WORKERS {
         if i > 0 && i % 16 == 0 {
             let ended = call(

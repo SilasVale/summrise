@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 use summrise_core::task::{
     ClientAttribution, Plan, TaskOrigin, TaskState, TaskTextError, MAX_OPEN_TASKS_PER_HOLDER,
-    TASK_IDLE_MAX_MS, TASK_IDLE_MIN_MS, TASK_IDLE_TIMEOUT_MS, TASK_LIST_DEFAULT_LIMIT,
-    TASK_LIST_MAX_LIMIT,
+    MAX_TASK_SESSIONS, TASK_IDLE_MAX_MS, TASK_IDLE_MIN_MS, TASK_IDLE_TIMEOUT_MS,
+    TASK_LIST_DEFAULT_LIMIT, TASK_LIST_MAX_LIMIT,
 };
 use summrise_core::{Holder, TaskId, TxnId, MAX_OPEN_TXNS};
 
@@ -220,6 +220,7 @@ impl Task {
             "plan": self.plan_json(),
             "current_step": self.current_step,
             "sessions": sessions,
+            "session_limit": MAX_TASK_SESSIONS,
             "calls": self.calls,
             "failures": self.failures,
             "refusals": self.refusals,
@@ -270,6 +271,7 @@ impl Task {
             "started_at_ms": self.started_at_ms,
             "last_activity_ms": self.last_activity_ms,
             "sessions": self.sessions.len(),
+            "session_limit": MAX_TASK_SESSIONS,
         });
         if self.is_running() {
             summary["idle_expires_at_ms"] = json!(self.idle_expires_at_ms());
@@ -305,6 +307,7 @@ impl Task {
             "ai_detached": self.ai_detached,
             "plan": self.plan_json(),
             "current_step": self.current_step,
+            "session_limit": MAX_TASK_SESSIONS,
             "started_at_ms": self.started_at_ms,
             "last_activity_ms": self.last_activity_ms,
             "holder_kind": self.effective_holder().kind.as_str(),
@@ -342,6 +345,7 @@ impl Task {
             "refusals": self.refusals,
             "approvals": self.approvals,
             "sessions": self.sessions.len(),
+            "session_limit": MAX_TASK_SESSIONS,
             "duration_ms": self.duration_ms(),
             "holder_kind": self.effective_holder().kind.as_str(),
             "holder_id": self.effective_holder().identity(),
@@ -495,9 +499,11 @@ impl TaskError {
                 "too many working tasks are open on this device and none is idle enough to evict; \
                  end one with `task.end` or wait for idle expiry, then begin again"
             }
-            TaskError::TooManySessions { .. } => {
-                "this task already holds the most sessions it may attribute; end it and begin a \
-                 new one"
+            TaskError::TooManySessions { max } => {
+                return format!(
+                    "{tool}: {code}: this task already holds its {max}-session attribution \
+                     limit; end it and begin a new one"
+                );
             }
         };
         format!("{tool}: {code}: {detail}")

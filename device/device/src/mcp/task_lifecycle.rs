@@ -440,6 +440,9 @@ impl DeviceServer {
         let has_implicit_legacy = legacy_session_txn.is_some() || legacy_device_txn.is_some();
 
         // 5. Choose the task context, or fall to the legacy/page path.
+        // Whether the task below came from the connection/holder-current slot (a bare AI call
+        // that may rotate its full automatic task) rather than an explicit/inherited binding.
+        let mut from_current = false;
         let mut task_id: Option<TaskId> = match (&explicit_task, &inherited_task) {
             (Some(explicit), Some(inherited)) if explicit != inherited => {
                 return Err(ScopeRefusal::mismatch(
@@ -548,7 +551,10 @@ impl DeviceServer {
                             .map(|task| task.id)
                     });
                     match current {
-                        Some(id) => Some(id),
+                        Some(id) => {
+                            from_current = true;
+                            Some(id)
+                        }
                         None => {
                             // A plan step belongs to an existing bound task: without one this
                             // is `plan_step_invalid`, and the call must not auto-create a fresh
@@ -568,6 +574,7 @@ impl DeviceServer {
                                 plan_step: None,
                                 step_title: None,
                                 auto_task: true,
+                                supersede_auto: None,
                             });
                         }
                     }
@@ -620,10 +627,34 @@ impl DeviceServer {
         }
         // A task may attribute at most MAX_TASK_SESSIONS sessions: refuse a call that creates a
         // terminal, browser page or run before the live object exists, rather than creating a
-        // session that cannot be bound to its task.
+        // session that cannot be bound to its task. A bare AI call whose full task is the
+        // holder-current automatic task instead rotates: the old task is retired once this call
+        // has passed authorization/audit preflight, and the call runs in a fresh automatic task.
+        // An explicit `_meta.task`, a named session's task, a paused/handed-over task and a task
+        // with another call in flight keep the refusal below.
         if matches!(name, "terminal.create" | "browser.open" | "runs.exec")
             && task.sessions.len() >= MAX_TASK_SESSIONS
         {
+            if from_current
+                && task.origin == TaskOrigin::Auto
+                && task.state == TaskState::Running
+                && matches!(input.meta.plan_step, PlanStepMeta::Absent)
+                && task.in_flight == 0
+            {
+                return Ok(TxnResolution {
+                    policy,
+                    session: session.clone(),
+                    candidate: None,
+                    counted: None,
+                    carried: None,
+                    explicit: false,
+                    task: None,
+                    plan_step: None,
+                    step_title: None,
+                    auto_task: true,
+                    supersede_auto: Some(task.id.clone()),
+                });
+            }
             return Err(ScopeRefusal::from_task(
                 name,
                 &task,
@@ -719,6 +750,7 @@ impl DeviceServer {
             plan_step,
             step_title,
             auto_task: false,
+            supersede_auto: None,
         })
     }
 
@@ -726,12 +758,49 @@ impl DeviceServer {
     /// it caused. The new task's `task.started` is published only once the call has passed
     /// authorization and its audit begin line is on disk (and never on rollback), so a refused
     /// or malformed call leaves no ghost task or task event.
+    ///
+    /// When `supersede` names the full automatic task this call resolved from, that task is
+    /// retired here (after the call's authorization, schema, audit preflight and approval gate
+    /// passed) with its `task.expired` audit row and event, before the fresh task begins.
     pub(super) async fn begin_auto_task(
         &self,
         input: &ScopeInput<'_>,
         now: i64,
+        supersede: Option<&TaskId>,
     ) -> Result<Task, ScopeRefusal> {
         let name = input.name;
+        if let Some(old_id) = supersede {
+            let reason = format!(
+                "the automatic task reached its {MAX_TASK_SESSIONS}-session limit; the next \
+                 call continues in a new automatic task"
+            );
+            if let Some(retired) =
+                self.txns
+                    .retire_full_auto_task(old_id, input.holder, &reason, now)
+            {
+                let trace = record_task_expiry(&self.audit, &retired, &reason, now).await;
+                // An ended task closes its open browser pages (terminals and runs stay for the
+                // operator); the next task gets fresh browser capacity instead of inheriting
+                // dangling pages bound to an expired task.
+                let _ = self
+                    .close_task_browser_sessions(
+                        &retired.id,
+                        input.holder,
+                        false,
+                        None,
+                        Some(&trace),
+                        "task.expired",
+                    )
+                    .await;
+                let _ = publish_task_event(
+                    self.bus.as_deref(),
+                    "task.expired",
+                    None,
+                    Some(&trace),
+                    retired.ended_event(Some(&reason), Some(&trace)),
+                );
+            }
+        }
         let title = auto_task_title(name, input.arguments);
         match self.txns.begin_task(
             input.holder,
@@ -810,6 +879,7 @@ fn empty_resolution(policy: TxnPolicy, session: Option<SessionRef>) -> TxnResolu
         plan_step: None,
         step_title: None,
         auto_task: false,
+        supersede_auto: None,
     }
 }
 

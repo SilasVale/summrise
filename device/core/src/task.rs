@@ -41,7 +41,10 @@ pub const TASK_IDLE_MAX_MS: i64 = 2 * 60 * 60 * 1000;
 /// Capacity pressure may evict a resting running task only after this much quiet (D9).
 pub const TASK_CAPACITY_EVICT_IDLE_MS: i64 = 5 * 60 * 1000;
 /// Session attributions one task may carry (bounded so a runaway client cannot grow the record).
-pub const MAX_TASK_SESSIONS: usize = 32;
+///
+/// This is a per-task quota, not a per-client one: a bare AI call that needs a new session while
+/// its current automatic task is full rotates to a fresh automatic task (see `task_lifecycle`).
+pub const MAX_TASK_SESSIONS: usize = 128;
 /// `task.list` returns at most this many summaries when no `limit` is given.
 pub const TASK_LIST_DEFAULT_LIMIT: usize = 20;
 /// `task.list` never returns more than this many summaries.

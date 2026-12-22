@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { emptyObserveState } from "./observeState";
 import { defaultTaskRun, runIdFromSessionId, taskRunEntries } from "./taskRuns";
-import type { AiCall, AiTask } from "./localAiModel";
+import { AI_TASK_SESSION_LIMIT, type AiCall, type AiTask } from "./localAiModel";
 import type { ObserveState } from "./observeState";
 
 function call(over: Partial<AiCall>): AiCall {
@@ -48,6 +48,7 @@ function task(over: Partial<AiTask>): AiTask {
     idleExpiresAtMs: null,
     calls: [],
     sessions: [],
+    sessionLimit: AI_TASK_SESSION_LIMIT,
     client: null,
     ...over
   };

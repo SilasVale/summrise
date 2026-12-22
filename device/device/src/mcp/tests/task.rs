@@ -2485,3 +2485,298 @@ async fn operator_end_closes_task_browser_sessions_and_refreshes_task() {
         );
     }
 }
+
+/// A bare session-creating AI call at its automatic task's session cap rotates to a fresh
+/// automatic task instead of failing everyone with `too_many_sessions`; an explicit task at the
+/// same cap keeps the named refusal with the limit, and `task.status` exposes the limit.
+#[tokio::test]
+async fn full_auto_task_rotates_on_next_session_while_explicit_task_refuses_with_limit() {
+    use summrise_core::task::{TaskOrigin, MAX_TASK_SESSIONS};
+
+    let (server, config, bus, _dir) = journaled_server("mcp-task-session-cap-rotation");
+    let caller_device = "a".repeat(64);
+    let holder_id = format!("token:tok-rotate:{caller_device}");
+    let scopes = vec!["terminal.create".to_owned()];
+    let caller = || console_caller(&holder_id, &scopes);
+
+    // 1. A bare fleet-token call begins the automatic task and attaches its created session.
+    let first = raw_call(
+        &server,
+        "terminal.create",
+        json!({ "kind": "pty" }),
+        None,
+        caller(),
+    )
+    .await;
+    assert_eq!(first["result"]["isError"], false, "{first}");
+    let old = server
+        .txns()
+        .tasks()
+        .into_iter()
+        .find(|task| task.origin == TaskOrigin::Auto)
+        .expect("the bare call began an auto task");
+    assert_eq!(old.sessions.len(), 1, "{:?}", old.sessions);
+    let old_holder = old.by.clone();
+
+    // Fill the remaining attribution slots directly on the registry: 127 real terminals are not
+    // needed to prove the cap. The last slot still attaches; one more would be refused.
+    let now = crate::http::now_ms();
+    for index in old.sessions.len()..MAX_TASK_SESSIONS - 1 {
+        server
+            .txns()
+            .attach_session(
+                &old.id,
+                &summrise_core::SessionRef::new(format!("fake-rotate-{index}")),
+                "terminal",
+                "terminal.create",
+                &old_holder,
+                now,
+            )
+            .expect("a fake session attaches up to the cap");
+    }
+    // One of the full task's sessions is an open browser page: retirement must close it like any
+    // ended task (the browser is not live in this fixture, so no launch is attempted).
+    server
+        .txns()
+        .attach_session(
+            &old.id,
+            &summrise_core::SessionRef::new("browser:fake-rotate-page"),
+            "browser",
+            "browser.open",
+            &old_holder,
+            now,
+        )
+        .expect("the browser page session fills the last slot");
+    assert_eq!(
+        server
+            .txns()
+            .task(&old.id)
+            .expect("the full task is retained")
+            .sessions
+            .len(),
+        MAX_TASK_SESSIONS
+    );
+
+    // A malformed session-creating call at the cap is refused before any task work: the full
+    // auto task stays running/current and no task.expired is published.
+    let malformed = raw_call(
+        &server,
+        "terminal.create",
+        json!({ "kind": "pty", "host": "x" }),
+        None,
+        caller(),
+    )
+    .await;
+    assert_eq!(malformed["error"]["code"], -32602, "{malformed}");
+    let old_still = server.txns().task(&old.id).expect("the full task stays");
+    assert_eq!(old_still.state.as_str(), "running");
+    assert_eq!(
+        server.txns().holder_current(&old_holder),
+        Some(old.id.clone()),
+        "the malformed call did not rotate the full task"
+    );
+    assert!(
+        !journal_of(&bus)
+            .iter()
+            .any(|event| event.kind == "task.expired"),
+        "a refused malformed call publishes no task.expired"
+    );
+
+    // 2. The next bare session-creating call retires the full task and continues in a fresh one.
+    let second = raw_call(
+        &server,
+        "terminal.create",
+        json!({ "kind": "pty" }),
+        None,
+        caller(),
+    )
+    .await;
+    assert_eq!(second["result"]["isError"], false, "{second}");
+    let second_answer: Value =
+        serde_json::from_str(text_of(&second)).expect("the second terminal.create answer");
+    let new_session = second_answer["id"].as_str().expect("new session id");
+
+    let old_after = server
+        .txns()
+        .task(&old.id)
+        .expect("the retired auto task stays readable");
+    assert_eq!(old_after.state.as_str(), "expired", "{old_after:?}");
+    assert_eq!(old_after.origin, TaskOrigin::Auto);
+    assert_eq!(old_after.sessions.len(), MAX_TASK_SESSIONS);
+    assert_eq!(
+        old_after.sessions["browser:fake-rotate-page"].state, "closed",
+        "the retired task's open browser page is closed"
+    );
+    assert!(old_after.ended_by.is_none(), "expiry has no human ender");
+    assert!(
+        old_after
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("128-session limit")),
+        "the expiry reason names the limit: {:?}",
+        old_after.reason
+    );
+    let new_id = server
+        .txns()
+        .holder_current(&old_holder)
+        .expect("the fresh auto task is the holder's current task");
+    assert_ne!(new_id, old.id, "the full task is no longer current");
+    let new = server.txns().task(&new_id).expect("the fresh task");
+    assert_eq!(new.origin, TaskOrigin::Auto);
+    assert_eq!(new.state.as_str(), "running");
+    assert_eq!(new.by, old_holder);
+    assert_eq!(
+        new.sessions.len(),
+        1,
+        "only the new call's session is on the new task"
+    );
+    assert_eq!(
+        new.sessions.values().next().expect("one session").id,
+        new_session
+    );
+
+    // 3. The old task's `task.expired` audit row/event precede the fresh `task.started`.
+    let events = journal_of(&bus);
+    let expired_index = events
+        .iter()
+        .position(|event| {
+            event.kind == "task.expired" && event.payload["task_id"] == json!(old.id.as_str())
+        })
+        .expect("the retired task published task.expired");
+    let started_index = events
+        .iter()
+        .position(|event| {
+            event.kind == "task.started" && event.payload["task_id"] == json!(new.id.as_str())
+        })
+        .expect("the fresh task published task.started");
+    assert!(
+        expired_index < started_index,
+        "the old task expires before the fresh task starts: {events:?}"
+    );
+    let closed_index = events
+        .iter()
+        .position(|event| {
+            event.kind == "task.session"
+                && event.payload["task_id"] == json!(old.id.as_str())
+                && event.payload["session_id"] == json!("browser:fake-rotate-page")
+                && event.payload["state"] == "closed"
+        })
+        .expect("the retired task's browser page published a closed task.session");
+    assert!(
+        closed_index < expired_index,
+        "the page closes before the task's task.expired: {events:?}"
+    );
+    assert_eq!(events[closed_index].payload["tool"], "task.expired");
+    let expired = &events[expired_index];
+    assert_eq!(expired.payload["state"], "expired");
+    assert_eq!(expired.payload["sessions"], MAX_TASK_SESSIONS);
+    assert_eq!(expired.payload["session_limit"], MAX_TASK_SESSIONS);
+    assert!(
+        expired.payload["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("128-session limit")),
+        "{}",
+        expired.payload
+    );
+    let started = &events[started_index];
+    assert_eq!(started.payload["origin"], "auto");
+    assert_eq!(started.payload["session_limit"], MAX_TASK_SESSIONS);
+    assert_eq!(started.payload["client_name"], "fleet token");
+    assert!(
+        started.payload.get("txn").is_none(),
+        "task events stay txn-free: {}",
+        started.payload
+    );
+    let lines = audit_lines_of(&config);
+    assert!(
+        lines.iter().any(|line| {
+            line["tool"] == "task.expired"
+                && line["event"] == "begin"
+                && line["task_id"] == json!(old.id.as_str())
+        }),
+        "the retirement left a task.expired audit row: {lines:?}"
+    );
+
+    // 4. An explicit task at the same cap is not rotated: it refuses with the named limit and
+    //    stays running with all its sessions, and `task.status` carries `session_limit`.
+    let begun = raw_call(
+        &server,
+        "task.begin",
+        json!({ "title": "Explicit full task" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let begun: Value = serde_json::from_str(text_of(&begun)).expect("task.begin answer");
+    let explicit_id =
+        summrise_core::TaskId::parse(begun["task_id"].as_str().expect("explicit task id"))
+            .expect("task id parses");
+    let explicit = server.txns().task(&explicit_id).expect("explicit task");
+    for index in 0..MAX_TASK_SESSIONS {
+        server
+            .txns()
+            .attach_session(
+                &explicit_id,
+                &summrise_core::SessionRef::new(format!("fake-explicit-{index}")),
+                "terminal",
+                "terminal.create",
+                &explicit.by,
+                now,
+            )
+            .expect("a fake session attaches to the explicit task");
+    }
+    let tasks_before = server.txns().tasks().len();
+    let refused = raw_call(
+        &server,
+        "terminal.create",
+        json!({ "kind": "pty" }),
+        Some(json!({ "task": explicit_id.as_str() })),
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert_eq!(
+        refused["result"]["structuredContent"]["code"], "too_many_sessions",
+        "{refused}"
+    );
+    assert_eq!(
+        refused["result"]["structuredContent"]["max"], MAX_TASK_SESSIONS,
+        "{refused}"
+    );
+    let refusal_text = refused["result"]["content"][0]["text"]
+        .as_str()
+        .expect("refusal text");
+    assert!(
+        refusal_text.contains(&format!("{MAX_TASK_SESSIONS}-session attribution limit")),
+        "the refusal names the limit and next action: {refusal_text}"
+    );
+    let explicit_after = server
+        .txns()
+        .task(&explicit_id)
+        .expect("the explicit task stays retained");
+    assert_eq!(explicit_after.state.as_str(), "running");
+    assert_eq!(explicit_after.sessions.len(), MAX_TASK_SESSIONS);
+    assert_eq!(
+        server.txns().tasks().len(),
+        tasks_before,
+        "a refused explicit call created no fresh auto task"
+    );
+
+    let status = raw_call(
+        &server,
+        "task.status",
+        json!({ "task_id": explicit_id.as_str() }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(status["result"]["isError"], false, "{status}");
+    let status: Value = serde_json::from_str(text_of(&status)).expect("task.status answer");
+    assert_eq!(status["session_limit"], MAX_TASK_SESSIONS, "{status}");
+    assert_eq!(
+        status["sessions"].as_array().expect("sessions").len(),
+        MAX_TASK_SESSIONS,
+        "{status}"
+    );
+}

@@ -5,6 +5,7 @@ import {
   aiTaskSummaryLine
 } from "./localAiCopy";
 import {
+  AI_TASK_SESSION_LIMIT,
   aiApplyEvent,
   aiApplySnapshot,
   aiApprovalView,
@@ -24,6 +25,7 @@ import {
   aiPendingApprovals,
   aiRecentTasks,
   aiReconnectDelay,
+  aiTaskSessionQuota,
   aiTaskView,
   aiTaskWindows,
   aiWindowForTab,
@@ -92,6 +94,7 @@ function task(patch: Partial<AiTask> = {}): AiTask {
     idleExpiresAtMs: null,
     calls: [],
     sessions: [],
+    sessionLimit: AI_TASK_SESSION_LIMIT,
     client: null,
     ...patch
   };
@@ -782,5 +785,86 @@ describe("AI task auto-follow selection", () => {
     expect(aiNextTaskSelection({ selectedTaskId: "old", state: pinnedEnded, seenActiveTaskIds: ["old"], pinned: true })).toEqual({
       selectedTaskId: "fresh", seenActiveTaskIds: ["fresh"], changed: true
     });
+  });
+});
+
+describe("task session quota", () => {
+  const sessions = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      sessionId: `sess-${index}`,
+      kind: "terminal",
+      tool: "terminal.create",
+      state: "open",
+      startedAtMs: 1_000
+    }));
+
+  it("parses session_limit from task reads and falls back to the default cap", () => {
+    expect(parseAiTask({ task_id: "task-q", session_limit: 200 })!.sessionLimit).toBe(200);
+    expect(parseAiTask({ task_id: "task-q", session_limit: 0 })!.sessionLimit).toBe(AI_TASK_SESSION_LIMIT);
+    expect(parseAiTask({ task_id: "task-q", session_limit: -5 })!.sessionLimit).toBe(AI_TASK_SESSION_LIMIT);
+    expect(parseAiTask({ task_id: "task-q", session_limit: "nope" })!.sessionLimit).toBe(AI_TASK_SESSION_LIMIT);
+    expect(parseAiTask({ task_id: "task-q" })!.sessionLimit).toBe(AI_TASK_SESSION_LIMIT);
+    const doc = parseAiTaskDoc({ task: { task_id: "task-q", sessions: [{ id: "sess-0", kind: "terminal", tool: "terminal.create", state: "open" }], session_limit: 16 } })!;
+    expect(doc.task.sessionLimit).toBe(16);
+    expect(doc.task.sessions).toHaveLength(1);
+  });
+
+  it("reports ok / near / full from the live session count and limit", () => {
+    expect(aiTaskSessionQuota(task({ sessions: sessions(102), sessionLimit: 128 }))).toEqual({ used: 102, limit: 128, state: "ok" });
+    expect(aiTaskSessionQuota(task({ sessions: sessions(103), sessionLimit: 128 }))).toEqual({ used: 103, limit: 128, state: "near" });
+    expect(aiTaskSessionQuota(task({ sessions: sessions(128), sessionLimit: 128 }))).toEqual({ used: 128, limit: 128, state: "full" });
+    expect(aiTaskSessionQuota(task({ sessions: sessions(129), sessionLimit: 128 })).state).toBe("full");
+    expect(aiTaskSessionQuota(task({ sessions: sessions(8), sessionLimit: 10 })).state).toBe("near");
+    expect(aiTaskSessionQuota(task({ sessions: sessions(7), sessionLimit: 10 })).state).toBe("ok");
+    expect(aiTaskSessionQuota(task({ sessions: sessions(10), sessionLimit: 10 })).state).toBe("full");
+    expect(aiTaskSessionQuota(task({ sessions: sessions(1), sessionLimit: 0 }))).toEqual({ used: 1, limit: AI_TASK_SESSION_LIMIT, state: "ok" });
+  });
+
+  it("folds session_limit from task.started and counts live task.session events", () => {
+    let state = aiApplyEvent(
+      emptyAiState(),
+      ev("task.started", { task_id: "task-q", title: "Rotate", origin: "auto", state: "running", started_at_ms: 1_000, session_limit: 10 }),
+      1_000
+    );
+    const started = state.tasks["task-q"]!;
+    expect(started.sessionLimit).toBe(10);
+    expect(aiTaskSessionQuota(started)).toEqual({ used: 0, limit: 10, state: "ok" });
+
+    for (let index = 0; index < 8; index += 1) {
+      state = aiApplyEvent(
+        state,
+        ev("task.session", { task_id: "task-q", session_id: `sess-${index}`, kind: "terminal", tool: "terminal.create", state: "open", started_at_ms: 1_100 + index }),
+        2_000
+      );
+    }
+    expect(aiTaskSessionQuota(state.tasks["task-q"]!)).toEqual({ used: 8, limit: 10, state: "near" });
+
+    // A repeated row updates that session's state instead of adding a second count.
+    state = aiApplyEvent(
+      state,
+      ev("task.session", { task_id: "task-q", session_id: "sess-0", kind: "terminal", tool: "terminal.create", state: "closed", started_at_ms: 1_100 }),
+      2_100
+    );
+    expect(state.tasks["task-q"]!.sessions).toHaveLength(8);
+    expect(aiTaskSessionQuota(state.tasks["task-q"]!).used).toBe(8);
+
+    for (let index = 8; index < 10; index += 1) {
+      state = aiApplyEvent(
+        state,
+        ev("task.session", { task_id: "task-q", session_id: `sess-${index}`, kind: "terminal", tool: "terminal.create", state: "open", started_at_ms: 1_100 + index }),
+        2_200
+      );
+    }
+    expect(aiTaskSessionQuota(state.tasks["task-q"]!)).toEqual({ used: 10, limit: 10, state: "full" });
+  });
+
+  it("keeps the default cap when task.started carries no session_limit", () => {
+    const state = aiApplyEvent(
+      emptyAiState(),
+      ev("task.started", { task_id: "task-old", title: "Older device", origin: "api", state: "running", started_at_ms: 1_000 }),
+      1_000
+    );
+    expect(state.tasks["task-old"]!.sessionLimit).toBe(AI_TASK_SESSION_LIMIT);
+    expect(AI_TASK_SESSION_LIMIT).toBe(128);
   });
 });

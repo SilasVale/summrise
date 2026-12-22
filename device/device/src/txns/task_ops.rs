@@ -692,6 +692,58 @@ impl TxnRegistry {
         true
     }
 
+    /// Retire a full automatic task so its holder's next bare call can continue in a fresh
+    /// automatic task instead of being refused with `too_many_sessions`.
+    ///
+    /// Narrow on purpose: only an `origin=auto` task, running, unpaused, owned by `holder`, with
+    /// no call in flight and at least [`MAX_TASK_SESSIONS`] attributed, is retired. It ends as
+    /// `expired` with `reason` (the caller writes the `task.expired` audit row and event) and any
+    /// holder-current binding is cleared. Any other state returns `None`, so the caller keeps the
+    /// ordinary `too_many_sessions` refusal.
+    ///
+    /// The caller resolved this task from its connection/holder-current slot. The registry does
+    /// not require that mapping here: a stateful `/mcp` connection keeps its current task on the
+    /// session handle, not in the stateless holder-current slot.
+    pub(crate) fn retire_full_auto_task(
+        &self,
+        id: &TaskId,
+        holder: &Holder,
+        reason: &str,
+        at_ms: i64,
+    ) -> Option<Task> {
+        let mut inner = self.lock();
+        let task = inner.tasks.get(id)?.clone();
+        if task.origin != TaskOrigin::Auto
+            || task.state != TaskState::Running
+            || task.paused
+            || task.effective_holder() != holder
+            || task.in_flight != 0
+            || task.sessions.len() < MAX_TASK_SESSIONS
+        {
+            return None;
+        }
+        inner
+            .end_record(
+                &task.txn,
+                &Holder::panel(),
+                TxnState::Aborted,
+                Some(reason),
+                None,
+                at_ms,
+                true,
+            )
+            .ok()?;
+        if let Some(task) = inner.tasks.get_mut(id) {
+            task.state = TaskState::Expired;
+            task.ended_by = None;
+            task.paused = false;
+            task.paused_at_ms = None;
+            task.reason = Some(reason.to_owned());
+        }
+        inner.holder_tasks.retain(|_, current| current != id);
+        inner.tasks.get(id).cloned()
+    }
+
     /// End running tasks whose idle bound has elapsed (paused and `handed_over` are skipped), and
     /// return them for the reaper's audit rows and `task.expired` events.
     ///
@@ -1662,7 +1714,7 @@ mod tests {
         );
         // Handed over: the former AI holder is refused new sessions (`task_handed_over`), while the
         // effective holder (the operator who took over) may continue and attach its own sessions.
-        // Use a fresh task: the cap test above already filled `task`'s 32 session slots.
+        // Use a fresh task: the cap test above already filled the task's session slots.
         let handed = begin(
             &reg,
             &h,
@@ -1702,6 +1754,124 @@ mod tests {
         assert_eq!(
             reg.task(&handed.id).unwrap().sessions["pty-panel"].state,
             "open"
+        );
+    }
+
+    #[test]
+    fn full_auto_task_retires_without_a_holder_current_binding_and_guards_other_states() {
+        let reg = reg();
+        let h = Holder::install();
+        let auto = begin(
+            &reg,
+            &h,
+            "Full auto",
+            None,
+            None,
+            TaskOrigin::Auto,
+            None,
+            1_000,
+        )
+        .unwrap()
+        .task;
+        for i in 0..MAX_TASK_SESSIONS {
+            reg.attach_session(
+                &auto.id,
+                &SessionRef::new(format!("auto-session-{i}")),
+                "terminal",
+                "terminal.create",
+                &h,
+                1_000 + i as i64,
+            )
+            .expect("the auto task accepts sessions up to the cap");
+        }
+        // A stateful `/mcp` connection binds its current task on the session handle, not in the
+        // registry holder-current slot: retirement still has to work for that task.
+        reg.clear_holder_current(&h, &auto.id);
+        assert_eq!(reg.holder_current(&h), None);
+        let retired = reg
+            .retire_full_auto_task(&auto.id, &h, "the automatic task reached its limit", 2_000)
+            .expect("a full auto task retires");
+        assert_eq!(retired.state, TaskState::Expired);
+        assert_eq!(
+            retired.reason.as_deref(),
+            Some("the automatic task reached its limit")
+        );
+        assert!(retired.ended_by.is_none());
+        assert_eq!(retired.sessions.len(), MAX_TASK_SESSIONS);
+        assert!(
+            reg.retire_full_auto_task(&auto.id, &h, "again", 2_001)
+                .is_none(),
+            "an already-retired task retires nothing"
+        );
+
+        // An explicit task at the same cap never auto-retires.
+        let explicit = begin(
+            &reg,
+            &h,
+            "Explicit full",
+            None,
+            None,
+            TaskOrigin::Api,
+            None,
+            3_000,
+        )
+        .unwrap()
+        .task;
+        for i in 0..MAX_TASK_SESSIONS {
+            reg.attach_session(
+                &explicit.id,
+                &SessionRef::new(format!("explicit-session-{i}")),
+                "terminal",
+                "terminal.create",
+                &h,
+                3_000 + i as i64,
+            )
+            .expect("the explicit task accepts sessions up to the cap");
+        }
+        assert!(reg
+            .retire_full_auto_task(&explicit.id, &h, "limit", 4_000)
+            .is_none());
+        assert_eq!(
+            reg.task(&explicit.id).expect("explicit task").state,
+            TaskState::Running
+        );
+
+        // A full auto task with a call in flight stays put until that call finishes.
+        let busy = begin(
+            &reg,
+            &h,
+            "Busy auto",
+            None,
+            None,
+            TaskOrigin::Auto,
+            None,
+            5_000,
+        )
+        .unwrap()
+        .task;
+        for i in 0..MAX_TASK_SESSIONS {
+            reg.attach_session(
+                &busy.id,
+                &SessionRef::new(format!("busy-session-{i}")),
+                "terminal",
+                "terminal.create",
+                &h,
+                5_000 + i as i64,
+            )
+            .expect("the busy auto task accepts sessions up to the cap");
+        }
+        reg.task_call_started(&busy.txn);
+        assert!(
+            reg.retire_full_auto_task(&busy.id, &h, "limit", 6_000)
+                .is_none(),
+            "an in-flight auto task is not retired under the running call"
+        );
+        reg.task_call_finished(&busy.txn);
+        assert_eq!(
+            reg.retire_full_auto_task(&busy.id, &h, "limit", 6_001)
+                .expect("the quiet full auto task retires")
+                .state,
+            TaskState::Expired
         );
     }
 }

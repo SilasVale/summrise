@@ -26,6 +26,7 @@ import {
   aiElapsedClock,
   aiElapsedMs,
   aiLocalToolOf,
+  aiTaskSessionQuota,
   type AiApproval,
   type AiApprovalState,
   type AiCallView,
@@ -1199,6 +1200,7 @@ function DOps(props: DWorkbenchProps) {
   }
 
   const counts = dOpsCounts(view);
+  const quota = aiTaskSessionQuota(task);
   const plan = dPlanDisplay(view);
   const nextNote = dNextStepNote(view);
   const liveText =
@@ -1260,6 +1262,32 @@ function DOps(props: DWorkbenchProps) {
       <div className="ops-sub" data-lf-ops-sub="true">
         {C.taskTitle(task.title || C.untitledTask)} · {view.summary}
       </div>
+      {(task.state === "running" || task.state === "handed_over") && (
+        <div
+          className="ops-quota"
+          data-lf-session-quota="true"
+          data-lf-session-quota-state={quota.state}
+        >
+          <span className="quota-count" data-lf-session-quota-count="true">
+            {C.sessionQuota(quota.used, quota.limit)}
+          </span>
+          {quota.state === "near" && (
+            <span className="quota-note">
+              {task.origin === "auto" ? C.sessionQuotaNearAuto : C.sessionQuotaNearManual}
+            </span>
+          )}
+        </div>
+      )}
+      {(task.state === "running" || task.state === "handed_over") && quota.state === "full" && (
+        <div className="ops-notice quota-full" role="status" data-lf-session-quota-full="true">
+          <b>{task.origin === "auto" ? C.sessionQuotaFullAuto : C.sessionQuotaFullManual}</b>
+          {!props.remote && (
+            <button type="button" data-lf-session-quota-end="true" onClick={props.onOpenEnd}>
+              {C.endTask}
+            </button>
+          )}
+        </div>
+      )}
       {task.aiDetached && task.state === "running" && !props.remote && (
         <div className="ops-notice" data-lf-detached-note="true">{C.detachedNote}</div>
       )}

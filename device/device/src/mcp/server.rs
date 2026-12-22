@@ -127,6 +127,10 @@ pub(crate) struct TxnResolution {
     /// authorization succeeds (never for an unknown tool, denied token, refused audit or
     /// malformed `_meta`), so no ghost task or task event exists for a refused call.
     pub(super) auto_task: bool,
+    /// When a bare AI call needs a new session while its current automatic task is at its
+    /// session cap: that full task, retired after authorization/audit preflight and before the
+    /// fresh automatic task begins. `None` for every other call.
+    pub(super) supersede_auto: Option<summrise_core::TaskId>,
 }
 
 /// What the dispatch path answered, and the journal row the answer belongs to.

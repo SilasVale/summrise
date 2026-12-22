@@ -80,6 +80,10 @@ export const AI_REFUSAL_REASONS: readonly string[] = ["operator_paused", "task_p
 export const AI_FAILURE_REASONS: readonly string[] = ["executed_failure", "arguments", "internal", "timeout"];
 
 export const AI_TITLE_MAX = 200;
+/** Fallback per-task session cap when an older snapshot or event carries no `session_limit`. */
+export const AI_TASK_SESSION_LIMIT = 128;
+/** A task's session quota enters "near" from this share of its limit upward; at the limit it is "full". */
+export const AI_TASK_SESSION_NEAR_RATIO = 0.8;
 export const AI_STEP_MAX = 80;
 export const AI_ARGS_MAX = 200;
 export const AI_RECENT_LIMIT = 5;
@@ -143,6 +147,11 @@ function clientOf(value: unknown): { name: string; version: string } | null {
   const name = aiClampText(value.name, 80);
   if (name === "") return null;
   return { name, version: aiClampText(value.version, 40) };
+}
+
+function sessionLimitOf(value: unknown): number | null {
+  const limit = num(value);
+  return limit !== null && Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : null;
 }
 
 function parsePlan(value: unknown): string[] | null {
@@ -218,8 +227,31 @@ export type AiTask = {
   idleExpiresAtMs: number | null;
   calls: AiCall[];
   sessions: AiTaskSession[];
+  /** The task's per-task session cap, from `session_limit` (fallback 128 for older snapshots). */
+  sessionLimit: number;
   client: { name: string; version: string } | null;
 };
+
+export type AiTaskSessionQuotaState = "ok" | "near" | "full";
+export type AiTaskSessionQuota = {
+  used: number;
+  limit: number;
+  state: AiTaskSessionQuotaState;
+};
+
+/**
+ * The task's session-quota read for the ops sidebar: live session count against the device's
+ * per-task limit. `near` starts at 80% of the limit; `full` at the limit itself, where the next
+ * bare session-creating AI call rotates an automatic task to a fresh one (an explicit task must
+ * be ended and a new one begun).
+ */
+export function aiTaskSessionQuota(task: Pick<AiTask, "sessions" | "sessionLimit">): AiTaskSessionQuota {
+  const limit = sessionLimitOf(task.sessionLimit) ?? AI_TASK_SESSION_LIMIT;
+  const used = task.sessions.length;
+  const state: AiTaskSessionQuotaState =
+    used >= limit ? "full" : used >= Math.ceil(limit * AI_TASK_SESSION_NEAR_RATIO) ? "near" : "ok";
+  return { used, limit, state };
+}
 
 export type AiApproval = {
   approvalId: string;
@@ -383,6 +415,7 @@ export function parseAiTask(value: unknown): AiTask | null {
     idleExpiresAtMs: num(value.idle_expires_at_ms),
     calls,
     sessions,
+    sessionLimit: sessionLimitOf(value.session_limit) ?? AI_TASK_SESSION_LIMIT,
     client
   };
 }
@@ -1211,6 +1244,7 @@ function ensureTask(state: AiState, id: string, raw: AiRawEvent, nowMs: number):
     idleExpiresAtMs: null,
     calls: [],
     sessions: [],
+    sessionLimit: sessionLimitOf(eventField(payload, raw, "session_limit")) ?? AI_TASK_SESSION_LIMIT,
     client: clientOf(eventField(payload, raw, "client")) ?? (text(eventField(payload, raw, "client_name")) !== "" ? { name: aiClampText(eventField(payload, raw, "client_name"), 80), version: aiClampText(eventField(payload, raw, "client_version"), 40) } : null)
   };
 }
@@ -1376,6 +1410,7 @@ export function aiApplyEvent(state: AiState, raw: AiRawEvent | null | undefined,
         detachedAtMs: num(eventField(payload, raw, "detached_at_ms")) ?? base.detachedAtMs,
         lastActivityMs: num(eventField(payload, raw, "last_activity_ms")) ?? num(eventField(payload, raw, "started_at_ms")) ?? base.lastActivityMs,
         idleExpiresAtMs: num(eventField(payload, raw, "idle_expires_at_ms")) ?? base.idleExpiresAtMs,
+        sessionLimit: sessionLimitOf(eventField(payload, raw, "session_limit")) ?? base.sessionLimit,
         client: clientOf(eventField(payload, raw, "client")) ?? base.client
       };
       return putTask(state, task, nowMs);
@@ -1392,7 +1427,8 @@ export function aiApplyEvent(state: AiState, raw: AiRawEvent | null | undefined,
         aiDetached: bool(eventField(payload, raw, "ai_detached")) ?? base.aiDetached,
         detachedAtMs: num(eventField(payload, raw, "detached_at_ms")) ?? base.detachedAtMs,
         lastActivityMs: num(eventField(payload, raw, "last_activity_ms")) ?? base.lastActivityMs,
-        idleExpiresAtMs: num(eventField(payload, raw, "idle_expires_at_ms")) ?? base.idleExpiresAtMs
+        idleExpiresAtMs: num(eventField(payload, raw, "idle_expires_at_ms")) ?? base.idleExpiresAtMs,
+        sessionLimit: sessionLimitOf(eventField(payload, raw, "session_limit")) ?? base.sessionLimit
       };
       return putTask(state, task, nowMs);
     }
