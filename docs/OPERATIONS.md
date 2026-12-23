@@ -4,46 +4,44 @@ The runbook index and the everyday commands: build it, test it, install it, upda
 machine, cut a release. Each heavier operation has its own document, listed at the end. This page
 was moved out of `README.md` so the README can stay a product front page.
 
-> **Current state — 2026-12-22 (v2.2.11 session-cap and automatic-task rotation canary released;
-> hostless cutover live; acceptance unchanged).** `v2.2.11` is the published release and live
-> canary pointer (source `4dd82deb15fd79286eff0ae464c5b269e3d47c22`, tag `v2.2.11`, release `492442036`, source CI
-> `50992982969`, installer `50992983226`; pointer `36b4815dd4b734b1f136aa4e56dba657e98637d0cdd16889cd4c0eb95f9f4e64`,
-> 605 bytes; rollback **2.2.10**, with 2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
-> retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS; see `docs/RELEASE.md`). The hub (`vm2`) runs
-> 2.2.11 as a hostless node: `/health` answers `version: 2.2.11`, `role: node`; group `Local` 3/3
-> online; the static `summrise-hub` binary is 2.2.11; oracle target `100.85.163.159:52635` (was
-> `100.85.163.159:33734`). Own MCP path is `http://127.0.0.1:7737/mcp/all` (standard `tools/list`
-> needs no selector; `tools/call` passes `arguments.device`), the page bridge `POST /api/group/mcp`,
-> and each device's local `/mcp`. 9VH (`C:\Program Files\Summrise`, data
+> **Current state — 2026-12-24 (v2.2.12 Activity-diagnostics and token-scope canary released;
+> hostless cutover live; acceptance unchanged).** `v2.2.12` is the published release and live
+> canary pointer (source `d11e9448a30ed4c10da9b9e6ae21782c8d467989`, tag `v2.2.12`, release `495004146`, source CI
+> `51394587038`, installer `51394601863`; pointer `349f9d66cf862195c6ce00445ffadc21259a4020ce1fd532e39a5a25a719e0da`, 605
+> bytes; rollback **2.2.11**, with 2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained;
+> `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS; see `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.12 as a
+> hostless node: `/health` answers `version: 2.2.12`, `role: node`; group `Local` 3/3 online; the
+> static `summrise-hub` binary is 2.2.12; oracle target `100.85.163.159:49412` (was
+> `100.85.163.159:52635`). Own MCP path is `http://127.0.0.1:7737/mcp/all` (standard `tools/list`
+> needs no selector; `tools/call` passes `arguments.device`), the page bridge
+> `POST /api/group/mcp`, and each device's local `/mcp`. 9VH (`C:\Program Files\Summrise`, data
 > `C:\Program Files\Summrise\data`) and 84T (`E:\Program Files\Summrise`, data
-> `E:\Program Files\Summrise\data`) run 2.2.11; data/ACL preserved and desktop relaunched; both
-> serve the 2.2.11 page (`data-lf-session-quota`, `data-lf-task-run-tabs` and
-> `data-lf-ops-following` present, `/api/panel` 2.2.11) with `previous=2.2.10`. 84T's local broker
+> `E:\Program Files\Summrise\data`) run 2.2.12; data/ACL preserved and desktop relaunched; both
+> serve the 2.2.12 page (`data-lf-group-activity-window`, `data-lf-token-scope` and
+> `data-lf-session-quota` present, `/api/panel` 2.2.12) with `previous=2.2.11`. 84T's local broker
 > is retired (moved to vm2); the vm2 broker 8443 + relay 8444 and the oracle STUN forwarder remain
-> required (attempt A rolled back; **S5.8 not met**), accepted as residual. `console.saisi.online`
-> is static release-artifacts only (`/installers/...`; `/` and `/health` return 404). **2.2.11 is a
-> task/session-cap and automatic-task rotation release:** `MAX_TASK_SESSIONS` is 128; a bare
-> session-creating call on a full current automatic task retires it as `expired` and continues in
-> a fresh automatic task after authorization/schema/audit/approval (browser pages closed;
-> terminals/runs kept); explicit, inherited, paused/handed-over and in-flight tasks keep
-> `too_many_sessions` naming the 128-session limit. `task.status`/`task.list`/task events carry
-> additive `session_limit`; the AI-ops sidebar shows `Sessions N/128`, warns from 80% (103) and at
-> the cap gives a full notice with an end entry. No MCP protocol/tool-profile change or data-layout
-> migration; it carries 2.2.10's call-state labels, 2.2.9's Run-window/AI-ops follow-up and 2.2.8's
-> page-design completion. F1 fixed in 2.2.4 and F4 fixed in 2.2.5; F2 test hardening; **F3 remains
-> open:** Setup's upgrade probe cannot copy the live `chrome-profile` Cookies while the device's
+> required (**S5.8 not met**), accepted as residual. `console.saisi.online` is static
+> release-artifacts only (`/installers/...`; `/` and `/health` return 404). **2.2.12 is a
+> diagnostics and visibility follow-up:** group audit rows add `credential_name`, `error_kind`,
+> `run_id` and `exit_code`; Activity shows duration/token name/failure and refusal reasons and
+> loads older pages through `before_ms`; Access shows token tool scope against the 60-tool default
+> and warns on stale snapshots; new tokens get 60 AI tools without the four internal controls.
+> Existing pre-2.2.12 active tokens (five) keep their snapshots; the two in current use are
+> 57-tool (Access warns; re-mint is operator-paced). No MCP protocol/tool-profile change, data-layout migration, new dependency or
+> DSH restart; 2.2.11's session-cap 128 / auto-task rotation / `Sessions N/128` page work is
+> carried forward. F1 fixed in 2.2.4 and F4 in 2.2.5; F2 test hardening; **F3 remains open:**
+> Setup's upgrade probe cannot copy the live `chrome-profile` Cookies while the device's
 > `chrome-headless-shell.exe` runs (`os error 32`, `current.txt` untouched); upgrade with the
-> browser engine stopped and relaunch the desktop (done for 2.2.11). Acceptance for `R-1`..`R-6`
+> browser engine stopped and relaunch the desktop (done for 2.2.12). Acceptance for `R-1`..`R-6`
 > was executed on 2026-12-20 and the operator signed off at 19:20 CST as **accepted canary, PARTIAL
 > / WAIVED, not a full PASS** (R-3 NOT RUN; S5.2 pilot and R-5 scale waived; R-1 visual/serial
-> waived; topology and lossy rollback residuals accepted); 2.2.11 is a task/session-cap follow-up,
-> not a new acceptance round. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.11-release/EVIDENCE.md`,
-> `/mnt/build/lanes24/lf-evidence/2.2.10-release/EVIDENCE.md`,
-> `/mnt/build/lanes24/lf-evidence/page-design-optimization-20261222/EVIDENCE.md`,
-> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; pre-2.2.11 hub backup at
-> `/var/backups/summrise-pre-2.2.11-20261222T080127Z`. Rollout-created auto tasks were ended after verification (ended 9VH task-4c718d6e44c83388-3d9a39-1 and 84T task-fe209fc2c119e368-23e46d-1 after per-task pause; running_after=[] on both); the
-> cleanup only targeted auto tasks started at/after the rollout cutoff. Sections below dated earlier
-> describe prior records and remain as history.
+> waived; topology and lossy rollback residuals accepted); 2.2.12 is a diagnostics/visibility
+> follow-up, not a new acceptance round. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.12-release/EVIDENCE.md`,
+> `/mnt/build/lanes24/lf-evidence/2.2.11-release/EVIDENCE.md`,
+> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; pre-2.2.12 hub backup at
+> `/var/backups/summrise-pre-2.2.12-20261223T180310Z`. Rollout-created auto tasks were ended after verification (ended 9VH task-4c718d6e44c83388-692ab0-1 and 84T task-fe209fc2c119e368-678283-1 after per-task pause; running_after=[] on both; the hub verification auto task task-a2175256635912aa-e8c680-1 was also paused/ended with running_after=[]); the
+> cleanup only targeted auto tasks started at/after the rollout cutoff. Sections below dated
+> earlier describe prior records and remain as history.
 
 > **Prior state — 2026-12-22 (v2.2.10 call-state label follow-up canary; retained as history).** `v2.2.10` is the published release and live canary
 > pointer (source `45834bde7e512c769e88a6e5f2f1baa802e2a190`, tag `v2.2.10`, release `492187535`, source CI
@@ -741,7 +739,36 @@ unchanged (the QUIC peer pins are untouched); only the broker hop changes.
    ignores it on read but drops it on its next persist. `hub-ceremony.sh --clear-mesh` (hub
    stopped) clears it deliberately.
 
-## The audit log and its rotation
+## Hostless group audit and Activity (current product path)
+
+Under the hostless node (the product path since the 2026-12-20 cutover), group-scope direct-MCP
+calls do **not** write `audit.db`. Each device appends its own rows to
+`<data>/group-audit.jsonl` (one rotated generation, `<data>/group-audit.1.jsonl`, each capped at
+8 MiB; a new line over the cap rotates the current file to `.1` and starts a fresh file). The
+local `events.jsonl` journal is separate: local `/mcp` calls never enter the group audit file, so
+Activity fanout cannot read them. Rows record the caller-side outbound attempt and the target-side
+served row joined by `trace` (target authoritative within a pair), with role, tool, caller/target,
+credential kind/id, holder, session/txn, epoch, duration, status, outcome (`ok`, `error`,
+`refused`, `sent_unacked`, …), a bounded sentence and the 2.2.12 diagnostics: `credential_name`
+(fleet-token display name, never a secret), `error_kind` (closed classification such as
+`executed_failure`, `run_timeout`, `too_many_sessions`, `invalid_params`, `tool_error`), `run_id`
+and `exit_code`. No arguments, command output, bearer token or grant signature is stored.
+
+`GET /api/group/audit?limit=200` fans out over this device and every other canonical member
+(`audit.read`), bounded to 200 rows per member/page and a 5 s overall / 1.5 s per-peer wait.
+The hostless `window` carries `{limit, returned, before_ms, oldest_ms, has_more}`; pass
+`before_ms=<oldest_ms>` to load strictly older rows (the page's `加载更早`), with an exact
+per-store `has_more` and a merged-page check. Unreachable members are labelled and the answer is
+`partial: true`; Activity is advisory, not a complete record. The feed carries group-scope
+direct-MCP call rows only; group/admin/token-lifecycle events are not included, so 群组/接入
+buckets can be empty. The `audit.db` sections below describe the legacy host-mode store kept in
+the tree for history and old-mode tests, not what the hostless hub writes.
+
+## The audit log and its rotation (legacy host mode; retained for history)
+
+> **Legacy host mode only.** The hostless hub does not open this store; its current group audit is
+> `<data>/group-audit.jsonl` above. The `audit.db` record, `/audit/source` and host HTTP read
+> routes below document the retired host-entry path and remain as historical reference.
 
 The group host's audit is **one record, not a set of rotated files**: `<data>/audit.db` (SQLite,
 through `summrise-record`), one row per authenticated action, with `audit.db-wal` and

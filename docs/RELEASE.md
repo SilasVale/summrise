@@ -1,6 +1,54 @@
 # Release status
 
-> **2026-12-22 canary release — v2.2.11 (current).** `v2.2.11` is the published release and
+> **2026-12-24 canary release — v2.2.12 (current).** `v2.2.12` is the published release and
+> live canary pointer: source `main` `d11e9448a30ed4c10da9b9e6ae21782c8d467989`, annotated tag `v2.2.12`, GitHub release
+> `495004146` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.12`, published
+> `2026-12-23T18:02:45Z (02:02:45 CST 2026-12-24)`, prerelease, 22 assets, unsigned R1/D2), source-SHA CI run `51394587038`
+> (attempt 1, all five jobs success; device core 17:28:37–17:45:16Z, Windows lifecycle 17:28:34–17:53:16Z, console web 17:28:33–17:33:36Z) and installer run `51394601863` (attempt 1, all jobs success; Linux hub/broker/relay 17:28:38–17:34:01Z, Windows installer 17:34:05–18:00:19Z; 22 assets). The mirror `/installers/releases/v2.2.12/canary/` is installed and the pointer is
+> `2.2.12` (`349f9d66cf862195c6ce00445ffadc21259a4020ce1fd532e39a5a25a719e0da`, 605 bytes; previous `36b4815dd4b734b1f136aa4e56dba657e98637d0cdd16889cd4c0eb95f9f4e64`; rollback
+> pointer/mirror **2.2.11**, with 2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained;
+> `verify-release` **67 PASS / 0 FAIL, VERDICT=PASS**). **Activity diagnostics and token-scope visibility
+> (driven by the 2.2.11 call logs and a live page review):** group audit rows now carry additive
+> `credential_name` (fleet-token display name, never a secret), `error_kind` (closed words such as
+> `executed_failure`, `run_timeout`, `too_many_sessions`, `invalid_params`, `tool_error`), `run_id`
+> and `exit_code`; the page reads the wire `refusal` field, so `sent_unacked` and `refused` rows
+> show `超时`/`目标不可达`/`tool_not_permitted` instead of a bare label. 群组 · 活动 shows per-row
+> duration, token name (when known), failure exit code/run id, and now loads older pages through
+> `GET /api/group/audit?limit=200&before_ms=` (strict cursor, exact per-member `has_more`, cap note
+> above the list, `加载更早`), while the `任务` bucket is labelled `调用`. Access now shows each
+> token's tool count against the current default, lists missing/extra tools and warns on a stale
+> mint-time scope with re-mint guidance. New fleet tokens without an explicit list get the
+> documented **60 AI tools** excluding the four internal controls (`txn.begin/commit/abort`,
+> `browser.cast`), not all 64; existing tokens keep their signed snapshot and stay valid (all five
+> active tokens minted before 2.2.12 keep their snapshots; the two used by the current AI clients
+> are 57-tool snapshots — missing `task.*` and `browser.click`/`browser.type`, carrying the four
+> internal entries — and the other three are 39/52 tools; none was rotated automatically). **No MCP protocol/tool-profile change, group-state/schema migration, new dependency or
+> DSH restart.** **Verification:** `cargo fmt --check`; clippy on modified crates (`-D warnings`);
+> full device unit suite **2391 passed / 0 failed** (serial, matching CI); page `npm run typecheck`,
+> `TZ=UTC npm test` (**205 files / 4862 passed, 2 expected fail**), `npm run build` and `./scripts/build-web.sh --check`
+> exit 0; real-browser `gate:local` passed all six legs (`local`, `ai`, `layout`, `access`, `remote`, `en`); static gates `check-monolith-ratchet`
+> (Activity/token-scope/query modules split out; caps lowered), `check-architecture`,
+> `check-activity-contract`, `doc-gate-map`, `check-no-console`, `check-brand-assets`,
+> `check-hostless-copy` and `git diff --check` pass. **Rollout:** hub on 2.2.12 `role: node`, oracle
+> forward target `100.85.163.159:52635` → `100.85.163.159:49412`, group `Local` 3/3; 9VH upgraded
+> 2.2.11→2.2.12 (02:04:52–02:05:36 CST, quick start; data 1042 files / 292,144,333 B → 292,441,906 B with ACL unchanged, desktop 5, previous 2.2.11, page/panel 2.2.12 with all new markers); 84T (02:07:07–02:08:54 CST, quick start (one state probe at 02:08:40 saw the service restarting; health reported 2.2.12 at 02:08:54); data 2064 files / 3,168,324,621 B → 3,168,651,527 B with ACL unchanged, desktop 5, previous 2.2.11, page/panel 2.2.12 with all new markers); both preserve data/ACL, relaunch
+> desktop (5 processes), serve the 2.2.12 page (`data-lf-group-activity-window`,
+> `data-lf-token-scope` present) and keep `2.2.11` as previous. **Post-release cleanup:** the
+> device-local cleanup task paused/ended only auto tasks started at/after the rollout cutoff
+> (ended 9VH task-4c718d6e44c83388-692ab0-1 and 84T task-fe209fc2c119e368-678283-1 after per-task pause; running_after=[] on both; the hub verification auto task task-a2175256635912aa-e8c680-1 was also paused/ended with running_after=[]); no MCP target call after cleanup. The pre-2.2.12 hub backup is at `/var/backups/summrise-pre-2.2.12-20261223T180310Z`.
+> **Known limits:** existing live tokens keep their mint-time scope snapshots until re-minted;
+> during a mixed-version rollout a 2.2.12 member's `before_ms` Activity cursor is rejected by a
+> still-2.2.11 peer, so that peer shows partial/unreachable until it upgrades (calls are unaffected;
+> both devices were upgraded before final verification, after which Activity was `partial: false`
+> with 3/3 members); `last_used` remains untracked (Activity is searchable by token name); Activity still carries
+> group-scope direct-MCP call rows only (group/admin/token-lifecycle events are not in the feed);
+> F3 (upgrade probe versus a running browser profile) remains open and the rollout stopped the
+> browser engine first. **Acceptance unchanged from 2026-12-20:** **accepted canary, PARTIAL /
+> WAIVED** (R-3 NOT RUN; waivers in the acceptance report); 2.2.12 is a diagnostics/visibility
+> follow-up, not a new R-1..R-6 round. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.12-release/`
+> (`EVIDENCE.md`, `CLOSEOUT`, `gate-full/`, logs, `windows/`, `investigate/`).
+
+> **Prior state (2026-12-22, v2.2.11 session-cap and automatic-task rotation release; retained as history).** `v2.2.11` is the published release and
 > live canary pointer: source `main` `4dd82deb15fd79286eff0ae464c5b269e3d47c22`, annotated tag `v2.2.11`, GitHub release
 > `492442036` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.11`, published
 > `2026-12-22T08:01:05Z (16:01:05 CST 2026-12-22)`, prerelease, 22 assets, unsigned R1/D2), source-SHA CI run `50992982969`

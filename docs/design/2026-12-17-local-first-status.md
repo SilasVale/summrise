@@ -1,6 +1,30 @@
 # Local-first page and self-hosted group: current status and handoff
 
-> **2026-12-22 session-cap and auto-task rotation release (v2.2.11, current).** `v2.2.11` is
+> **2026-12-24 Activity diagnostics and token-scope release (v2.2.12, current).** `v2.2.12` is
+> published and the live canary pointer: source `main` `d11e9448a30ed4c10da9b9e6ae21782c8d467989`, tag `v2.2.12`, release
+> `495004146` (prerelease, 22 assets, unsigned R1/D2), source CI `51394587038`
+> (attempt 1, all five jobs success; device core 17:28:37–17:45:16Z, Windows lifecycle 17:28:34–17:53:16Z, console web 17:28:33–17:33:36Z), installer `51394601863` (attempt 1, all jobs success; Linux hub/broker/relay 17:28:38–17:34:01Z, Windows installer 17:34:05–18:00:19Z, 22 assets); mirror
+> `/installers/releases/v2.2.12/canary/`; pointer `349f9d66cf862195c6ce00445ffadc21259a4020ce1fd532e39a5a25a719e0da` (605 bytes;
+> previous `36b4815dd4b734b1f136aa4e56dba657e98637d0cdd16889cd4c0eb95f9f4e64`; rollback **2.2.11**, with 2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
+> retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS). **Fix:** group audit rows add
+> `credential_name`, `error_kind`, `run_id`, `exit_code`; the page reads `refusal`, shows
+> duration/token name/failure reasons and loads older Activity pages via `before_ms` (exact
+> `has_more`, cap note at the top, `加载更早`); Access shows per-token tool counts and stale-scope
+> warnings; new tokens default to 60 AI tools without the four internal controls. Existing live
+> tokens (five active; 57-tool `work-dsh-mcp`/`local-dsh-mcp` in current use) keep their signed
+> snapshots and work (not rotated); re-mint when convenient.
+> **No MCP protocol/tool-profile change, group-state/data-layout migration, new dependency or DSH
+> restart.** `cargo fmt --check`, clippy (`-D warnings`), full device unit suite
+> **2391 passed / 0 failed**, `npm run typecheck`, `TZ=UTC npm test` (205 files / 4862 passed, 2 expected fail),
+> `build-web.sh --check`, `gate:local` (passed all six legs (`local`, `ai`, `layout`, `access`, `remote`, `en`)), static gates pass. Hub on 2.2.12
+> `role: node`, oracle target `100.85.163.159:52635` → `100.85.163.159:49412`, group `Local` 3/3;
+> 9VH/84T on 2.2.12 with data/ACL preserved, desktop 5 and `previous=2.2.11`; rollout auto tasks
+> ended by cleanup (ended 9VH task-4c718d6e44c83388-692ab0-1 and 84T task-fe209fc2c119e368-678283-1 after per-task pause; running_after=[] on both; the hub verification auto task task-a2175256635912aa-e8c680-1 was also paused/ended with running_after=[]); pre-2.2.12 hub backup at `/var/backups/summrise-pre-2.2.12-20261223T180310Z`. Acceptance
+> unchanged: **accepted canary, PARTIAL / WAIVED**. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.12-release/` (`EVIDENCE.md`, `CLOSEOUT`, `gate-full/`, logs).
+> The 2.2.11 session-cap follow-up below is retained history.
+
+> **Prior state (2026-12-22, v2.2.11 session-cap and auto-task rotation release; retained as history).** `v2.2.11` is
 > published and the live canary pointer: source `main` `4dd82deb15fd79286eff0ae464c5b269e3d47c22`, tag `v2.2.11`, release
 > `492442036` (prerelease, 22 assets, unsigned R1/D2), source CI `50992982969`
 > (attempt 2, all five jobs success; attempt 1 device core failed on the unrelated m5_drill wait-race flake and the rerun passed), installer `50992983226` (attempt 2, all jobs success; attempt 1 Windows installer failed the authority gate while source CI was not yet green, and reran after source CI passed); mirror

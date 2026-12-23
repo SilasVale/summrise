@@ -40,6 +40,18 @@
 > `/mnt/build/lanes24/lf-evidence/2.2.11-release/` (including `gate-full/`); release state in
 > `docs/RELEASE.md`.
 
+> **2.2.12 follow-up (2026-12-24):** 群组 · 活动 now shows per-row duration, token display name
+> (when the row carries it), failure class/exit code/run id and the transport refusal reason
+> (`已发送，未确认 · 超时`, `已拒绝 · tool_not_permitted`), with the 200-row cap visible above the
+> list and a `加载更早` control that walks older pages via `GET /api/group/audit?limit=200&before_ms=`.
+> The 任务 filter bucket is labelled `调用`/`Calls` (it counts calls). 接入与策略 shows each fleet
+> token's tool count against the current default and warns when a token's mint-time scope snapshot
+> is stale (missing/extra tools), with re-mint guidance; new tokens default to the 60 AI tools
+> without the four internal controls. The Activity source is still group-scope direct-MCP call
+> rows only; group/admin/token-lifecycle events remain absent from the feed. No route or IA
+> change. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.12-release/`; release state in
+> `docs/RELEASE.md`.
+
 ## Decision
 
 The old page put **Machine** in the rail as a six-tab workspace and **Fleet** as a second rail
@@ -178,7 +190,7 @@ them back to a mockup.
 7. **群组 pages are new read-only pages over the same reads.** `DGroupPages.tsx` +
    `groupPageData.ts` replace the reused `DFleet*` bodies inside the inline page. 总览 reads
    proposals + `audit?limit=20`; 机器 reads proposals/recovery/invites (invites only for an admin);
-   活动 reads `audit?limit=200`. The invite link is built only from a live invite that carries a raw
+   活动 reads `audit?limit=200` and can load older pages with `before_ms=` (2.2.12). The invite link is built only from a live invite that carries a raw
    `code` and `invite_hints` (`summrise://join?g=…&i=…&c=…&h=…`); without them the card says so and
    offers no fake link. All writes stay in the existing `DGroupPanel`; nothing here approves,
    pauses, takes over or ends a task. **Audit source limit:** the backend `/api/group/audit` fanout

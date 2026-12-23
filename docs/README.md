@@ -5,7 +5,31 @@ removed the old public-console, hub-entry, 2.1.0 and autonomous-loop records fro
 they remain in **git history** only. When a sentence in an old commit or an external note disagrees
 with these documents, these documents win.
 
-> **2026-12-22 current state (v2.2.11).** `v2.2.11` is the published session-cap and automatic-task
+> **2026-12-24 current state (v2.2.12).** `v2.2.12` is the published Activity-diagnostics and
+> token-scope release and live canary pointer: source `main` `d11e9448a30ed4c10da9b9e6ae21782c8d467989`, tag `v2.2.12`,
+> release `495004146`, source CI `51394587038` (attempt 1, all five jobs success; device core 17:28:37–17:45:16Z, Windows lifecycle 17:28:34–17:53:16Z, console web 17:28:33–17:33:36Z), installer
+> `51394601863` (attempt 1, all jobs success; Linux hub/broker/relay 17:28:38–17:34:01Z, Windows installer 17:34:05–18:00:19Z, 22 assets); pointer `349f9d66cf862195c6ce00445ffadc21259a4020ce1fd532e39a5a25a719e0da` (605
+> bytes; previous `36b4815dd4b734b1f136aa4e56dba657e98637d0cdd16889cd4c0eb95f9f4e64`; rollback **2.2.11**, with 2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
+> also retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS). Group audit rows now carry additive
+> `credential_name`, `error_kind`, `run_id` and `exit_code`; 群组 · 活动 shows durations, token
+> names, failure/refusal reasons and loads older pages through `before_ms` (200-row page cap noted
+> above the list); Access shows token tool scope against the 60-tool default and warns when a
+> token's mint-time snapshot is stale. New tokens get the 60 AI tools without the four internal
+> controls; existing tokens stay valid and are not rotated. No MCP protocol/tool-profile change,
+> group-state/data-layout migration, new dependency or DSH restart. The hub runs 2.2.12
+> `role: node`, group `Local` 3/3; 9VH/84T run 2.2.12 with `<install>\data` preserved, desktop 5 and
+> `previous=2.2.11`. Acceptance for `R-1`..`R-6` remains **accepted as canary, PARTIAL / WAIVED**
+> (R-3 NOT RUN; waivers in `REPORT.md`); 2.2.12 is a diagnostics/visibility follow-up, not a new
+> acceptance round. Known residuals: pre-2.2.12 active fleet tokens (five; the two in current use
+> are 57-tool) keep older scope snapshots (Access warns; re-mint when convenient), `last_used`
+> untracked, `/api/group/audit` still carries
+> call rows only (群组/接入 buckets can be empty), shared workbench/topbar contrast debt, memory
+> timestamps, invite-link raw-code dependency, update-probe ambiguity, unwired drawer `runsCount`,
+> F3 open follow-up; see `RELEASE.md` and the status doc. 2.2.11 and earlier records remain as
+> history. Acceptance report: `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`;
+> 2.2.12 evidence: `/mnt/build/lanes24/lf-evidence/2.2.12-release/`.
+
+> **Prior state (2026-12-22, v2.2.11).** `v2.2.11` is the published session-cap and automatic-task
 > rotation release and live canary pointer: source `main` `4dd82deb15fd79286eff0ae464c5b269e3d47c22`, tag `v2.2.11`,
 > release `492442036`, source CI `50992982969` (attempt 2, all five jobs success; attempt 1 device core failed on the unrelated m5_drill wait-race flake and the rerun passed), installer
 > `50992983226` (attempt 2, all jobs success; attempt 1 Windows installer failed the authority gate while source CI was not yet green, and reran after source CI passed); pointer `36b4815dd4b734b1f136aa4e56dba657e98637d0cdd16889cd4c0eb95f9f4e64` (605

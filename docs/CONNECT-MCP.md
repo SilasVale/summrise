@@ -1,32 +1,39 @@
 # Connecting an AI client
 
-> **2026-12-22 update (current canary `v2.2.11`; rollback `2.2.10`; `2.2.9`, `2.2.8`, `2.2.7`,
-> `2.2.6` and `2.2.5` also retained).** The hostless cutover was executed on 2026-12-20 and the own
-> fleet door is the hostless hub's `http://127.0.0.1:7737/mcp/all` (a fleet token names an explicit
-> machine list). **2.2.11 is a task/session-cap and automatic-task rotation release:** a Task may
-> attribute at most 128 Sessions (was 32); a bare session-creating call on a full current automatic
-> task retires it as `expired` and continues in a fresh automatic task, while explicit/inherited/
-> paused/handed-over/in-flight tasks keep `too_many_sessions` naming the limit. `task.status`,
-> `task.list` summaries and task events now carry additive `session_limit`; the page shows
-> `Sessions N/128` with near/full guidance and an end entry at the cap. No MCP protocol/tool-profile
-> change or data-layout migration. **2.2.10 and 2.2.9 are page-only follow-ups:** 2.2.10 maps an
-> executed failure (`executed_failure` on a live `call.denied`) to `Failed` while approval/policy
-> denials stay `Denied` and pause/end/handover refusals stay `Refused`; 2.2.9 gives one `运行 #N`
-> tab per execution, compact Run tabs, an honest running-call note and newest-first flat AI-ops
-> feeds with top follow. **2.2.8 completed the approved page design. 2.2.7/2.2.6 were page
-> follow-ups; F4 fixed in 2.2.5:** standard MCP `tools/list` cannot carry a machine argument, so a
-> multi-machine token without `arguments.device` lists the gateway's own catalogue when its device
-> is in scope, else the first in-scope machine's; `tools/call` still picks the target with
-> `arguments.device`, now advertised as an `enum` of in-scope machine ids.
-> `params.arguments.device` on `tools/list` still chooses another machine's catalogue. **Routine
-> calls execute by default:** `ask_tools` defaults to empty, so terminal/files/runs/browser calls
-> run without a per-call approval card; token scope / `allow_destructive` remains the authorization
-> gate, an operator-configured `ask_tools` or `browser_actions=ask` still asks on the target local
-> page (`允许一次`/`拒绝`), and every call stays audited and visible. The local page defaults to
-> English with a 中/EN switch. F1 (group/direct call deadline unit mismatch) was fixed in 2.2.4
-> (`c73f1aa6`) and verified on the real 84T gate; F3 is an open follow-up; acceptance was executed
-> on 2026-12-20 and operator-signed as **accepted canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers
-> in `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`). See
+> **2026-12-24 update (current canary `v2.2.12`; rollback `2.2.11`; `2.2.10`, `2.2.9`, `2.2.8`,
+> `2.2.7`, `2.2.6` and `2.2.5` also retained).** The hostless cutover was executed on 2026-12-20 and
+> the own fleet door is the hostless hub's `http://127.0.0.1:7737/mcp/all` (a fleet token names an
+> explicit machine list). **2.2.12 is a diagnostics and visibility follow-up:** group audit rows
+> carry additive `credential_name`, `error_kind`, `run_id` and `exit_code`; Activity shows duration,
+> token name, failure/refusal reasons and run id, and loads older pages through
+> `GET /api/group/audit?limit=200&before_ms=`; Access shows token tool scope against the 60-tool
+> default and warns on stale mint-time snapshots (existing live tokens keep their signed 57-tool
+> snapshots and stay valid; re-mint is operator-paced). New fleet tokens default to the 60 AI tools
+> without the four internal controls. No MCP protocol/tool-profile change, group-state/data-layout
+> migration, new dependency or DSH restart. **2.2.11 (prior) is a task/session-cap and
+> automatic-task rotation release:** a Task may attribute at most 128 Sessions (was 32); a bare
+> session-creating call on a full current automatic task retires it as `expired` and continues in a
+> fresh automatic task, while explicit/inherited/paused/handed-over/in-flight tasks keep
+> `too_many_sessions` naming the limit. `task.status`, `task.list` summaries and task events carry
+> additive `session_limit`; the page shows `Sessions N/128` with near/full guidance and an end entry
+> at the cap. **2.2.10 and 2.2.9 are page-only follow-ups:** 2.2.10 maps an executed failure
+> (`executed_failure` on a live `call.denied`) to `Failed` while approval/policy denials stay
+> `Denied` and pause/end/handover refusals stay `Refused`; 2.2.9 gives one `运行 #N` tab per
+> execution, compact Run tabs, an honest running-call note and newest-first flat AI-ops feeds with
+> top follow. **2.2.8 completed the approved page design. 2.2.7/2.2.6 were page follow-ups; F4
+> fixed in 2.2.5:** standard MCP `tools/list` cannot carry a machine argument, so a multi-machine
+> token without `arguments.device` lists the gateway's own catalogue when its device is in scope,
+> else the first in-scope machine's; `tools/call` still picks the target with `arguments.device`,
+> now advertised as an `enum` of in-scope machine ids. `params.arguments.device` on `tools/list`
+> still chooses another machine's catalogue. **Routine calls execute by default:** `ask_tools`
+> defaults to empty, so terminal/files/runs/browser calls run without a per-call approval card;
+> token scope / `allow_destructive` remains the authorization gate, an operator-configured
+> `ask_tools` or `browser_actions=ask` still asks on the target local page (`允许一次`/`拒绝`), and
+> every call stays audited and visible. The local page defaults to English with a 中/EN switch. F1
+> (group/direct call deadline unit mismatch) was fixed in 2.2.4 (`c73f1aa6`) and verified on the
+> real 84T gate; F3 is an open follow-up; acceptance was executed on 2026-12-20 and operator-signed
+> as **accepted canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers in
+> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`). See
 > `docs/design/2026-12-18-mcp-api.md` §6 and `docs/RELEASE.md`. On `tools/call` pass
 > `arguments.device` alongside the tool arguments; a standard `tools/list` needs no selector. The
 > 2.2.4 and earlier records below are retained as history where they differ.
@@ -457,10 +464,24 @@ remote Tasks read-only and cannot act on them.
   set, destructive consent and optional expiry. Shown once; stored only as a hash; the target
   verifies it from its merged group state on every call. Removing a machine tombstones tokens
   scoped to it; an admin removal or leave advances the token epoch and all old fleet tokens must be
-  re-minted. `last_used` is not tracked per call: Access says "Not tracked — see Activity".
+  re-minted. `last_used` is not tracked per call: Access says "Not tracked — see Activity", and
+  Activity rows can be searched by token name (`credential_name`) when the row was written after
+  2.2.12. **A token's `tools` list is a snapshot from its mint time.** A page-minted token without
+  an explicit list gets the *current default*: the registered AI tools except the four internal
+  controls (`txn.begin`, `txn.commit`, `txn.abort`, `browser.cast`; 60 tools in 2.2.12). When a
+  later release adds tools, older tokens keep their signed snapshot: they still work, and Access
+  shows the token's tool count against the current default plus `missing_tools`, `extra_tools`
+  and a stale-scope warning. Re-mint the token and update the client to pick up newer tools (for
+  example `task.*`); the backend never rewrites an existing token's scope. All five active fleet
+  tokens minted before 2.2.12 are such snapshots: the two used by the current AI clients
+  (`work-dsh-mcp`, `local-dsh-mcp`) have 57 tools (missing `task.*` and
+  `browser.click`/`browser.type`, carrying the four internal entries), while the other three have
+  39 or 52 tools. They remain valid and are deliberately not rotated automatically.
 - **New tokens include `task.*`** (not in the internal control-plane exclusion; exempt from the
-  legacy working-transaction requirement but still subject to the token's `tools` allowlist). Old
-  tokens without `task.*` need not work; no old-token control-plane bypass exists.
+  working-transaction requirement but still subject to the token's `tools` allowlist). Old tokens
+  without `task.*` need not work; no old-token control-plane bypass exists. A new token no longer
+  includes the four internal tools by default (they were never advertised to AI and remain refused
+  on AI doors).
 - **Page caller grant** — internal, short-lived, signed by the caller device for one page
   caller→target call; never an AI credential, never accepted on `/mcp/all`, never shown to the
   operator. A page grant presented to `/mcp/all` is refused.
@@ -551,6 +572,23 @@ that never reached a served target is never reported as a tool result. The calle
 and the target's ingress row join by trace and keep the measured transport outcome; refusal rows
 before a dial record at the caller only. Fleet Activity reads only group-scope rows from reachable
 members (bounded, partial) and is advisory, not a complete record.
+
+**Activity rows and older pages (2.2.12).** Each group-scope row carries `outcome` (`ok`, `error`,
+`refused`, `sent_unacked`, …), `duration_ms`, `refusal` (the transport or policy refusal kind on
+`refused`/`sent_unacked` rows, e.g. `timeout`, `target_unreachable`, `tool_not_permitted`), and
+additive diagnostics: `credential_name` (the fleet token's display name, never a secret),
+`error_kind` (a closed word such as `executed_failure`, `run_timeout`, `too_many_sessions`,
+`invalid_params`, `tool_error`), `run_id` and `exit_code` for `runs.exec`. The page renders
+`失败 · 退出码 N` / `失败 · 超时` / `已发送，未确认 · 超时` / `已拒绝 · <kind>` instead of a
+generic failure, and rows written before 2.2.12 remain readable (they simply lack the new fields).
+`GET /api/group/audit?limit=200` returns the newest page with `window.{limit,returned,before_ms,
+oldest_ms,has_more}`; `before_ms=<oldest_ms>` returns rows **strictly older** than that timestamp,
+so the page's `加载更早` walks backwards without repeating a row. Each member reads at most 200
+rows per page; the merged page is capped at 200 and `has_more` is exact for that member/merged
+page. The Activity source is still direct-MCP call rows only (caller/target/refusal, target
+authoritative within a pair); group/admin/token-lifecycle events are not in the feed, so
+群组/接入 buckets can stay empty. The hostless store is `<data>/group-audit.jsonl` with one
+rotated generation (`group-audit.1.jsonl`, 8 MiB each); local `/mcp` calls never enter it.
 
 ## A fixed DeepSeek Harness configuration
 
