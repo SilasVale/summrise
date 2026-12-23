@@ -7,8 +7,8 @@
 > carry additive `credential_name`, `error_kind`, `run_id` and `exit_code`; Activity shows duration,
 > token name, failure/refusal reasons and run id, and loads older pages through
 > `GET /api/group/audit?limit=200&before_ms=`; Access shows token tool scope against the 60-tool
-> default and warns on stale mint-time snapshots (existing live tokens keep their signed 57-tool
-> snapshots and stay valid; re-mint is operator-paced). New fleet tokens default to the 60 AI tools
+> default and warns on stale mint-time snapshots (existing live tokens keep their mint-time
+> snapshots and stay valid; the two in current use are 57-tool; re-mint is operator-paced). New fleet tokens default to the 60 AI tools
 > without the four internal controls. No MCP protocol/tool-profile change, group-state/data-layout
 > migration, new dependency or DSH restart. **2.2.11 (prior) is a task/session-cap and
 > automatic-task rotation release:** a Task may attribute at most 128 Sessions (was 32); a bare
@@ -587,8 +587,11 @@ so the page's `加载更早` walks backwards without repeating a row. Each membe
 rows per page; the merged page is capped at 200 and `has_more` is exact for that member/merged
 page. The Activity source is still direct-MCP call rows only (caller/target/refusal, target
 authoritative within a pair); group/admin/token-lifecycle events are not in the feed, so
-群组/接入 buckets can stay empty. The hostless store is `<data>/group-audit.jsonl` with one
-rotated generation (`group-audit.1.jsonl`, 8 MiB each); local `/mcp` calls never enter it.
+群组/接入 buckets can stay empty. During a rolling upgrade a 2.2.12 member's paginated
+`audit.read` request (including the default first page) is rejected by a still-2.2.11 peer's older
+`audit.read`, so that peer appears partial/unreachable until it upgrades; calls are unaffected. The
+hostless store is `<data>/group-audit.jsonl` with one rotated generation (`group-audit.1.jsonl`,
+8 MiB each); local `/mcp` calls never enter it.
 
 ## A fixed DeepSeek Harness configuration
 
