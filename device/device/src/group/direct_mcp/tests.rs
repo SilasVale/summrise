@@ -14,8 +14,10 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::admission::{admit_target, AdmissionContext, AdmittedCall};
-use super::audit::{GroupAuditRow, GroupAuditStore, RowFacts, RowRole};
-use super::caller::{activity_audit, call_fleet, call_page};
+use super::audit::{
+    diagnostics_from_response, CallDiagnostics, GroupAuditRow, GroupAuditStore, RowFacts, RowRole,
+};
+use super::caller::{activity_audit, activity_audit_page, call_fleet, call_page};
 use super::exec::{DirectExecutor, DirectTarget, ExecOutcome};
 use super::frame::{
     default_page_holder, sign_page_grant_with_identity, token_hash, DirectCallParams,
@@ -210,12 +212,15 @@ impl DirectExecutor for FakeExecutor {
             } else {
                 "ok"
             };
+            let response = json!({"jsonrpc": "2.0", "id": id, "result": result});
+            let diagnostics = diagnostics_from_response(call.tool.as_deref(), &response);
             ExecOutcome {
-                response: json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                response,
                 session_id: session,
                 txn_id: txn,
                 outcome,
                 refusal: None,
+                diagnostics,
             }
         })
     }
@@ -258,6 +263,10 @@ impl DirectExecutor for FakeExecutor {
                 txn_id: None,
                 outcome: "cancelled",
                 refusal: Some(reason.to_owned()),
+                diagnostics: CallDiagnostics {
+                    error_kind: Some("cancelled".to_owned()),
+                    ..CallDiagnostics::default()
+                },
             }
         })
     }
@@ -736,6 +745,7 @@ async fn fleet_token_via_a_reaches_b_directly_and_the_device_argument_is_strippe
     assert_eq!(b_rows.len(), 1);
     assert_eq!(b_rows[0].credential_kind, "fleet_token");
     assert_eq!(b_rows[0].token_id, id(TOKEN_ID));
+    assert_eq!(b_rows[0].credential_name.as_deref(), Some("work"));
     assert_eq!(
         b_rows[0].holder_id,
         format!("token:{}:{owner}", id(TOKEN_ID))
@@ -744,6 +754,67 @@ async fn fleet_token_via_a_reaches_b_directly_and_the_device_argument_is_strippe
         !format!("{:?}", b_rows[0]).contains(&token),
         "no bearer in audit"
     );
+}
+
+#[tokio::test]
+async fn runs_exec_error_row_carries_diagnostics_and_token_name() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["runs.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+    b.executor.set_result(json!({
+        "content": [{"type": "text", "text": "runs.exec: run run-xyz exited with code 7"}],
+        "isError": true,
+        "structuredContent": {
+            "id": "run-xyz",
+            "exit_code": 7,
+            "timed_out": false,
+            "duration_ms": 42
+        }
+    }));
+
+    let request = tool_call(
+        3,
+        "runs.exec",
+        json!({"device": peer, "command": ["cmd"], "cwd": "."}),
+    );
+    let _ = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &request,
+    )
+    .await
+    .expect("a tool-level error is still an MCP response");
+
+    let b_rows = net.audit(&peer).read_newest(50).await;
+    assert_eq!(b_rows.len(), 1);
+    assert_eq!(b_rows[0].outcome, "error");
+    assert_eq!(b_rows[0].credential_name.as_deref(), Some("work"));
+    assert_eq!(b_rows[0].error_kind.as_deref(), Some("executed_failure"));
+    assert_eq!(b_rows[0].run_id.as_deref(), Some("run-xyz"));
+    assert_eq!(b_rows[0].exit_code, Some(7));
+
+    let activity = activity_audit(net.backend(&owner), 50)
+        .await
+        .expect("activity");
+    let line = &activity["lines"][0];
+    assert_eq!(line["outcome"], "error");
+    assert_eq!(line["credential_name"], "work");
+    assert_eq!(line["error_kind"], "executed_failure");
+    assert_eq!(line["run_id"], "run-xyz");
+    assert_eq!(line["exit_code"], 7);
 }
 
 #[tokio::test]
@@ -1658,6 +1729,75 @@ async fn unreachable_target_is_503_and_the_caller_row_is_sent_unacked() {
     assert_eq!(activity["partial"], true);
     assert_eq!(activity["unreachable"][0]["id"], peer);
     assert_eq!(activity["lines"][0]["outcome"], "sent_unacked");
+}
+
+#[tokio::test]
+async fn activity_page_walks_older_rows_with_a_strict_cursor() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let _b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+
+    for id in [1u64, 2u64] {
+        call_page(
+            net.backend(&owner),
+            Some(net.target(&owner)),
+            None,
+            &peer,
+            &tool_call(id, "files.list", json!({})),
+        )
+        .await
+        .expect("call succeeds");
+    }
+
+    let first = activity_audit_page(net.backend(&owner), 1, None)
+        .await
+        .expect("first page");
+    let first_lines = first["lines"].as_array().expect("lines");
+    assert_eq!(first_lines.len(), 1);
+    assert_eq!(
+        first["window"]["has_more"], true,
+        "one call remains: {first}"
+    );
+    let first_oldest = first["window"]["oldest_ms"].as_u64().expect("oldest_ms");
+    assert_eq!(first_lines[0]["ts_ms"].as_u64(), Some(first_oldest));
+
+    let second = activity_audit_page(net.backend(&owner), 1, Some(first_oldest))
+        .await
+        .expect("second page");
+    let second_lines = second["lines"].as_array().expect("lines");
+    assert_eq!(
+        second_lines.len(),
+        1,
+        "strict cursor returns the older call: {second}"
+    );
+    assert_ne!(second_lines[0]["trace"], first_lines[0]["trace"]);
+    assert!(second_lines[0]["ts_ms"].as_u64().expect("ts") < first_oldest);
+    assert_eq!(
+        second["window"]["has_more"], false,
+        "no older row: {second}"
+    );
+
+    let empty = activity_audit_page(
+        net.backend(&owner),
+        1,
+        Some(second_lines[0]["ts_ms"].as_u64().expect("ts")),
+    )
+    .await
+    .expect("empty page");
+    assert_eq!(empty["lines"].as_array().expect("lines").len(), 0);
+    assert_eq!(empty["window"]["has_more"], false);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2966,6 +3106,7 @@ async fn activity_keeps_a_reused_trace_as_two_calls_and_drops_untrusted_peer_row
             door: "fleet",
             credential_kind: "fleet_token",
             credential_id: &token_record_id,
+            credential_name: None,
             token_id: &token_record_id,
             holder_id: &holder,
             method: "tools/call",
@@ -2977,6 +3118,7 @@ async fn activity_keeps_a_reused_trace_as_two_calls_and_drops_untrusted_peer_row
             status: 200,
             outcome: "ok",
             refusal: None,
+            diagnostics: CallDiagnostics::default(),
             reached: true,
         })
     };
@@ -3372,6 +3514,7 @@ async fn sixteen_member_activity_fans_out_parallel_and_marks_one_slow_peer_parti
             door: "fleet",
             credential_kind: "fleet_token",
             credential_id: &token_record_id,
+            credential_name: None,
             token_id: &token_record_id,
             holder_id: &holder,
             method: "tools/call",
@@ -3383,6 +3526,7 @@ async fn sixteen_member_activity_fans_out_parallel_and_marks_one_slow_peer_parti
             status: 200,
             outcome: "ok",
             refusal: None,
+            diagnostics: CallDiagnostics::default(),
             reached: true,
         })
     };

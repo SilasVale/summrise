@@ -1051,3 +1051,113 @@ describe("read-only boundaries", () => {
     activity.unmount();
   });
 });
+
+describe("DGroupActivity diagnostics and older pages", () => {
+  it("shows token name, duration and failure/denial reasons, then loads an older page", async () => {
+    const ts = NOW_MS;
+    const members = [
+      { id: DEV_A, name: "workshop", reachable: true, rows: 1 },
+      { id: DEV_B, name: "attic", reachable: true, rows: 3 }
+    ];
+    const newest = [
+      auditLine({
+        ts_ms: ts - 1_000,
+        tool: "runs.exec",
+        outcome: "error",
+        device_id: DEV_B,
+        target_device_id: DEV_B,
+        caller_device_id: DEV_B,
+        credential_name: "work-dsh-mcp",
+        error_kind: "executed_failure",
+        run_id: "run-0123456789abcdef",
+        exit_code: 1,
+        duration_ms: 3_400
+      }),
+      auditLine({
+        ts_ms: ts - 2_000,
+        tool: "runs.exec",
+        outcome: "sent_unacked",
+        refusal: "timeout",
+        device_id: DEV_B,
+        target_device_id: DEV_B,
+        caller_device_id: DEV_A,
+        credential_name: "work-dsh-mcp",
+        duration_ms: 8_900
+      }),
+      auditLine({
+        ts_ms: ts - 3_000,
+        tool: "task.end",
+        outcome: "refused",
+        refusal: "tool_not_permitted",
+        device_id: DEV_B,
+        target_device_id: DEV_B,
+        caller_device_id: DEV_A,
+        credential_name: "local-dsh-mcp",
+        duration_ms: 28
+      })
+    ];
+    const older = [
+      auditLine({
+        ts_ms: ts - 10_000,
+        tool: "runs.exec",
+        outcome: "ok",
+        device_id: DEV_B,
+        target_device_id: DEV_B,
+        caller_device_id: DEV_B,
+        credential_name: "work-dsh-mcp",
+        duration_ms: 155_193
+      }),
+      auditLine({
+        ts_ms: ts - 11_000,
+        tool: "runs.exec",
+        outcome: "error",
+        device_id: DEV_B,
+        target_device_id: DEV_B,
+        caller_device_id: DEV_B,
+        credential_name: "work-dsh-mcp",
+        error_kind: "run_timeout",
+        duration_ms: 60_000
+      })
+    ];
+    const initialBody = auditBody(newest, {
+      window: { limit: 200, returned: 200, has_more: true, oldest_ms: ts - 3_000 },
+      members,
+      partial: false,
+      unreachable: []
+    });
+    const olderBody = auditBody(older, {
+      window: { limit: 200, returned: 2, has_more: false, oldest_ms: ts - 11_000 },
+      members,
+      partial: false,
+      unreachable: []
+    });
+    const { calls } = renderPage("activity", {
+      routes: {
+        "GET /api/group/audit?limit=200": () => reply(200, initialBody),
+        [`GET /api/group/audit?limit=200&before_ms=${ts - 3_000}`]: () => reply(200, olderBody)
+      }
+    });
+    await waitForEl("[data-lf-activity-row]");
+
+    const rows = qa("[data-lf-activity-row]");
+    expect(rows).toHaveLength(3);
+    expect(rows[0].textContent).toContain("群组令牌 work-dsh-mcp");
+    expect(rows[0].textContent).toContain("耗时 3.4 s");
+    expect(rows[0].textContent).toContain("运行 …456789abcdef");
+    expect(rows[0].textContent).toContain("失败 · 退出码 1");
+    expect(rows[1].textContent).toContain("已发送，未确认 · 超时");
+    expect(rows[2].textContent).toContain("已拒绝 · tool_not_permitted");
+
+    // The truncation fact is visible above the rows, not only in the foot after 200 rows.
+    expect(q("[data-lf-group-activity-window]").textContent).toContain("还有更早记录");
+    expect(q("[data-lf-group-activity-older]").textContent).toBe("加载更早");
+    fireEvent.click(q("[data-lf-group-activity-older]"));
+    await waitFor(() => expect(qa("[data-lf-activity-row]")).toHaveLength(5));
+    expect(calls.some((call) => call.url === `/api/group/audit?limit=200&before_ms=${ts - 3_000}`)).toBe(true);
+    const loaded = qa("[data-lf-activity-row]");
+    expect(loaded[3].textContent).toContain("耗时 2m 35s");
+    expect(loaded[4].textContent).toContain("失败 · 超时");
+    await waitFor(() => expect(q("[data-lf-group-activity-window]").textContent).toContain("已加载全部 5 条"));
+    expect(document.querySelector("[data-lf-group-activity-older]")).toBeNull();
+  });
+});

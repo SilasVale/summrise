@@ -1082,3 +1082,23 @@
     font-size: 10.5px;
   }
 }
+
+/* Stale token-scope warning and mint-scope note: visible in the token list, not hidden in docs. */
+.app .d-access .d-token-scope-note {
+  margin: 8px 0 10px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: #5f636e;
+}
+
+.app .d-access .d-token-warning {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(194, 65, 12, 0.24);
+  border-radius: 8px;
+  background: #fff8f3;
+  font-size: 11px;
+  line-height: 1.55;
+  color: #8a3400;
+  overflow-wrap: anywhere;
+}

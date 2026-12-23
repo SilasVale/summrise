@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// The default store cap (one rotated generation is kept beside it).
 pub const AUDIT_CAP_BYTES: u64 = 8 * 1024 * 1024;
@@ -83,6 +84,10 @@ pub struct GroupAuditRow {
     pub credential_kind: String,
     #[serde(default)]
     pub credential_id: String,
+    /// Display name of the credential when the row's writer knows it (a fleet token name, never a
+    /// secret). Additive: absent on older rows and on a caller that only has the token hash.
+    #[serde(default)]
+    pub credential_name: Option<String>,
     #[serde(default)]
     pub token_id: String,
     #[serde(default)]
@@ -105,6 +110,18 @@ pub struct GroupAuditRow {
     pub outcome: String,
     #[serde(default)]
     pub refusal: Option<String>,
+    /// Bounded closed classification of a failed call (for example `executed_failure`,
+    /// `run_timeout`, `too_many_sessions`, `tool_error`). Additive; `None` on successes and older
+    /// rows. It never carries a tool payload or a raw error message.
+    #[serde(default)]
+    pub error_kind: Option<String>,
+    /// The `runs.exec` run id when the answer named one (or a retryable execution answer did).
+    #[serde(default)]
+    pub run_id: Option<String>,
+    /// The `runs.exec` process exit code when the answer reported one (`None` for timeouts,
+    /// signals and calls that never started a process).
+    #[serde(default)]
+    pub exit_code: Option<i32>,
     #[serde(default)]
     pub sentence: String,
     #[serde(default)]
@@ -122,6 +139,7 @@ pub struct RowFacts<'a> {
     pub door: &'a str,
     pub credential_kind: &'a str,
     pub credential_id: &'a str,
+    pub credential_name: Option<&'a str>,
     pub token_id: &'a str,
     pub holder_id: &'a str,
     pub method: &'a str,
@@ -133,7 +151,145 @@ pub struct RowFacts<'a> {
     pub status: u16,
     pub outcome: &'a str,
     pub refusal: Option<&'a str>,
+    pub diagnostics: CallDiagnostics,
     pub reached: bool,
+}
+
+/// Bounded diagnostics one response contributes to its audit rows. All fields are additive and
+/// safe to show: a closed kind word, a run id and a process exit code. No arguments or output.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CallDiagnostics {
+    pub error_kind: Option<String>,
+    pub run_id: Option<String>,
+    pub exit_code: Option<i32>,
+}
+
+/// Classify one target response (or a gateway-local failure response) for the audit row.
+///
+/// `runs.exec` reports a nonzero exit code or a killed timeout as a tool-level error carrying the
+/// `ExecResult` in `structuredContent`; a session/rate limit carries `code`; an invalid request is
+/// a JSON-RPC error. The score keeps those distinct instead of collapsing every failure into one
+/// generic "returned an error" row. Successes keep the run id and exit code when present so a
+/// reader can join the row to the run history.
+pub fn diagnostics_from_response(tool: Option<&str>, response: &Value) -> CallDiagnostics {
+    let structured = response
+        .pointer("/result/structuredContent")
+        .and_then(Value::as_object);
+    let run_id = structured
+        .and_then(|object| {
+            object.get("run_id").and_then(Value::as_str).or_else(|| {
+                if tool == Some("runs.exec") {
+                    object.get("id").and_then(Value::as_str)
+                } else {
+                    None
+                }
+            })
+        })
+        .and_then(bounded_diagnostic_text)
+        .map(str::to_owned);
+    let exit_code = structured
+        .and_then(|object| object.get("exit_code"))
+        .and_then(Value::as_i64)
+        .and_then(|code| i32::try_from(code).ok());
+    let is_error = response.get("error").is_some()
+        || response.pointer("/result/isError").and_then(Value::as_bool) == Some(true);
+    if !is_error {
+        return CallDiagnostics {
+            error_kind: None,
+            run_id,
+            exit_code,
+        };
+    }
+    let code = structured
+        .and_then(|object| object.get("code"))
+        .and_then(Value::as_str)
+        .and_then(clean_error_kind);
+    let cancelled = structured
+        .and_then(|object| object.get("cancelled"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    let timed_out = structured
+        .and_then(|object| object.get("timed_out"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    let error_kind = if timed_out {
+        Some("run_timeout".to_owned())
+    } else if cancelled {
+        Some(if code.as_deref() == Some("timeout") {
+            "timeout".to_owned()
+        } else {
+            "cancelled".to_owned()
+        })
+    } else if let Some(code) = code {
+        Some(code)
+    } else if exit_code.is_some_and(|code| code != 0) {
+        Some("executed_failure".to_owned())
+    } else if let Some(rpc) = response
+        .get("error")
+        .and_then(|error| error.get("code"))
+        .and_then(Value::as_i64)
+    {
+        Some(
+            match rpc {
+                -32602 => "invalid_params",
+                -32601 => "unsupported_method",
+                -32603 => "internal_error",
+                -32001 => "denied",
+                _ => "rpc_error",
+            }
+            .to_owned(),
+        )
+    } else {
+        Some("tool_error".to_owned())
+    };
+    CallDiagnostics {
+        error_kind,
+        run_id,
+        exit_code,
+    }
+}
+
+/// A closed, bounded kind word: lowercase ASCII, digits and underscores, at most 64 bytes.
+fn clean_error_kind(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    if trimmed
+        .bytes()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+/// A bounded printable run id (never a command or a free-form message).
+fn bounded_diagnostic_text(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+/// The display name of a fleet-token record from a canonical snapshot, when known and printable.
+pub fn token_display_name(
+    tokens: &[crate::group::fence::TokenRecord],
+    token_id: &str,
+) -> Option<String> {
+    if token_id.is_empty() {
+        return None;
+    }
+    tokens
+        .iter()
+        .find(|token| token.id == token_id)
+        .map(|token| token.name.trim().to_owned())
+        .filter(|name| {
+            !name.is_empty() && name.chars().count() <= 80 && !name.chars().any(char::is_control)
+        })
 }
 
 /// Bound one stored text field and strip control characters (newlines/tabs/ANSI) so a row is
@@ -178,6 +334,7 @@ impl GroupAuditRow {
             door: stored_text(facts.door, 32),
             credential_kind: stored_text(facts.credential_kind, 32),
             credential_id: stored_text(facts.credential_id, 256),
+            credential_name: stored_opt(facts.credential_name, 80),
             token_id: stored_text(facts.token_id, 128),
             holder_id: stored_text(facts.holder_id, 256),
             method,
@@ -189,6 +346,9 @@ impl GroupAuditRow {
             status: facts.status,
             outcome,
             refusal,
+            error_kind: stored_opt(facts.diagnostics.error_kind.as_deref(), 64),
+            run_id: stored_opt(facts.diagnostics.run_id.as_deref(), 128),
+            exit_code: facts.diagnostics.exit_code,
             sentence,
             reached: facts.reached,
         }
@@ -213,7 +373,7 @@ impl GroupAuditRow {
     /// A stable identity for one served row, used to collapse duplicate fanout copies only.
     fn fingerprint(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.role.as_str(),
             self.trace,
             self.caller_device_id,
@@ -228,6 +388,12 @@ impl GroupAuditRow {
             self.status,
             self.outcome,
             self.refusal.as_deref().unwrap_or(""),
+            self.error_kind.as_deref().unwrap_or(""),
+            self.run_id.as_deref().unwrap_or(""),
+            self.exit_code
+                .map(|code| code.to_string())
+                .unwrap_or_default(),
+            self.credential_name.as_deref().unwrap_or(""),
             self.duration_ms,
         )
     }
@@ -262,6 +428,18 @@ impl GroupAuditRow {
             && (self.trace.is_empty() || hex32(&self.trace))
             && self.caller.len() <= 128
             && self.caller.starts_with("group:")
+            && self.credential_name.as_deref().is_none_or(|name| {
+                name.len() <= 256
+                    && !name.chars().any(char::is_control)
+                    && name.chars().count() <= 80
+            })
+            && self
+                .error_kind
+                .as_deref()
+                .is_none_or(|kind| clean_error_kind(kind).as_deref() == Some(kind))
+            && self.run_id.as_deref().is_none_or(|id| {
+                id.len() <= 128 && !id.is_empty() && !id.chars().any(char::is_control)
+            })
             && self.holder_id.len() <= 256
             && self.credential_id.len() <= 256
             && self.token_id.len() <= 128
@@ -277,7 +455,7 @@ impl GroupAuditRow {
             )
             && matches!(
                 self.outcome.as_str(),
-                "ok" | "error" | "refused" | "timeout" | "sent_unacked"
+                "ok" | "error" | "refused" | "timeout" | "cancelled" | "sent_unacked"
             )
             && matches!(self.door.as_str(), "page" | "fleet")
             && matches!(self.credential_kind.as_str(), "page_grant" | "fleet_token")
@@ -409,8 +587,44 @@ impl GroupAuditStore {
 
     /// Read this device's newest group-scope rows, newest first, bounded to `limit` (≤200).
     /// Malformed or foreign-scope lines are skipped; a missing file is an empty list.
+    #[allow(dead_code)] // retained for callers/tests that need only the newest page
     pub async fn read_newest(&self, limit: usize) -> Vec<GroupAuditRow> {
+        self.read_newest_before(limit, None).await
+    }
+
+    /// Read the newest group-scope rows **older than `before_ms`** (exclusive), newest first,
+    /// bounded to `limit` (≤200). `None` starts at the newest row. A page reader walks older
+    /// pages by passing the oldest `ts_ms` it already holds; the strict bound avoids repeating a
+    /// row at the page edge. Malformed or foreign-scope lines are skipped.
+    pub async fn read_newest_before(
+        &self,
+        limit: usize,
+        before_ms: Option<u64>,
+    ) -> Vec<GroupAuditRow> {
+        let (rows, _more) = self.read_page_before(limit, before_ms).await;
+        rows
+    }
+
+    /// One Activity page: the newest `limit` rows (≤200) older than `before_ms`, plus whether
+    /// this store holds at least one more row below the returned page. The reader loads
+    /// `limit + 1` in memory so the page flag is exact; no caller can ask for more than 200
+    /// rows per page.
+    pub async fn read_page_before(
+        &self,
+        limit: usize,
+        before_ms: Option<u64>,
+    ) -> (Vec<GroupAuditRow>, bool) {
         let limit = limit.clamp(1, MAX_ACTIVITY_ROWS);
+        let rows = self.read_rows_before(before_ms).await;
+        let has_more = rows.len() > limit;
+        let mut page = rows;
+        page.truncate(limit);
+        (page, has_more)
+    }
+
+    /// Every retained group-scope row older than `before_ms`, newest first (unbounded; the caller
+    /// truncates one bounded page). Malformed or foreign-scope lines are skipped.
+    async fn read_rows_before(&self, before_ms: Option<u64>) -> Vec<GroupAuditRow> {
         let _guard = self.append_lock.lock().await;
         let mut rows = Vec::new();
         for path in [&self.rotated, &self.path] {
@@ -426,7 +640,7 @@ impl GroupAuditStore {
                 let Ok(row) = serde_json::from_str::<GroupAuditRow>(line) else {
                     continue;
                 };
-                if row.scope == "group" {
+                if row.scope == "group" && before_ms.is_none_or(|before| row.ts_ms < before) {
                     rows.push(row);
                 }
             }
@@ -437,7 +651,6 @@ impl GroupAuditStore {
                 .cmp(&left.ts_ms)
                 .then_with(|| left.trace.cmp(&right.trace))
         });
-        rows.truncate(limit);
         rows
     }
 }
@@ -512,6 +725,7 @@ pub fn merge_rows(rows: Vec<GroupAuditRow>, limit: usize) -> Vec<GroupAuditRow> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn row(role: RowRole, trace: &str, ts: u64, outcome: &str, reached: bool) -> GroupAuditRow {
         GroupAuditRow::new(RowFacts {
@@ -524,6 +738,7 @@ mod tests {
             door: "page",
             credential_kind: "page_grant",
             credential_id: "page:c:h",
+            credential_name: None,
             token_id: "",
             holder_id: "page:c:h",
             method: "tools/call",
@@ -535,6 +750,7 @@ mod tests {
             status: 200,
             outcome,
             refusal: None,
+            diagnostics: CallDiagnostics::default(),
             reached,
         })
     }
@@ -702,6 +918,7 @@ mod tests {
             door: "fleet",
             credential_kind: "fleet_token",
             credential_id: "77",
+            credential_name: None,
             token_id: "77",
             holder_id: &format!("token:77:{caller}"),
             method: "tools/call",
@@ -713,6 +930,7 @@ mod tests {
             status: 200,
             outcome: "ok",
             refusal: None,
+            diagnostics: CallDiagnostics::default(),
             reached: true,
         })
     }
@@ -820,5 +1038,141 @@ mod tests {
         let mut markup = target_row.clone();
         markup.sentence = "ok\n<script>alert(1)</script>".to_owned();
         assert!(!markup.validate_peer_row(&peer, &group));
+    }
+    #[test]
+    fn diagnostics_distinguish_exit_timeout_cap_and_success() {
+        let success = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": {"isError": false, "structuredContent": {"id": "run-ok", "exit_code": 0, "timed_out": false}}
+        });
+        assert_eq!(
+            diagnostics_from_response(Some("runs.exec"), &success),
+            CallDiagnostics {
+                error_kind: None,
+                run_id: Some("run-ok".to_owned()),
+                exit_code: Some(0)
+            }
+        );
+        let failed = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": {"isError": true, "structuredContent": {"id": "run-fail", "exit_code": 7, "timed_out": false}}
+        });
+        assert_eq!(
+            diagnostics_from_response(Some("runs.exec"), &failed),
+            CallDiagnostics {
+                error_kind: Some("executed_failure".to_owned()),
+                run_id: Some("run-fail".to_owned()),
+                exit_code: Some(7)
+            }
+        );
+        let timeout = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": {"isError": true, "structuredContent": {"id": "run-slow", "exit_code": null, "timed_out": true}}
+        });
+        assert_eq!(
+            diagnostics_from_response(Some("runs.exec"), &timeout),
+            CallDiagnostics {
+                error_kind: Some("run_timeout".to_owned()),
+                run_id: Some("run-slow".to_owned()),
+                exit_code: None
+            }
+        );
+        let cap = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": {"isError": true, "structuredContent": {"code": "too_many_sessions", "max": 128}}
+        });
+        assert_eq!(
+            diagnostics_from_response(Some("runs.exec"), &cap),
+            CallDiagnostics {
+                error_kind: Some("too_many_sessions".to_owned()),
+                run_id: None,
+                exit_code: None
+            }
+        );
+        let invalid = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "error": {"code": -32602, "message": "invalid arguments"}
+        });
+        assert_eq!(
+            diagnostics_from_response(Some("runs.exec"), &invalid),
+            CallDiagnostics {
+                error_kind: Some("invalid_params".to_owned()),
+                run_id: None,
+                exit_code: None
+            }
+        );
+        let generic = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": {"isError": true, "content": [{"type": "text", "text": "failed"}]}
+        });
+        assert_eq!(
+            diagnostics_from_response(Some("runs.exec"), &generic),
+            CallDiagnostics {
+                error_kind: Some("tool_error".to_owned()),
+                run_id: None,
+                exit_code: None
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn read_newest_before_walks_older_pages_without_repeating_the_edge() {
+        let dir = std::env::temp_dir().join(format!(
+            "summrise-audit-pages-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let store = GroupAuditStore::new(&dir);
+        for ts in [1_000u64, 2_000, 3_000, 4_000] {
+            store
+                .append(&GroupAuditRow::new(RowFacts {
+                    role: RowRole::Caller,
+                    ts_ms: ts,
+                    trace: &format!("{ts:032x}"),
+                    group_id: &"33".repeat(32),
+                    caller_device_id: &"11".repeat(32),
+                    target_device_id: &"22".repeat(32),
+                    door: "fleet",
+                    credential_kind: "fleet_token",
+                    credential_id: "77",
+                    credential_name: Some("work"),
+                    token_id: "77",
+                    holder_id: "token:77:caller",
+                    method: "tools/call",
+                    tool: Some("runs.exec"),
+                    session_id: None,
+                    txn_id: None,
+                    epoch: 1,
+                    duration_ms: 10,
+                    status: 200,
+                    outcome: "ok",
+                    refusal: None,
+                    diagnostics: CallDiagnostics {
+                        error_kind: None,
+                        run_id: Some(format!("run-{ts}")),
+                        exit_code: Some(0),
+                    },
+                    reached: true,
+                }))
+                .await;
+        }
+        let newest = store.read_newest_before(2, None).await;
+        assert_eq!(
+            newest.iter().map(|row| row.ts_ms).collect::<Vec<_>>(),
+            vec![4_000, 3_000]
+        );
+        let older = store.read_newest_before(2, Some(3_000)).await;
+        assert_eq!(
+            older.iter().map(|row| row.ts_ms).collect::<Vec<_>>(),
+            vec![2_000, 1_000]
+        );
+        assert_eq!(older[0].credential_name.as_deref(), Some("work"));
+        assert_eq!(older[0].run_id.as_deref(), Some("run-2000"));
+        assert_eq!(older[0].exit_code, Some(0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

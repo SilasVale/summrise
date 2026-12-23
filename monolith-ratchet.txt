@@ -132,7 +132,7 @@
 # dial_slot moved to mesh/*.rs; mesh.rs dropped from the list, now below 1500).
 # Follow-up (status doc): split group/host.rs below the new-file limit and drop its cap.
 device/device/src/group/host.rs 1540
-device/device/src/http/group.rs 1270
+device/device/src/http/group.rs 1260
 # Hostless candidate baseline (2026-12-19, Lead-approved for the mcp-ux integration): the hostless
 # slices introduce these new modules above the 1500-line new-file limit. Caps are set at the
 # measured production count (ceil10) at the integration tip, so later work only moves them down;
@@ -144,13 +144,18 @@ device/device/src/http/group.rs 1270
 # the 1500-line limit (observe/mod.rs measured 2026 after the clippy-clean pass). Caps are
 # re-baselined once at the measured production count (ceil10) at the candidate tip; from here they only move down, and splitting the new modules below 1500 is
 # a tracked follow-up, not a release gate.
-device/device/src/group/direct_mcp/caller.rs 2380
-device/device/src/group/hostless/node.rs 6600
+device/device/src/group/direct_mcp/caller.rs 2320
+device/device/src/group/hostless/node.rs 6570
 device/device/src/mcp/call.rs 1720
 device/device/src/mcp/operator.rs 2280
 device/device/src/observe/mod.rs 2030
 device/device/src/group/migration/anchor.rs 1900
 device/device/src/group/migration/bundle.rs 1780
+# 2.2.12 Activity diagnostics and token-scope visibility: the older-page Activity fanout moved
+# out of caller.rs into direct_mcp/activity.rs, the token scope diagnostics moved out of
+# hostless/node.rs into hostless/token_scope.rs, and the /api/group/audit query parser moved out
+# of http/group.rs into http/audit_query.rs. Caps lowered to the measured production counts
+# (ceil10): caller.rs 2380 -> 2320, node.rs 6600 -> 6570, http/group.rs 1270 -> 1260.
 # Capped files (over the 1500 new-file limit when the gate landed):
 device/console-logic/src/lib.rs 8224
 device/device/src/http.rs 500

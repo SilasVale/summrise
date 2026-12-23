@@ -1857,3 +1857,18 @@
     padding: 0;
   }
 }
+
+/* Activity older-page affordance: the truncation fact sits above the rows, not only in the foot. */
+.d-group-window-note {
+  margin: 0 0 10px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--gi-muted);
+}
+
+.d-group-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}

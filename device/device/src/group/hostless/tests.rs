@@ -1319,6 +1319,52 @@ fn invite_and_add_ops(
     (invite, add)
 }
 
+#[tokio::test]
+async fn default_fleet_token_scope_is_the_current_60_tool_ai_surface() {
+    let admin_key = device_key(0x46);
+    let admin_id = fencebuild::device_id_of(&admin_key);
+    let node = make_single("default-fleet-scope", admin_key);
+    node.create("Alpha", &fencebuild::device_id_of(&device_key(0xa3)), None)
+        .await
+        .expect("create");
+    let minted = node
+        .mint_token(&json!({
+            "name": "default-scope",
+            "device_ids": [admin_id.clone()],
+        }))
+        .await
+        .expect("mint default-scope token");
+    let tools: Vec<String> = minted["token_record"]["tools"]
+        .as_array()
+        .expect("token tools in mint response")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        tools.len(),
+        60,
+        "default scope is the 60-tool AI surface: {tools:?}"
+    );
+    assert!(
+        tools.iter().any(|tool| tool == "task.begin"),
+        "task.* is in the new-token default: {tools:?}"
+    );
+    assert!(
+        tools.iter().any(|tool| tool == "browser.click"),
+        "browser.click is in the new-token default"
+    );
+    for internal in ["txn.begin", "txn.commit", "txn.abort", "browser.cast"] {
+        assert!(
+            !tools.iter().any(|tool| tool == internal),
+            "{internal} must not enter a default fleet token"
+        );
+    }
+    // The persisted snapshot carries the same normalized scope.
+    let v = view(&node).await;
+    assert_eq!(v.snapshot.tokens[0].tools, tools);
+}
+
 /// Regression for B4: public `mint_token` → `compact` (the mint folds into F1) → public
 /// `revoke_token`. The revoke used to cite the folded mint as parent, so the reducer marked it
 /// pending while the API reported `state: "applied"` and the token stayed live. The revoke now

@@ -38,11 +38,15 @@ import {
   activityCategory,
   activityCategoryLabel,
   activityCounts,
+  activityErrorDetail,
   activityMachineRows,
   activityOfflineNames,
   activityOutcome,
   activityReachableCount,
+  activityWindowHasMore,
   activityWindowTruncated,
+  formatActivityDuration,
+  shortRunId,
   base64UrlEncodeUtf8,
   buildActivityRows,
   buildInviteUri,
@@ -102,12 +106,16 @@ function auditRow(over: Partial<HostlessAuditRow> = {}): HostlessAuditRow {
     targetDeviceId: DEV_B,
     credentialKind: "fleet_token",
     credentialId: "tok-1",
+    credentialName: null,
     tokenId: "tok-1",
     sessionId: null,
     txnId: null,
     trace: null,
     durationMs: 12,
     refusalKind: null,
+    errorKind: null,
+    runId: null,
+    exitCode: null,
     sentence: "ran a task",
     scope: "group",
     ...over
@@ -286,7 +294,7 @@ describe("activityCategory", () => {
 
   it("labels every filter in both languages", () => {
     expect(activityCategoryLabel("all", tr)).toBe("全部");
-    expect(activityCategoryLabel("task", tr)).toBe("任务");
+    expect(activityCategoryLabel("task", tr)).toBe("调用");
     expect(activityCategoryLabel("group", tr)).toBe("群组");
     expect(activityCategoryLabel("access", tr)).toBe("接入");
     expect(activityCategoryLabel("all", (_zh, en) => en)).toBe("All");
@@ -299,6 +307,116 @@ describe("activityCategory", () => {
     expect(activityOutcome(row({ outcome: "error" }), tr)).toEqual({ text: "失败", tone: "danger" });
     expect(activityOutcome(row({ outcome: "refused", refusalKind: "scope" }), tr)).toEqual({ text: "已拒绝 · scope", tone: "warn" });
     expect(activityOutcome(row({ outcome: "weird-outcome" }), tr)).toEqual({ text: "weird-outcome", tone: "neutral" });
+  });
+});
+
+describe("activity diagnostics and refusal fields", () => {
+  it("parses the hostless refusal field plus new diagnostics and window cursor", () => {
+    const audit = parseHostlessAudit({
+      lines: [
+        {
+          ts_ms: NOW_MS,
+          tool: "runs.exec",
+          outcome: "error",
+          refusal: null,
+          credential_name: "work-dsh-mcp",
+          error_kind: "executed_failure",
+          run_id: "run-abc123",
+          exit_code: 1,
+          duration_ms: 3_400,
+          sentence: "runs.exec returned an error"
+        },
+        {
+          ts_ms: NOW_MS - 1_000,
+          tool: "task.end",
+          outcome: "refused",
+          refusal: "tool_not_permitted",
+          duration_ms: 28
+        }
+      ],
+      window: { limit: 200, returned: 200, before_ms: null, oldest_ms: NOW_MS - 1_000, has_more: true }
+    });
+    expect(audit.lines[0]).toMatchObject({
+      credentialName: "work-dsh-mcp",
+      errorKind: "executed_failure",
+      runId: "run-abc123",
+      exitCode: 1,
+      refusalKind: null
+    });
+    expect(audit.lines[1].refusalKind).toBe("tool_not_permitted");
+    expect(audit.window).toMatchObject({ beforeMs: null, oldestMs: NOW_MS - 1_000, hasMore: true });
+    expect(activityWindowHasMore(audit)).toBe(true);
+  });
+
+  it("keeps a refusal reason, an executed exit code, a timeout and a sent-unacked cause visible", () => {
+    expect(activityOutcome(auditRow({ outcome: "refused", refusalKind: "tool_not_permitted" }), tr)).toEqual({
+      text: "已拒绝 · tool_not_permitted",
+      tone: "warn"
+    });
+    expect(activityOutcome(auditRow({ outcome: "error", errorKind: "executed_failure", exitCode: 1 }), tr)).toEqual({
+      text: "失败 · 退出码 1",
+      tone: "danger"
+    });
+    expect(activityOutcome(auditRow({ outcome: "error", errorKind: "run_timeout" }), tr)).toEqual({
+      text: "失败 · 超时",
+      tone: "danger"
+    });
+    expect(activityOutcome(auditRow({ outcome: "error" }), tr)).toEqual({ text: "失败", tone: "danger" });
+    expect(activityOutcome(auditRow({ outcome: "sent_unacked", refusalKind: "timeout" }), tr)).toEqual({
+      text: "已发送，未确认 · 超时",
+      tone: "warn"
+    });
+    const unacked = auditRow({ outcome: "sent_unacked", tool: "state.get", refusalKind: "target_unreachable" });
+    expect(activityCategory(unacked)).toBe("task");
+  });
+
+  it("formats a duration, shows a token name and adds a short run id only on failures", () => {
+    const ok = buildActivityRows(
+      [
+        auditRow({
+          tsMs: NOW_MS,
+          tool: "runs.exec",
+          outcome: "ok",
+          callerDeviceId: DEV_B,
+          credentialName: "work-dsh-mcp",
+          runId: "run-ok-0123456789abcdef",
+          durationMs: 155_193
+        })
+      ],
+      null,
+      tr,
+      NOW_MS
+    )[0];
+    expect(ok.meta).toEqual(["AI 客户端", "群组令牌 work-dsh-mcp", "耗时 2m 35s"]);
+    expect(ok.runText).toBeNull();
+    expect(ok.outcome).toBe("成功");
+    const failed = buildActivityRows(
+      [
+        auditRow({
+          tsMs: NOW_MS,
+          tool: "runs.exec",
+          outcome: "error",
+          callerDeviceId: DEV_B,
+          credentialName: "work-dsh-mcp",
+          errorKind: "executed_failure",
+          runId: "run-0123456789abcdef",
+          exitCode: 7,
+          durationMs: 3_400
+        })
+      ],
+      null,
+      tr,
+      NOW_MS
+    )[0];
+    expect(failed.meta).toEqual(["AI 客户端", "群组令牌 work-dsh-mcp", "耗时 3.4 s", "运行 …456789abcdef"]);
+    expect(failed.outcome).toBe("失败 · 退出码 7");
+    expect(failed.runText).toBe("…456789abcdef");
+    expect(formatActivityDuration(950)).toBe("950 ms");
+    expect(formatActivityDuration(3_400)).toBe("3.4 s");
+    expect(formatActivityDuration(31_097)).toBe("31.1 s");
+    expect(formatActivityDuration(null)).toBeNull();
+    expect(shortRunId("run-short")).toBe("run-short");
+    expect(activityErrorDetail(auditRow({ errorKind: "too_many_sessions" }), tr)).toBe("会话上限");
   });
 });
 

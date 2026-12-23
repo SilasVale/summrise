@@ -33,6 +33,7 @@ pub mod fencebuild;
 pub mod node;
 pub mod protocol;
 pub mod store;
+mod token_scope;
 
 #[cfg(test)]
 mod tests;

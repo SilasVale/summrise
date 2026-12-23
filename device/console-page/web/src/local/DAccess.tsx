@@ -699,6 +699,7 @@ export function DAccess(props: DAccessProps) {
 
   // ── Tokens ───────────────────────────────────────────────────────────────────────────────
   const tokenRows = tokens !== null ? tokens.tokens.filter((token) => token.kind !== "device") : [];
+  const defaultToolCount = tokens?.defaultToolCount ?? 60;
   const memberNames = useMemo(() => {
     const names = new Map<string, string>();
     for (const member of props.status?.members ?? []) names.set(member.id, member.name || member.id.slice(0, 10));
@@ -1985,6 +1986,12 @@ export function DAccess(props: DAccessProps) {
                   <em>{tr("勾选后令牌可执行破坏性工具；否则敏感调用按目标机器确认策略询问", "When checked, the token can run destructive tools; otherwise sensitive calls follow the target machine's confirmation policy")}</em>
                 </span>
               </label>
+              <p className="d-token-scope-note" data-lf-token-scope-note="true">
+                {tr(
+                  `新令牌使用当前默认工具范围（${defaultToolCount} 个 AI 工具，不含内部 txn/cast 工具）。已签发的令牌是签发时的范围快照，升级后新增的工具（如 task.*）不会自动加入，需要重新签发；旧令牌在替换客户端配置后再撤销。`,
+                  `New tokens get the current default tool scope (${defaultToolCount} AI tools; no internal txn/cast tools). An issued token's scope is a snapshot: tools added by later releases (such as task.*) are not added automatically — re-issue the token, update the client, then revoke the old one.`
+                )}
+              </p>
               <div className="d-access-row">
                 <button type="button" className="d-btn primary" data-lf-token-mint-submit="true" disabled={minting} onClick={() => void submitMint()}>
                   {minting ? tr("正在签发…", "Issuing…") : tr("签发令牌", "Issue token")}
@@ -2009,6 +2016,9 @@ export function DAccess(props: DAccessProps) {
               )}
               {tokenRows.map((token) => {
                 const expired = token.expiresMs !== null && token.expiresMs <= tick;
+                const missingShown = token.missingTools.slice(0, 8);
+                const extraShown = token.extraTools.slice(0, 8);
+                const scopeStaleActive = token.scopeStale && !token.revoked && !expired;
                 return (
                   <div key={token.id} className="d-token-row" data-lf-token-row={token.id} data-lf-token-state={token.revoked ? "revoked" : expired ? "expired" : "active"}>
                     <div className="d-token-main">
@@ -2032,8 +2042,27 @@ export function DAccess(props: DAccessProps) {
                           {tr("有效期：", "Expires: ")}
                           {token.expiresMs !== null ? formatMoment(token.expiresMs) : tr("永久", "Never")}
                         </span>
-                        <span>{tr("最近使用：不逐令牌记录（见 Activity）", "Last used: not tracked per token (see Activity)")}</span>
+                        <span data-lf-token-scope="true" data-lf-token-scope-stale={scopeStaleActive ? "true" : "false"}>
+                          {tr("工具范围：", "Tool scope: ")}
+                          {token.toolCount}
+                          {tokens !== null && tokens.defaultToolCount !== null ? ` / ${tokens.defaultToolCount}` : ""}
+                          {tr(" 个", "")}
+                          {scopeStaleActive
+                            ? tr("（与当前默认范围不同）", " (differs from the current default)")
+                            : ""}
+                        </span>
+                        <span>
+                          {tr("最近使用：不逐令牌记录；可在 Activity 按令牌名搜索", "Last used: not tracked per token; search Activity by token name")}
+                        </span>
                       </div>
+                      {scopeStaleActive && (
+                        <p className="d-token-warning" role="status" data-lf-token-scope-warning={token.id}>
+                          {tr(
+                            `此令牌的签发范围与当前默认范围不同：缺少 ${token.missingTools.length} 个工具${missingShown.length > 0 ? `（${missingShown.join("、")}${token.missingTools.length > missingShown.length ? "…" : ""}）` : ""}；多出 ${token.extraTools.length} 个内部或已移除工具${extraShown.length > 0 ? `（${extraShown.join("、")}${token.extraTools.length > extraShown.length ? "…" : ""}）` : ""}。需要 task.* 或新工具时，请重新签发令牌、更新客户端配置，再撤销此令牌。`,
+                            `This token's scope differs from the current default: ${token.missingTools.length} missing tool(s)${missingShown.length > 0 ? ` (${missingShown.join(", ")}${token.missingTools.length > missingShown.length ? "…" : ""})` : ""} and ${token.extraTools.length} internal or removed tool(s)${extraShown.length > 0 ? ` (${extraShown.join(", ")}${token.extraTools.length > extraShown.length ? "…" : ""})` : ""}. Re-issue the token and update the client before using task.* or another newer tool, then revoke this one.`
+                          )}
+                        </p>
+                      )}
                     </div>
                     <div className="d-token-actions">
                       {confirmRevoke === token.id ? (

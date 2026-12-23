@@ -15,7 +15,10 @@ use serde_json::{json, Value};
 use super::admission::{
     admit_membership, admit_target, parse_epoch_proof, AdmissionContext, AdmittedCall,
 };
-use super::audit::{GroupAuditRow, RowFacts, RowRole};
+use super::audit::{
+    diagnostics_from_response, token_display_name, CallDiagnostics, GroupAuditRow, RowFacts,
+    RowRole,
+};
 use super::frame::{parse_call_params, DirectCallParams, ReplayCache};
 use super::{DirectBackend, DirectError, DirectFuture, DirectHold, DirectStateView};
 use crate::remote::{CallControl, CancelReason};
@@ -100,6 +103,9 @@ pub struct ExecOutcome {
     pub outcome: &'static str,
     /// A closed refusal kind when the execution timed out or was cancelled.
     pub refusal: Option<String>,
+    /// Bounded display/diagnostic facts extracted from the response (`runs.exec` run id, exit
+    /// code, closed error kind). Empty for a transport failure or an answer with none.
+    pub diagnostics: CallDiagnostics,
 }
 
 /// The local execution seam. Production is [`DeviceServerExecutor`] over the device's existing
@@ -175,12 +181,23 @@ impl DirectExecutor for DeviceServerExecutor {
                 None => (response_outcome(&response), None),
             };
             let (session_id, txn_id) = extract_ids(&response, call);
+            let mut diagnostics = diagnostics_from_response(call.tool.as_deref(), &response);
+            if let Some(refusal) = refusal.as_deref() {
+                if diagnostics.error_kind.is_none() {
+                    diagnostics.error_kind = Some(if refusal == "timeout" {
+                        "timeout".to_owned()
+                    } else {
+                        "cancelled".to_owned()
+                    });
+                }
+            }
             ExecOutcome {
                 response,
                 session_id,
                 txn_id,
                 outcome,
                 refusal,
+                diagnostics,
             }
         })
     }
@@ -639,6 +656,7 @@ impl DirectTarget {
                     504,
                     elapsed,
                     now,
+                    &CallDiagnostics::default(),
                 )
                 .await;
                 return Err(DirectError::new(
@@ -660,6 +678,7 @@ impl DirectTarget {
                 200,
                 elapsed,
                 now,
+                &outcome.diagnostics,
             )
             .await;
             return Ok(outcome.response);
@@ -674,6 +693,7 @@ impl DirectTarget {
                 504,
                 elapsed,
                 now,
+                &outcome.diagnostics,
             )
             .await;
             return Err(DirectError::new(
@@ -690,6 +710,8 @@ impl DirectTarget {
             // H1 remote residual: the answer cannot cross one mesh frame. Refuse it compactly
             // here so the gateway relays a structured `answer_too_large` tool error (the target
             // row records the outcome; the tool may have already run).
+            let mut diagnostics = outcome.diagnostics.clone();
+            diagnostics.error_kind = Some("answer_too_large".to_owned());
             self.record_execution_row_with_ids(
                 &admitted,
                 &view,
@@ -700,6 +722,7 @@ impl DirectTarget {
                 outcome.txn_id.as_deref(),
                 duration_ms,
                 now,
+                &diagnostics,
             )
             .await;
             return Ok(Self::target_oversized_answer_inner(
@@ -718,6 +741,7 @@ impl DirectTarget {
             outcome.txn_id.as_deref(),
             duration_ms,
             now,
+            &outcome.diagnostics,
         )
         .await;
         Ok(outcome.response)
@@ -788,10 +812,10 @@ impl DirectTarget {
             DirectError::new("invalid_request", "audit.read params must be one object")
         })?;
         for key in object.keys() {
-            if !matches!(key.as_str(), "group_id" | "limit") {
+            if !matches!(key.as_str(), "group_id" | "limit" | "before_ms") {
                 return Err(DirectError::new(
                     "invalid_request",
-                    "audit.read accepts only group_id and limit",
+                    "audit.read accepts only group_id, limit and before_ms",
                 ));
             }
         }
@@ -803,6 +827,15 @@ impl DirectTarget {
                 .ok_or_else(|| {
                     DirectError::new("invalid_request", "audit.read limit must be a number")
                 })?,
+        };
+        let before_ms = match object.get("before_ms") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_u64().filter(|ms| *ms > 0).ok_or_else(|| {
+                DirectError::new(
+                    "invalid_request",
+                    "audit.read before_ms must be a positive whole millisecond timestamp",
+                )
+            })?),
         };
         let Some(view) = self.backend.view().await else {
             return Err(DirectError::retry(
@@ -826,10 +859,15 @@ impl DirectTarget {
             }
         }
         let _ = started;
-        let rows = self.backend.audit().read_newest(limit).await;
+        let (rows, has_more) = self
+            .backend
+            .audit()
+            .read_page_before(limit, before_ms)
+            .await;
         let rows = serde_json::to_value(&rows).unwrap_or_else(|_| json!([]));
         Ok(json!({
             "rows": rows,
+            "has_more": has_more,
             "observed_ms": self.backend.now_ms(),
         }))
     }
@@ -844,6 +882,7 @@ impl DirectTarget {
         status: u16,
         elapsed: u64,
         now: u64,
+        diagnostics: &CallDiagnostics,
     ) {
         self.record_execution_row_with_ids(
             admitted,
@@ -855,6 +894,7 @@ impl DirectTarget {
             admitted.txn_hint.as_deref(),
             elapsed.max(1),
             now,
+            diagnostics,
         )
         .await;
     }
@@ -871,8 +911,10 @@ impl DirectTarget {
         txn_id: Option<&str>,
         duration_ms: u64,
         now: u64,
+        diagnostics: &CallDiagnostics,
     ) {
         let hold = &admitted.hold;
+        let token_id = admitted.token_id.as_deref().unwrap_or("");
         let row = GroupAuditRow::new(RowFacts {
             role: RowRole::Target,
             ts_ms: now,
@@ -883,7 +925,8 @@ impl DirectTarget {
             door: admitted.door.as_str(),
             credential_kind: admitted.credential_kind,
             credential_id: &admitted.credential_id,
-            token_id: admitted.token_id.as_deref().unwrap_or(""),
+            credential_name: token_display_name(&view.snapshot.tokens, token_id).as_deref(),
+            token_id,
             holder_id: &hold.holder_id(),
             method: &admitted.method,
             tool: admitted.tool.as_deref(),
@@ -894,6 +937,7 @@ impl DirectTarget {
             status,
             outcome,
             refusal,
+            diagnostics: diagnostics.clone(),
             reached: true,
         });
         self.backend.audit().append(&row).await;
@@ -947,6 +991,7 @@ impl DirectTarget {
             door: parsed.door.as_str(),
             credential_kind,
             credential_id: &credential_id,
+            credential_name: None,
             // The matched token id is only known after verification; a refusal before that
             // carries no id (never the bearer).
             token_id: "",
@@ -960,6 +1005,7 @@ impl DirectTarget {
             status: error.http_status(),
             outcome: "refused",
             refusal: Some(&error.code),
+            diagnostics: CallDiagnostics::default(),
             reached: true,
         });
         self.backend.audit().append(&row).await;
@@ -1002,6 +1048,7 @@ impl DirectTarget {
                 door: raw.get("door").and_then(Value::as_str).unwrap_or(""),
                 credential_kind: "",
                 credential_id: "",
+                credential_name: None,
                 token_id: "",
                 holder_id: "",
                 method: "",
@@ -1013,6 +1060,7 @@ impl DirectTarget {
                 status: error.http_status(),
                 outcome: "refused",
                 refusal: Some(&error.code),
+                diagnostics: CallDiagnostics::default(),
                 reached: true,
             });
             self.backend.audit().append(&row).await;

@@ -40,7 +40,6 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::app_state::AppState;
@@ -604,32 +603,18 @@ pub(super) async fn group_fleet(State(app): State<AppState>) -> Response {
     }
 }
 
-#[derive(Deserialize)]
-pub(super) struct AuditQuery {
-    limit: Option<String>,
-}
-
-/// `GET /api/group/audit?limit=`: the host's audit window (`{window,lines,…}`).
+/// `GET /api/group/audit?limit=&before_ms=`: the host's audit window (`{window,lines,…}`).
 pub(super) async fn group_audit(
     State(app): State<AppState>,
-    Query(query): Query<AuditQuery>,
+    Query(query): Query<super::audit_query::AuditQuery>,
 ) -> Response {
-    let limit = match query.limit.as_deref().map(str::trim) {
-        None | Some("") => 50u64,
-        Some(raw) => match raw.parse::<u64>() {
-            Ok(value) => value.clamp(1, 1_000),
-            Err(_) => {
-                return group_error(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_limit",
-                    "limit must be a whole number from 1 to 1000",
-                )
-            }
-        },
+    let (limit, before_ms) = match super::audit_query::parse(&query) {
+        Ok(parsed) => parsed,
+        Err((code, message)) => return group_error(StatusCode::BAD_REQUEST, code, message),
     };
     // Hostless groups have no host audit index: Activity fans out over the members directly.
     if direct_mcp::enabled_for(&app.data) {
-        return direct_mcp::caller::activity(limit).await;
+        return direct_mcp::caller::activity_page(limit, before_ms).await;
     }
     match call_group(&app, "audit", json!({ "limit": limit }), READ_BUDGET).await {
         Ok(result) => json_ok(result),

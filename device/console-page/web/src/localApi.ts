@@ -921,10 +921,12 @@ export async function readHostlessFleet(fetchFn: FetchLike = defaultFetch): Prom
 
 export async function readHostlessAudit(
   limit = 50,
-  fetchFn: FetchLike = defaultFetch
+  fetchFn: FetchLike = defaultFetch,
+  beforeMs?: number | null
 ): Promise<HostlessRead<HostlessAudit>> {
+  const before = beforeMs === undefined || beforeMs === null ? "" : `&before_ms=${encodeURIComponent(String(beforeMs))}`;
   return hostlessRead(
-    `/api/group/audit?limit=${encodeURIComponent(String(limit))}`,
+    `/api/group/audit?limit=${encodeURIComponent(String(limit))}${before}`,
     parseHostlessAudit,
     fetchFn
   );

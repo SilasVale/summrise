@@ -740,6 +740,7 @@ export type HostlessAuditRow = {
   targetDeviceId: string | null;
   credentialKind: string | null;
   credentialId: string;
+  credentialName: string | null;
   tokenId: string;
   sessionId: string | null;
   txnId: string | null;
@@ -748,6 +749,9 @@ export type HostlessAuditRow = {
   /** Slice-3 optional row extras: the fence epoch and a refusal's kind word, when emitted. */
   epoch?: number | null;
   refusalKind?: string | null;
+  errorKind: string | null;
+  runId: string | null;
+  exitCode: number | null;
   sentence: string;
   scope: string;
 };
@@ -763,7 +767,7 @@ export type HostlessAuditMember = {
 
 export type HostlessAudit = {
   lines: HostlessAuditRow[];
-  window: { limit: number | null; returned: number };
+  window: { limit: number | null; returned: number; beforeMs: number | null; oldestMs: number | null; hasMore: boolean };
   partial: boolean;
   observedMs: number | null;
   members: HostlessAuditMember[];
@@ -774,7 +778,7 @@ export type HostlessAudit = {
 export function emptyHostlessAudit(): HostlessAudit {
   return {
     lines: [],
-    window: { limit: null, returned: 0 },
+    window: { limit: null, returned: 0, beforeMs: null, oldestMs: null, hasMore: false },
     partial: false,
     observedMs: null,
     members: [],
@@ -808,13 +812,19 @@ export function parseHostlessAudit(value: unknown): HostlessAudit {
       targetDeviceId: text(row.target_device_id) ?? text(row.targetDeviceId),
       credentialKind: text(row.credential_kind) ?? text(row.credentialKind),
       credentialId,
+      credentialName: text(row.credential_name) ?? text(row.credentialName),
       tokenId: tokenId || credentialId,
       sessionId: text(row.session_id) ?? text(row.sessionId),
       txnId: text(row.txn_id) ?? text(row.txnId),
       trace: text(row.trace),
       durationMs: finite(row.duration_ms) ?? finite(row.durationMs),
       epoch: finite(row.epoch),
-      refusalKind: text(row.refusal_kind) ?? text(row.refusalKind),
+      // The hostless row calls the field `refusal`; older/legacy reads used `refusal_kind`.
+      // Parse both so a denied call keeps its reason instead of rendering a bare "Denied".
+      refusalKind: text(row.refusal_kind) ?? text(row.refusalKind) ?? text(row.refusal),
+      errorKind: text(row.error_kind) ?? text(row.errorKind),
+      runId: text(row.run_id) ?? text(row.runId),
+      exitCode: finite(row.exit_code) ?? finite(row.exitCode),
       sentence: trimmed(row.sentence),
       scope: trimmed(row.scope) || "group"
     });
@@ -848,11 +858,19 @@ export function parseHostlessAudit(value: unknown): HostlessAudit {
     });
   }
   const windowRaw = isObject(value.window) ? value.window : {};
+  const windowLimit = finite(windowRaw.limit);
+  const windowReturned = finite(windowRaw.returned) ?? lines.length;
+  const parsedHasMore = bool(windowRaw.has_more) ?? bool(windowRaw.hasMore);
   return {
     lines,
     window: {
-      limit: finite(windowRaw.limit),
-      returned: finite(windowRaw.returned) ?? lines.length
+      limit: windowLimit,
+      returned: windowReturned,
+      beforeMs: finite(windowRaw.before_ms) ?? finite(windowRaw.beforeMs),
+      oldestMs: finite(windowRaw.oldest_ms) ?? finite(windowRaw.oldestMs),
+      hasMore:
+        parsedHasMore ??
+        (windowLimit !== null && windowLimit > 0 && windowReturned >= windowLimit)
     },
     partial: bool(value.partial) ?? (members.some((m) => !m.reachable) || unreachable.length > 0),
     observedMs: finite(value.observed_ms) ?? finite(value.observedMs),
@@ -870,6 +888,10 @@ export type HostlessToken = {
   kind: string;
   deviceIds: string[];
   tools: string[];
+  toolCount: number;
+  missingTools: string[];
+  extraTools: string[];
+  scopeStale: boolean;
   allowDestructive: boolean | null;
   createdMs: number | null;
   expiresMs: number | null;
@@ -883,13 +905,14 @@ export type HostlessToken = {
 
 export type HostlessTokens = {
   tokens: HostlessToken[];
+  defaultToolCount: number | null;
   tokenEpoch: number | null;
   syncedMs: number | null;
   pendingOps: number;
 };
 
 export function emptyHostlessTokens(): HostlessTokens {
-  return { tokens: [], tokenEpoch: null, syncedMs: null, pendingOps: 0 };
+  return { tokens: [], defaultToolCount: null, tokenEpoch: null, syncedMs: null, pendingOps: 0 };
 }
 
 /** Parse `GET /api/group/tokens` (admin-only; explicit machine scopes; no all-machines). */
@@ -902,12 +925,20 @@ export function parseHostlessTokens(value: unknown): HostlessTokens {
     const id = trimmed(row.id);
     if (id === "") continue;
     const deviceIds = strings(row.device_ids ?? row.deviceIds);
+    const tools = strings(row.tools);
+    const missingTools = strings(row.missing_tools ?? row.missingTools);
+    const extraTools = strings(row.extra_tools ?? row.extraTools);
+    const parsedStale = bool(row.scope_stale) ?? bool(row.scopeStale);
     tokens.push({
       id,
       name: trimmed(row.name) || id,
       kind: trimmed(row.kind) || "fleet",
       deviceIds,
-      tools: strings(row.tools),
+      tools,
+      toolCount: finite(row.tool_count) ?? finite(row.toolCount) ?? tools.length,
+      missingTools,
+      extraTools,
+      scopeStale: parsedStale ?? (missingTools.length > 0 || extraTools.length > 0),
       allowDestructive: bool(row.allow_destructive) ?? bool(row.allowDestructive),
       createdMs: finite(row.created_ms) ?? finite(row.createdAtMs),
       expiresMs: finite(row.expires_ms) ?? finite(row.expiresMs),
@@ -921,6 +952,7 @@ export function parseHostlessTokens(value: unknown): HostlessTokens {
   }
   return {
     tokens,
+    defaultToolCount: finite(value.default_tool_count) ?? finite(value.defaultToolCount),
     tokenEpoch: finite(value.token_epoch) ?? finite(value.tokenEpoch) ?? finite(value.epoch),
     syncedMs: finite(value.synced_ms) ?? finite(value.syncedMs),
     pendingOps: finite(value.pending_ops) ?? finite(value.pendingOps) ?? 0

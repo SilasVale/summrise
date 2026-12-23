@@ -1111,7 +1111,12 @@ mod tests {
             test.dial.clone(),
             Duration::from_millis(5),
         );
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        // Wait for the observed ticks instead of assuming a fixed sleep is enough on a loaded
+        // runner (a short sleep once saw only the first tick and poisoned the shared epoch lock).
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while count.load(Ordering::Relaxed) < 2 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         handle.abort();
         let ticks = count.load(Ordering::Relaxed);
         assert!(ticks >= 2, "the loop heartbeats on its interval: {ticks}");

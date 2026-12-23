@@ -39,6 +39,7 @@ use super::store::{
     LocalInvite, NodeDocument, NodeStore, PendingRecovery, PresenceDocument, ProposalMeta,
     RecoveryRecord,
 };
+use super::token_scope;
 use super::{audit_hook, installed, mcp_hook, HostlessError};
 
 /// One peer result of a bounded sync/presence round.
@@ -835,46 +836,16 @@ impl HostlessNode {
         let (_ledger, live) = self.require_admin_live().await?;
         let now = self.now();
         let guard = self.inner.lock().await;
-        let mut rows: Vec<Value> = Vec::new();
-        for token in &live.snapshot.tokens {
-            rows.push(json!({
-                "id": token.id,
-                "name": token.name,
-                "kind": "fleet",
-                "device_ids": token.device_ids,
-                "tools": token.tools,
-                "allow_destructive": token.allow_destructive,
-                "created_ms": 0,
-                "expires_ms": token.expires_at_ms,
-                "issuer": token.issuer,
-                "epoch": token.epoch,
-                "revoked": false,
-                "revoked_ms": null,
-                "last_used": null,
-                "last_used_note": "not tracked; see Activity",
-            }));
-        }
-        for revocation in &live.snapshot.revocations {
-            rows.push(json!({
-                "id": revocation.token_id,
-                "name": null,
-                "kind": "fleet",
-                "device_ids": [],
-                "tools": [],
-                "allow_destructive": false,
-                "created_ms": 0,
-                "expires_ms": null,
-                "issuer": null,
-                "epoch": null,
-                "revoked": true,
-                "revoked_ms": null,
-                "last_used": null,
-                "last_used_note": "not tracked; see Activity",
-            }));
-        }
+        let default_tools = token_scope::default_fleet_tools();
+        let rows = token_scope::token_rows(
+            &live.snapshot.tokens,
+            &live.snapshot.revocations,
+            &default_tools,
+        );
         Ok(json!({
             "tokens": rows,
             "token_epoch": live.snapshot.epoch,
+            "default_tool_count": default_tools.len(),
             "synced_ms": guard.last_synced_ms,
             "pending_ops": live.pending_ops.len(),
             "observed_ms": now,
@@ -3767,16 +3738,7 @@ impl HostlessNode {
                 tools.dedup();
                 tools
             }
-            _ => {
-                let mut tools: Vec<String> = summrise_core::registry::CAPABILITIES
-                    .iter()
-                    .flat_map(|capability| capability.tools.iter())
-                    .map(|tool| tool.name.to_owned())
-                    .collect();
-                tools.sort();
-                tools.dedup();
-                tools
-            }
+            _ => token_scope::default_fleet_tools(),
         };
         if tools.is_empty() {
             return Err(HostlessError::new(

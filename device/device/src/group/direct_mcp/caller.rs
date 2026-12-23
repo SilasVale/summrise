@@ -15,11 +15,13 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 use summrise_core::task::{device_prefix, TaskId};
-use tokio::task::JoinSet;
 
 use crate::group::fence;
 
-use super::audit::{merge_rows, GroupAuditRow, RowFacts, RowRole, MAX_ACTIVITY_ROWS};
+use super::audit::{
+    diagnostics_from_response, token_display_name, CallDiagnostics, GroupAuditRow, RowFacts,
+    RowRole,
+};
 use super::exec::DirectTarget;
 use super::frame::{
     default_page_holder, is_fleet_token_shape, mint_page_grant, token_hash, validate_page_holder,
@@ -101,6 +103,7 @@ struct CallerAudit<'a> {
     door: &'a str,
     credential_kind: &'a str,
     credential_id: &'a str,
+    credential_name: Option<String>,
     token_id: &'a str,
     holder_id: &'a str,
     method: &'a str,
@@ -121,6 +124,33 @@ impl CallerAudit<'_> {
         session_id: Option<&str>,
         txn_id: Option<&str>,
     ) {
+        self.write_diag(
+            backend,
+            outcome,
+            refusal,
+            status,
+            reached,
+            duration_ms,
+            session_id,
+            txn_id,
+            &CallDiagnostics::default(),
+        )
+        .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn write_diag(
+        &self,
+        backend: &dyn DirectBackend,
+        outcome: &str,
+        refusal: Option<&str>,
+        status: u16,
+        reached: bool,
+        duration_ms: u64,
+        session_id: Option<&str>,
+        txn_id: Option<&str>,
+        diagnostics: &CallDiagnostics,
+    ) {
         let row = GroupAuditRow::new(RowFacts {
             role: RowRole::Caller,
             ts_ms: backend.now_ms(),
@@ -131,6 +161,7 @@ impl CallerAudit<'_> {
             door: self.door,
             credential_kind: self.credential_kind,
             credential_id: self.credential_id,
+            credential_name: self.credential_name.as_deref(),
             token_id: self.token_id,
             holder_id: self.holder_id,
             method: self.method,
@@ -142,6 +173,7 @@ impl CallerAudit<'_> {
             status,
             outcome,
             refusal,
+            diagnostics: diagnostics.clone(),
             reached,
         });
         backend.audit().append(&row).await;
@@ -706,6 +738,7 @@ pub async fn call_page(
                 door: "page",
                 credential_kind: "page_grant",
                 credential_id: $hook,
+                credential_name: None,
                 token_id: "",
                 holder_id: $holder,
                 method: $method,
@@ -721,6 +754,38 @@ pub async fn call_page(
                 elapsed($started),
                 $session,
                 $txn,
+            )
+            .await
+        };
+    }
+
+    macro_rules! audit_diag {
+        ($target:expr, $hook:expr, $holder:expr, $method:expr, $tool:expr, $outcome:expr, $refusal:expr, $status:expr, $reached:expr, $started:expr, $session:expr, $txn:expr, $diag:expr) => {
+            CallerAudit {
+                trace: &trace,
+                group_id: &view.group_id,
+                caller_device_id: &self_id,
+                target_device_id: $target,
+                door: "page",
+                credential_kind: "page_grant",
+                credential_id: $hook,
+                credential_name: None,
+                token_id: "",
+                holder_id: $holder,
+                method: $method,
+                tool: $tool,
+                epoch,
+            }
+            .write_diag(
+                &*backend,
+                $outcome,
+                $refusal,
+                $status,
+                $reached,
+                elapsed($started),
+                $session,
+                $txn,
+                $diag,
             )
             .await
         };
@@ -972,7 +1037,11 @@ pub async fn call_page(
         Ok(response) => {
             if let Err(error) = validate_target_response(request, &response) {
                 let status = error.http_status();
-                audit!(
+                let diagnostics = CallDiagnostics {
+                    error_kind: Some(error.code.clone()),
+                    ..CallDiagnostics::default()
+                };
+                audit_diag!(
                     device,
                     &holder_id,
                     &holder_id,
@@ -984,12 +1053,14 @@ pub async fn call_page(
                     true,
                     started,
                     None,
-                    None
+                    None,
+                    &diagnostics
                 );
                 return Err(CallError::new(error, trace));
             }
             let (outcome, session, txn) = response_facts(&response, &method, tool.as_deref());
-            audit!(
+            let diagnostics = diagnostics_from_response(tool.as_deref(), &response);
+            audit_diag!(
                 device,
                 &holder_id,
                 &holder_id,
@@ -1001,7 +1072,8 @@ pub async fn call_page(
                 true,
                 started,
                 session.as_deref(),
-                txn.as_deref()
+                txn.as_deref(),
+                &diagnostics
             );
             Ok(response)
         }
@@ -1331,6 +1403,7 @@ pub(crate) async fn call_fleet_observed(
                 door: "fleet",
                 credential_kind: "fleet_token",
                 credential_id: $token_id,
+                credential_name: token_display_name(&view.snapshot.tokens, $token_id),
                 token_id: $token_id,
                 holder_id: $holder,
                 method: $method,
@@ -1346,6 +1419,38 @@ pub(crate) async fn call_fleet_observed(
                 elapsed($started),
                 $session,
                 $txn,
+            )
+            .await
+        };
+    }
+
+    macro_rules! audit_diag {
+        ($target:expr, $token_id:expr, $holder:expr, $method:expr, $tool:expr, $outcome:expr, $refusal:expr, $status:expr, $reached:expr, $started:expr, $session:expr, $txn:expr, $diag:expr) => {
+            CallerAudit {
+                trace: &trace,
+                group_id: &view.group_id,
+                caller_device_id: &self_id,
+                target_device_id: $target,
+                door: "fleet",
+                credential_kind: "fleet_token",
+                credential_id: $token_id,
+                credential_name: token_display_name(&view.snapshot.tokens, $token_id),
+                token_id: $token_id,
+                holder_id: $holder,
+                method: $method,
+                tool: $tool,
+                epoch,
+            }
+            .write_diag(
+                &*backend,
+                $outcome,
+                $refusal,
+                $status,
+                $reached,
+                elapsed($started),
+                $session,
+                $txn,
+                $diag,
             )
             .await
         };
@@ -1691,7 +1796,9 @@ pub(crate) async fn call_fleet_observed(
                 if let Some(bytes) = response_frame_over_budget(&response) {
                     let (_outcome, session, txn) =
                         response_facts(&response, &method, tool.as_deref());
-                    audit!(
+                    let mut diagnostics = diagnostics_from_response(tool.as_deref(), &response);
+                    diagnostics.error_kind = Some("answer_too_large".to_owned());
+                    audit_diag!(
                         &target,
                         &token_id,
                         &holder_id,
@@ -1703,7 +1810,8 @@ pub(crate) async fn call_fleet_observed(
                         true,
                         started,
                         session.as_deref(),
-                        txn.as_deref()
+                        txn.as_deref(),
+                        &diagnostics
                     );
                     return Ok(oversized_answer(
                         request,
@@ -1717,7 +1825,11 @@ pub(crate) async fn call_fleet_observed(
             }
             if let Err(error) = validate_target_response(request, &response) {
                 let status = error.http_status();
-                audit!(
+                let diagnostics = CallDiagnostics {
+                    error_kind: Some(error.code.clone()),
+                    ..CallDiagnostics::default()
+                };
+                audit_diag!(
                     &target,
                     &token_id,
                     &holder_id,
@@ -1729,12 +1841,14 @@ pub(crate) async fn call_fleet_observed(
                     true,
                     started,
                     None,
-                    None
+                    None,
+                    &diagnostics
                 );
                 return Err(CallError::fleet(error, trace, &target, true, &method));
             }
             let (outcome, session, txn) = response_facts(&response, &method, tool.as_deref());
-            audit!(
+            let diagnostics = diagnostics_from_response(tool.as_deref(), &response);
+            audit_diag!(
                 &target,
                 &token_id,
                 &holder_id,
@@ -1746,7 +1860,8 @@ pub(crate) async fn call_fleet_observed(
                 true,
                 started,
                 session.as_deref(),
-                txn.as_deref()
+                txn.as_deref(),
+                &diagnostics
             );
             let mut response = response;
             if method == "tools/list" {
@@ -1798,177 +1913,8 @@ pub(crate) async fn call_fleet_observed(
     }
 }
 
-/// Member-authorized Activity fanout: read this device's group rows and each other canonical
-/// member's over `audit.read`, in parallel with bounded waits (5 s overall, 1.5 s per peer,
-/// ≤200 rows/peer/page). Peer rows are strictly validated (group scope, this group, bounded
-/// fields, concerns the returning peer) before merging by `(trace, caller, target)` (target
-/// authoritative within the pair); label unreachable members and return `partial` when any
-/// observation failed. Request-driven only; never a 1 Hz loop.
-pub async fn activity_audit(
-    backend: Arc<dyn DirectBackend>,
-    limit: usize,
-) -> Result<Value, DirectError> {
-    let limit = limit.clamp(1, MAX_ACTIVITY_ROWS);
-    let Some(view) = backend.view().await else {
-        return Err(DirectError::retry(
-            "group_unavailable",
-            "this device has no canonical group state for Activity",
-            1_000,
-        ));
-    };
-    let self_id = view.this_device_id.clone();
-    if !view.is_member(&self_id) {
-        return Err(DirectError::new(
-            "not_a_member",
-            "this machine is not a current member of the group",
-        ));
-    }
-    let started = Instant::now();
-    let local_rows = backend.audit().read_newest(limit).await;
-    let local_count = local_rows.len();
-    let mut all_rows: Vec<GroupAuditRow> = local_rows;
-
-    let peers: Vec<String> = view
-        .snapshot
-        .members
-        .iter()
-        .filter(|id| **id != self_id)
-        .cloned()
-        .collect();
-    let mut results: std::collections::HashMap<String, Result<Value, DirectError>> =
-        std::collections::HashMap::new();
-    let mut set: JoinSet<(String, Result<Value, DirectError>)> = JoinSet::new();
-    for (index, peer) in peers.iter().enumerate() {
-        let backend = Arc::clone(&backend);
-        let peer = peer.clone();
-        let group_id = view.group_id.clone();
-        // Small deterministic spread so 16 peers do not dial in lockstep (no timer, no 1 Hz).
-        let jitter = (index as u64) * 37 % 75;
-        set.spawn(async move {
-            let params = json!({ "group_id": group_id, "limit": limit });
-            let call = async {
-                tokio::time::sleep(Duration::from_millis(jitter)).await;
-                backend
-                    .call_peer(&peer, "audit.read", params, FANOUT_PER_PEER)
-                    .await
-            };
-            let outcome =
-                match tokio::time::timeout(FANOUT_PER_PEER + Duration::from_millis(jitter), call)
-                    .await
-                {
-                    Ok(result) => result,
-                    Err(_) => Err(DirectError::transport(
-                        "timeout",
-                        "the peer did not answer the Activity read in time",
-                        None,
-                    )),
-                };
-            (peer, outcome)
-        });
-    }
-    let deadline = tokio::time::Instant::now() + FANOUT_OVERALL;
-    loop {
-        let now = tokio::time::Instant::now();
-        if now >= deadline {
-            set.abort_all();
-            break;
-        }
-        match tokio::time::timeout(deadline - now, set.join_next()).await {
-            Ok(Some(Ok((peer, result)))) => {
-                results.insert(peer, result);
-            }
-            Ok(Some(Err(_))) => {
-                // A task panicked; continue collecting the rest and mark the others below.
-            }
-            Ok(None) => break,
-            Err(_) => {
-                set.abort_all();
-                break;
-            }
-        }
-    }
-
-    let observed_ms = backend.now_ms();
-    let mut members = vec![json!({
-        "id": self_id,
-        "name": view.member_name(&self_id),
-        "reachable": true,
-        "rows": local_count,
-        "observed_ms": observed_ms,
-        "error": null,
-    })];
-    let mut unreachable: Vec<Value> = Vec::new();
-    let mut partial = false;
-    for peer in &peers {
-        let peer_observed = backend.now_ms();
-        match results.get(peer) {
-            Some(Ok(result)) => {
-                let rows = result
-                    .get("rows")
-                    .and_then(Value::as_array)
-                    .map(|rows| {
-                        rows.iter()
-                            .filter_map(|row| {
-                                serde_json::from_value::<GroupAuditRow>(row.clone()).ok()
-                            })
-                            .filter(|row| row.validate_peer_row(peer, &view.group_id))
-                            .take(limit)
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                let count = rows.len();
-                all_rows.extend(rows);
-                members.push(json!({
-                    "id": peer,
-                    "name": view.member_name(peer),
-                    "reachable": true,
-                    "rows": count,
-                    "observed_ms": peer_observed,
-                    "error": null,
-                }));
-            }
-            other => {
-                partial = true;
-                let error = match other {
-                    Some(Err(error)) => error.code.clone(),
-                    Some(Ok(_)) => "invalid_response".to_owned(),
-                    None => "timeout".to_owned(),
-                };
-                let error = if error == "target_unreachable" {
-                    "unreachable".to_owned()
-                } else {
-                    error
-                };
-                members.push(json!({
-                    "id": peer,
-                    "name": view.member_name(peer),
-                    "reachable": false,
-                    "rows": 0,
-                    "observed_ms": peer_observed,
-                    "error": error,
-                }));
-                unreachable.push(json!({
-                    "id": peer,
-                    "name": view.member_name(peer),
-                    "error": error,
-                }));
-            }
-        }
-    }
-    let merged = merge_rows(all_rows, limit);
-    let returned = merged.len();
-    let lines = serde_json::to_value(&merged).unwrap_or_else(|_| json!([]));
-    let _ = started;
-    Ok(json!({
-        "lines": lines,
-        "window": { "limit": limit, "returned": returned },
-        "partial": partial,
-        "observed_ms": observed_ms,
-        "members": members,
-        "unreachable": unreachable,
-        "note": "group rows from reachable machines only",
-    }))
-}
+#[allow(unused_imports)] // `activity_audit` is the newest-page wrapper used by tests
+pub use super::activity::{activity_audit, activity_audit_page};
 
 // ── HTTP handlers and closed error shapes ──────────────────────────────────────────────────
 
@@ -2354,8 +2300,8 @@ pub(crate) async fn fleet_mcp_observed(
     }
 }
 
-/// `GET /api/group/audit` hostless branch: the bounded member-authorized fanout.
-pub async fn activity(limit: u64) -> Response {
+/// `GET /api/group/audit` hostless branch: one bounded member-authorized Activity page.
+pub async fn activity_page(limit: u64, before_ms: Option<u64>) -> Response {
     let Some(backend) = super::installed_backend() else {
         return page_error_response(
             &DirectError::retry(
@@ -2366,7 +2312,7 @@ pub async fn activity(limit: u64) -> Response {
             "",
         );
     };
-    match activity_audit(backend, limit as usize).await {
+    match activity_audit_page(backend, limit as usize, before_ms).await {
         Ok(value) => json_ok(value),
         Err(error) => page_error_response(&error, ""),
     }

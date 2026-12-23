@@ -31,6 +31,7 @@ import type { FetchLike, HostlessRead } from "../localApi";
 import { readHostlessAudit, readHostlessProposals, readHostlessRecovery } from "../localApi";
 import type { DFleetCommonProps } from "./DFleet";
 import type {
+  HostlessAuditRow,
   HostlessProposals,
   HostlessRecoveryView,
   HostlessStatus
@@ -47,6 +48,7 @@ import {
   activityMachineRows,
   activityOfflineNames,
   activityReachableCount,
+  activityWindowHasMore,
   activityWindowTruncated,
   buildActivityRows,
   filterActivityRows,
@@ -2470,8 +2472,22 @@ function ActivityBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
   const auditStateRead = useGroupRead((fn) => readHostlessAudit(GROUP_ACTIVITY_AUDIT_LIMIT, fn), fetchFn, canRead);
   const [category, setCategory] = useState<ActivityFilter>("all");
   const [query, setQuery] = useState("");
+  // Older pages loaded on demand (the Activity API caps one page at 200). Reset whenever the
+  // newest page is re-read so a refresh never leaves stale rows mixed with a new window.
+  const [olderRows, setOlderRows] = useState<HostlessAuditRow[]>([]);
+  const [olderHasMore, setOlderHasMore] = useState(false);
+  const [olderOldestMs, setOlderOldestMs] = useState<number | null>(null);
+  const [olderLoading, setOlderLoading] = useState(false);
+  const [olderFailure, setOlderFailure] = useState<HostlessRead<unknown> | null>(null);
 
   const audit = auditStateRead.read !== null && auditStateRead.read.kind === "ok" ? auditStateRead.read.value : null;
+  useEffect(() => {
+    setOlderRows([]);
+    setOlderHasMore(false);
+    setOlderOldestMs(null);
+    setOlderFailure(null);
+    setOlderLoading(false);
+  }, [audit]);
   const auditError =
     !auditStateRead.loading && auditStateRead.read !== null && auditStateRead.read.kind !== "ok"
       ? dFailureText(auditStateRead.read)
@@ -2481,7 +2497,19 @@ function ActivityBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
   const fleetFailure = fleetRead !== null && fleetRead.kind !== "ok" ? fleetRead : null;
   const fleetLoading = canRead && fleetRead === null;
 
-  const views = useMemo(() => (audit !== null ? buildActivityRows(audit.lines, status, tr) : []), [audit, status, tr]);
+  const allLines = useMemo(() => {
+    if (audit === null) return [];
+    const seen = new Set<string>();
+    const merged: HostlessAuditRow[] = [];
+    for (const row of [...audit.lines, ...olderRows]) {
+      const key = `${row.tsMs ?? ""}|${row.trace ?? ""}|${row.tool}|${row.deviceId}|${row.callerDeviceId ?? ""}|${row.outcome}|${row.status ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(row);
+    }
+    return merged;
+  }, [audit, olderRows]);
+  const views = useMemo(() => (audit !== null ? buildActivityRows(allLines, status, tr) : []), [audit, allLines, status, tr]);
   const counts = useMemo(() => activityCounts(views), [views]);
   const filtered = useMemo(() => filterActivityRows(views, category, query), [views, category, query]);
   const groups = useMemo(() => groupActivityRows(filtered), [filtered]);
@@ -2497,8 +2525,32 @@ function ActivityBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
     setQuery("");
   };
   const refresh = () => {
+    setOlderRows([]);
+    setOlderHasMore(false);
+    setOlderOldestMs(null);
+    setOlderFailure(null);
     auditStateRead.reload();
     onRetryFleet();
+  };
+  const hasOlder = audit !== null && (olderRows.length > 0 ? olderHasMore : activityWindowHasMore(audit));
+  const olderCursor = olderOldestMs ?? audit?.window.oldestMs ?? audit?.lines[audit.lines.length - 1]?.tsMs ?? null;
+  const loadOlder = async () => {
+    if (audit === null || olderLoading || olderCursor === null) return;
+    setOlderLoading(true);
+    setOlderFailure(null);
+    const result = await readHostlessAudit(GROUP_ACTIVITY_AUDIT_LIMIT, fetchFn, olderCursor);
+    if (result.kind === "ok") {
+      setOlderRows((rows) => [...rows, ...result.value.lines]);
+      setOlderHasMore(activityWindowHasMore(result.value));
+      setOlderOldestMs(
+        result.value.window.oldestMs ??
+          result.value.lines[result.value.lines.length - 1]?.tsMs ??
+          null
+      );
+    } else {
+      setOlderFailure(result);
+    }
+    setOlderLoading(false);
   };
 
   const headerSource =
@@ -2515,14 +2567,19 @@ function ActivityBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
 
   const truncated = activityWindowTruncated(audit);
   const windowLimit = audit?.window.limit ?? GROUP_ACTIVITY_AUDIT_LIMIT;
+  const loadedOlder = olderRows.length > 0;
   const countPart =
     audit === null
       ? ""
       : filtersActive
         ? tr(`已显示 ${filtered.length} / ${views.length} 条`, `Showing ${filtered.length} of ${views.length}`)
-        : truncated
-          ? tr(`已显示最近 ${views.length} 条（上限 ${windowLimit} 条）`, `Showing the latest ${views.length} (limit ${windowLimit})`)
-          : tr(`已显示全部 ${views.length} 条`, `Showing all ${views.length}`);
+        : hasOlder
+          ? loadedOlder
+            ? tr(`已加载最近 ${views.length} 条（每页上限 ${windowLimit} 条）`, `Loaded the latest ${views.length} (up to ${windowLimit} per page)`)
+            : tr(`已显示最近 ${views.length} 条（上限 ${windowLimit} 条）`, `Showing the latest ${views.length} (limit ${windowLimit})`)
+          : loadedOlder || !truncated
+            ? tr(`已显示全部 ${views.length} 条`, `Showing all ${views.length}`)
+            : tr(`已显示最近 ${views.length} 条（上限 ${windowLimit} 条）`, `Showing the latest ${views.length} (limit ${windowLimit})`);
   const reachablePart =
     audit === null
       ? ""
@@ -2596,6 +2653,16 @@ function ActivityBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
                 </span>
               }
             />
+            {audit !== null && views.length > 0 && (hasOlder || loadedOlder) && (
+              <p className="d-group-window-note" data-lf-group-activity-window="true" role="status">
+                {hasOlder
+                  ? tr(
+                      `已加载最近 ${views.length} 条（每页最多 ${windowLimit} 条），还有更早记录`,
+                      `Loaded the latest ${views.length} (up to ${windowLimit} per page); older records exist`
+                    )
+                  : tr(`已加载全部 ${views.length} 条`, `Loaded all ${views.length}`)}
+              </p>
+            )}
             {!canRead && (
               <Notice tone="amber" hook="activity-unread" role="status">
                 {tr(
@@ -2695,6 +2762,12 @@ function ActivityBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
                 ))}
               </div>
             )}
+            {olderFailure !== null && (
+              <p className="d-group-notice is-amber" role="alert" data-lf-group-activity-older-error="true">
+                {tr("加载更早记录失败：", "Could not load older activity: ")}
+                {dFailureText(olderFailure)}
+              </p>
+            )}
             <div className="d-group-activity-foot" data-lf-activity-foot="true">
               <span className="d-group-range" data-lf-group-activity-range="true" data-lf-activity-count="true">
                 {audit !== null
@@ -2705,17 +2778,31 @@ function ActivityBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
                       ? tr("活动尚未读取；请重试。", "Activity has not been read; retry.")
                       : tr("活动尚未读取。", "Activity has not been read.")}
               </span>
-              <button
-                type="button"
-                className="d-group-btn"
-                data-lf-group-activity-refresh="true"
-                data-lf-activity-refresh="true"
-                disabled={auditStateRead.loading}
-                onClick={refresh}
-              >
-                <Icon name="refresh" size={13} />
-                {auditStateRead.loading ? tr("正在刷新…", "Refreshing…") : tr("刷新活动", "Refresh activity")}
-              </button>
+              <span className="d-group-foot-actions">
+                {audit !== null && hasOlder && (
+                  <button
+                    type="button"
+                    className="d-group-btn"
+                    data-lf-group-activity-older="true"
+                    data-lf-activity-older="true"
+                    disabled={olderLoading || olderCursor === null}
+                    onClick={() => void loadOlder()}
+                  >
+                    {olderLoading ? tr("正在加载更早…", "Loading older…") : tr("加载更早", "Load older")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="d-group-btn"
+                  data-lf-group-activity-refresh="true"
+                  data-lf-activity-refresh="true"
+                  disabled={auditStateRead.loading}
+                  onClick={refresh}
+                >
+                  <Icon name="refresh" size={13} />
+                  {auditStateRead.loading ? tr("正在刷新…", "Refreshing…") : tr("刷新活动", "Refresh activity")}
+                </button>
+              </span>
             </div>
           </section>
         </div>

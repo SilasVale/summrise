@@ -39,6 +39,7 @@ use crate::watchdog;
 
 mod access;
 mod app_state;
+mod audit_query;
 mod events_local;
 mod gate;
 mod group;

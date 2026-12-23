@@ -913,3 +913,39 @@ describe("DAccess policy controls: add-tool picker and keyboard scope tabs", () 
     expect(document.querySelector('[data-lf-policy-scope="token:tok1"]')?.getAttribute("tabindex")).toBe("0");
   });
 });
+
+describe("DAccess: token tool-scope visibility", () => {
+  it("shows the tool count and warns about a stale scope with missing and extra tools", async () => {
+    const scopedDoc = {
+      ...tokenDoc,
+      default_tool_count: 60,
+      tokens: [
+        {
+          ...tokenDoc.tokens[0],
+          tools: ["files.read", "txn.begin"],
+          tool_count: 57,
+          default_tool_count: 60,
+          missing_tools: ["task.begin", "browser.click"],
+          extra_tools: ["txn.begin"],
+          scope_stale: true
+        }
+      ]
+    };
+    const routes: Route[] = [
+      { method: "GET", match: "/api/local/approvals/policy", ...policyOk() },
+      { method: "GET", match: "/api/local/clients", handler: () => ({ status: 200, body: clientsDoc() }) },
+      { method: "GET", match: "/api/local/approvals", handler: () => ({ status: 200, body: { pending: [], recent: [], limits: {}, revision: 1 } }) },
+      { method: "GET", match: "/api/group/tokens", handler: () => ({ status: 200, body: scopedDoc }) }
+    ];
+    const { fetchFn } = mockFetch(routes);
+    renderAccess({ fetchFn });
+    await waitFor(() => expect(document.querySelector('[data-lf-token-row="tok1"]')).toBeTruthy());
+    expect(document.querySelector("[data-lf-token-scope]")?.textContent).toContain("57 / 60");
+    const warning = document.querySelector('[data-lf-token-scope-warning="tok1"]');
+    expect(warning?.textContent).toContain("缺少 2 个工具");
+    expect(warning?.textContent).toContain("task.begin");
+    expect(warning?.textContent).toContain("多出 1 个");
+    expect(warning?.textContent).toContain("txn.begin");
+    expect(document.querySelector("[data-lf-token-scope-note]")?.textContent).toContain("新令牌使用当前默认工具范围");
+  });
+});

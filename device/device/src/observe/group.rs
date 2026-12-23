@@ -798,8 +798,13 @@ mod tests {
         params
     }
 
+    /// The observe tests share process-wide test hooks (`TEST_DEPS`, `TEST_BACKEND`), so they must
+    /// not install and clear each other's fixture concurrently.
+    static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn admission_refuses_non_member_stale_epoch_wrong_target_and_admits_member() {
+        let _serial = TEST_LOCK.lock().await;
         let (_app, task_id, _guard) = setup("observe-group-admission").await;
 
         // A current member at the canonical epoch is admitted (discovery and task filters).
@@ -897,6 +902,7 @@ mod tests {
 
     #[tokio::test]
     async fn tasks_op_returns_read_only_summaries_and_caller_checks_hold() {
+        let _serial = TEST_LOCK.lock().await;
         let (_app, task_id, _guard) = setup("observe-group-tasks").await;
 
         // Caller pre-checks: self target, unknown/non-member target, member target.
@@ -1000,6 +1006,7 @@ mod tests {
 
     #[tokio::test]
     async fn removed_member_is_refused_on_the_post_merge_view_for_follow_and_tasks() {
+        let _serial = TEST_LOCK.lock().await;
         let (_app, _task_id, _guard, backend) = setup_backend("observe-group-removal").await;
         // Each case starts from the same pre-merge view: epoch 3 with MEMBER present. The fake
         // merge then applies only what the case configures, so a removed member is still on the

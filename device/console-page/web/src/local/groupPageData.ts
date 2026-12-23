@@ -387,7 +387,9 @@ export function activityCategory(row: HostlessAuditRow): ActivityCategory {
   const tool = row.tool.trim().toLowerCase();
   if (GROUP_KINDS.has(kind) || GROUP_TOOL_PREFIXES.some((prefix) => tool.startsWith(prefix))) return "group";
   if (ACCESS_KINDS.has(kind) || ACCESS_TOOL_PREFIXES.some((prefix) => tool.startsWith(prefix))) return "access";
-  if (row.refusalKind !== null && row.refusalKind !== undefined && row.refusalKind.trim() !== "") return "access";
+  // A tool call that was refused belongs to Access; a call that was sent but unacknowledged is
+  // still a task call. `refusal` also names the transport cause on sent_unacked rows, so the
+  // outcome (not the presence of a refusal word) decides the bucket.
   if (REFUSED_OUTCOMES.has(row.outcome.trim().toLowerCase())) return "access";
   if (tool === "") return "access";
   return "task";
@@ -396,7 +398,7 @@ export function activityCategory(row: HostlessAuditRow): ActivityCategory {
 export function activityCategoryLabel(category: ActivityFilter, tr: Tr): string {
   switch (category) {
     case "task":
-      return tr("任务", "Tasks");
+      return tr("调用", "Calls");
     case "group":
       return tr("群组", "Group");
     case "access":
@@ -406,10 +408,72 @@ export function activityCategoryLabel(category: ActivityFilter, tr: Tr): string 
   }
 }
 
-export function activityOutcome(row: HostlessAuditRow, tr: Tr): { text: string; tone: OutcomeTone } {
+/** A human duration for one Activity row (`950 ms`, `3.4 s`, `2m 35s`); null when unknown. */
+export function formatActivityDuration(ms: number | null): string | null {
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return null;
+  if (ms < 1_000) return `${Math.round(ms)} ms`;
+  if (ms < 60_000) return `${(ms / 1_000).toFixed(1)} s`;
+  const totalSeconds = Math.round(ms / 1_000);
+  return `${Math.floor(totalSeconds / 60)}m ${pad2(totalSeconds % 60)}s`;
+}
+
+/** A short display form of a run id, used only on failed rows to point at `runs.get`. */
+export function shortRunId(runId: string): string {
+  const trimmed = runId.trim();
+  return trimmed.length <= 18 ? trimmed : `…${trimmed.slice(-12)}`;
+}
+
+/**
+ * The closed reason word for a failed call, when the audit row carries one. `runs.exec` reports
+ * an exit code or a killed timeout in structuredContent; older rows (before 2.2.12) only have a
+ * generic error and return null. Never invents a reason the row did not carry.
+ */
+export function activityErrorDetail(row: HostlessAuditRow, tr: Tr): string | null {
+  const kind = (row.errorKind ?? "").trim();
+  const exitCode = row.exitCode;
+  if (kind === "executed_failure" || (exitCode !== null && exitCode !== 0)) {
+    return exitCode !== null
+      ? tr(`退出码 ${exitCode}`, `exit code ${exitCode}`)
+      : tr("执行失败", "execution failed");
+  }
+  switch (kind) {
+    case "run_timeout":
+    case "timeout":
+      return tr("超时", "timed out");
+    case "cancelled":
+      return tr("已取消", "cancelled");
+    case "too_many_sessions":
+      return tr("会话上限", "session limit");
+    case "rate_limited":
+      return tr("限流", "rate limited");
+    case "answer_too_large":
+      return tr("响应过大", "answer too large");
+    case "invalid_params":
+      return tr("参数无效", "invalid params");
+    case "tool_error":
+      return tr("工具错误", "tool error");
+    case "unsupported_method":
+      return tr("不支持的方法", "unsupported method");
+    case "internal_error":
+      return tr("内部错误", "internal error");
+    case "":
+      return null;
+    default:
+      return kind;
+  }
+}
+
+function activityRefusalDetail(row: HostlessAuditRow, tr: Tr): string | null {
   const refusal = (row.refusalKind ?? "").trim();
-  if (refusal !== "") return { text: tr(`已拒绝 · ${refusal}`, `Denied · ${refusal}`), tone: "warn" };
+  if (refusal === "") return null;
+  if (refusal === "timeout") return tr("超时", "timed out");
+  if (refusal === "target_unreachable") return tr("目标不可达", "target unreachable");
+  return refusal;
+}
+
+export function activityOutcome(row: HostlessAuditRow, tr: Tr): { text: string; tone: OutcomeTone } {
   const outcome = row.outcome.trim().toLowerCase();
+  const refusal = (row.refusalKind ?? "").trim();
   switch (outcome) {
     case "ok":
     case "allowed":
@@ -420,8 +484,13 @@ export function activityOutcome(row: HostlessAuditRow, tr: Tr): { text: string; 
     case "refused":
     case "denied":
     case "deny":
-    case "rejected":
-      return { text: tr("已拒绝", "Denied"), tone: "warn" };
+    case "rejected": {
+      const detail = activityRefusalDetail(row, tr);
+      return {
+        text: detail !== null ? tr(`已拒绝 · ${detail}`, `Denied · ${detail}`) : tr("已拒绝", "Denied"),
+        tone: "warn"
+      };
+    }
     case "ask":
     case "pending":
     case "awaiting":
@@ -429,16 +498,26 @@ export function activityOutcome(row: HostlessAuditRow, tr: Tr): { text: string; 
       return { text: tr("等待确认", "Awaiting approval"), tone: "warn" };
     case "error":
     case "failed":
-    case "failure":
-      return { text: tr("失败", "Failed"), tone: "danger" };
+    case "failure": {
+      const detail = activityErrorDetail(row, tr);
+      return {
+        text: detail !== null ? tr(`失败 · ${detail}`, `Failed · ${detail}`) : tr("失败", "Failed"),
+        tone: "danger"
+      };
+    }
     case "cancelled":
     case "canceled":
       return { text: tr("已取消", "Cancelled"), tone: "neutral" };
     case "timeout":
     case "timed_out":
       return { text: tr("超时", "Timed out"), tone: "danger" };
-    case "sent_unacked":
-      return { text: tr("已发送，未确认", "Sent, unacknowledged"), tone: "warn" };
+    case "sent_unacked": {
+      const detail = refusal !== "" ? activityRefusalDetail(row, tr) : null;
+      return {
+        text: detail !== null ? tr(`已发送，未确认 · ${detail}`, `Sent, unacknowledged · ${detail}`) : tr("已发送，未确认", "Sent, unacknowledged"),
+        tone: "warn"
+      };
+    }
     case "":
       return { text: "—", tone: "neutral" };
     default:
@@ -461,9 +540,15 @@ export function activityActor(
       ? tr(`来自 ${dDeviceName(status, callerId)}`, `from ${dDeviceName(status, callerId)}`)
       : null;
   if (credentialKind === "fleet_token") {
+    const name = (row.credentialName ?? "").trim();
     return {
       actor: tr("AI 客户端", "AI client"),
-      credential: credentialId !== "" ? tr(`群组令牌 ${shortId(credentialId)}`, `group token ${shortId(credentialId)}`) : tr("群组令牌", "group token"),
+      credential:
+        name !== ""
+          ? tr(`群组令牌 ${name}`, `group token ${name}`)
+          : credentialId !== ""
+            ? tr(`群组令牌 ${shortId(credentialId)}`, `group token ${shortId(credentialId)}`)
+            : tr("群组令牌", "group token"),
       from
     };
   }
@@ -509,6 +594,9 @@ export type ActivityRowView = {
   meta: string[];
   outcome: string;
   outcomeTone: OutcomeTone;
+  durationText: string | null;
+  runText: string | null;
+  errorDetail: string | null;
   machineId: string;
   machineName: string;
   clock: string;
@@ -614,9 +702,19 @@ export function activityRowView(
   } else if (kind !== "") action = kind;
   else action = tr("活动", "Activity");
   const title = machineName !== "" ? `${action} · ${machineName}` : action;
-  const meta = [actor.actor, actor.credential, actor.from].filter(
-    (part): part is string => part !== null && part !== ""
-  );
+  const durationText = formatActivityDuration(row.durationMs);
+  const errorDetail = activityErrorDetail(row, tr);
+  const runText =
+    row.outcome.trim().toLowerCase() !== "ok" && (row.runId ?? "").trim() !== ""
+      ? shortRunId(row.runId ?? "")
+      : null;
+  const meta = [
+    actor.actor,
+    actor.credential,
+    actor.from,
+    durationText !== null ? tr(`耗时 ${durationText}`, durationText) : null,
+    runText !== null ? tr(`运行 ${runText}`, `run ${runText}`) : null
+  ].filter((part): part is string => part !== null && part !== "");
   const dayKey = row.tsMs !== null ? localDateKey(row.tsMs) : "unknown";
   const dayLabel = activityDayLabel(row.tsMs, nowMs, tr);
   const fullTime = row.tsMs !== null ? formatLocalFull(row.tsMs) : tr("时间未知", "Unknown time");
@@ -639,10 +737,13 @@ export function activityRowView(
     row.credentialId,
     row.tokenId,
     row.refusalKind ?? "",
+    row.errorKind ?? "",
+    row.runId ?? "",
+    row.credentialName ?? "",
     machineId,
     machineName,
     // Both category words so a search in either UI language can find a row.
-    "任务 tasks 群组 group 接入 access"
+    "调用 calls 任务 tasks 群组 group 接入 access"
   ]
     .join(" ")
     .toLowerCase();
@@ -654,6 +755,9 @@ export function activityRowView(
     meta,
     outcome: outcome.text,
     outcomeTone: outcome.tone,
+    durationText,
+    runText,
+    errorDetail,
     machineId,
     machineName,
     clock: formatLocalClock(row.tsMs),
@@ -727,6 +831,14 @@ export function activityWindowTruncated(audit: HostlessAudit | null): boolean {
   const limit = audit.window.limit;
   if (limit === null) return false;
   return audit.window.returned >= limit || audit.lines.length >= limit;
+}
+
+/** Whether an Activity read says older pages exist. A server `has_more` wins; an older backend
+ * falls back to the limit/returned comparison. */
+export function activityWindowHasMore(audit: HostlessAudit | null): boolean {
+  if (audit === null) return false;
+  if (audit.window.hasMore) return true;
+  return activityWindowTruncated(audit);
 }
 
 // ── Activity machines (the right-column "machine online" panel) ──────────────────────────────
