@@ -74,11 +74,16 @@ pub async fn activity_audit_page(
         // Small deterministic spread so 16 peers do not dial in lockstep (no timer, no 1 Hz).
         let jitter = (index as u64) * 37 % 75;
         set.spawn(async move {
-            let params = json!({
+            // Omit the cursor on the newest page: a 2.2.11 peer's `audit.read` refuses an
+            // unknown `before_ms` field, so sending it as null breaks the first Activity page
+            // during a rolling upgrade. A cursor page still carries the timestamp.
+            let mut params = json!({
                 "group_id": group_id,
                 "limit": limit,
-                "before_ms": before_ms,
             });
+            if let Some(before_ms) = before_ms {
+                params["before_ms"] = json!(before_ms);
+            }
             let call = async {
                 tokio::time::sleep(Duration::from_millis(jitter)).await;
                 backend

@@ -1572,6 +1572,92 @@ async fn fleet_token_target_checks_and_door_separation() {
 }
 
 #[tokio::test]
+async fn target_refusal_row_names_the_matched_token() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let good = token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    );
+    let _a = net.add_device(
+        0xaa,
+        view_with(&owner, &[&owner, &peer], 3, vec![good.clone()]),
+    );
+    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, vec![good]));
+    let make = |token: &str, trace: &str, request: Value| {
+        json!({
+            "group_id": group(),
+            "target": peer,
+            "trace": trace,
+            "request": request,
+            "caller_device_id": owner,
+            "epoch": 3,
+            "door": "fleet",
+            "credential": {"kind": "fleet_token", "token": token},
+        })
+    };
+
+    // The token matches, then its scope refuses the tool: the target row names the token
+    // (and its holder) without ever carrying the bearer.
+    let err = b
+        .target
+        .mcp_call(
+            &owner,
+            &make(
+                &token,
+                &short("31"),
+                tool_call(30, "terminal.create", json!({})),
+            ),
+        )
+        .await
+        .expect_err("tool outside token scope refused");
+    assert_eq!(err.code, "tool_not_permitted");
+    let rows = net.audit(&peer).read_newest(50).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].outcome, "refused");
+    assert_eq!(rows[0].refusal.as_deref(), Some("tool_not_permitted"));
+    assert_eq!(rows[0].credential_name.as_deref(), Some("work"));
+    assert_eq!(rows[0].credential_id, id(TOKEN_ID));
+    assert_eq!(rows[0].token_id, id(TOKEN_ID));
+    assert_eq!(rows[0].holder_id, format!("token:{}:{owner}", id(TOKEN_ID)));
+    assert!(
+        !format!("{:?}", rows[0]).contains(&token),
+        "no bearer in audit"
+    );
+
+    // An unmatched token record resolves no id or name; the closed refusal is unchanged.
+    let unsynced = format!("srm_{}", "22".repeat(32));
+    let err = b
+        .target
+        .mcp_call(
+            &owner,
+            &make(
+                &unsynced,
+                &short("33"),
+                tool_call(31, "files.list", json!({})),
+            ),
+        )
+        .await
+        .expect_err("unknown token refused");
+    assert_eq!(err.code, "token_not_synced");
+    let rows = net.audit(&peer).read_newest(50).await;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].outcome, "refused");
+    assert_eq!(rows[0].refusal.as_deref(), Some("token_not_synced"));
+    assert!(rows[0].credential_name.is_none());
+    assert!(rows[0].credential_id.is_empty());
+    assert!(rows[0].token_id.is_empty());
+    assert_eq!(rows[0].holder_id, format!("token:unmatched:{owner}"));
+}
+
+#[tokio::test]
 async fn legacy_authority_shapes_are_refused_as_legacy_grant_refused() {
     let net = Net::new();
     let owner = a_id();
@@ -1772,6 +1858,21 @@ async fn activity_page_walks_older_rows_with_a_strict_cursor() {
     );
     let first_oldest = first["window"]["oldest_ms"].as_u64().expect("oldest_ms");
     assert_eq!(first_lines[0]["ts_ms"].as_u64(), Some(first_oldest));
+    let first_reads: Vec<_> = net
+        .frames()
+        .into_iter()
+        .filter(|frame| frame.op == "audit.read")
+        .collect();
+    assert_eq!(
+        first_reads.len(),
+        1,
+        "one peer audit read on the first page"
+    );
+    assert!(
+        first_reads[0].params.get("before_ms").is_none(),
+        "the newest page must omit before_ms so a 2.2.11 peer accepts it: {:?}",
+        first_reads[0].params
+    );
 
     let second = activity_audit_page(net.backend(&owner), 1, Some(first_oldest))
         .await
@@ -1787,6 +1888,20 @@ async fn activity_page_walks_older_rows_with_a_strict_cursor() {
     assert_eq!(
         second["window"]["has_more"], false,
         "no older row: {second}"
+    );
+    let cursor_reads: Vec<_> = net
+        .frames()
+        .into_iter()
+        .filter(|frame| frame.op == "audit.read")
+        .collect();
+    assert_eq!(cursor_reads.len(), 2);
+    assert_eq!(
+        cursor_reads[1]
+            .params
+            .get("before_ms")
+            .and_then(Value::as_u64),
+        Some(first_oldest),
+        "an older page still carries the cursor"
     );
 
     let empty = activity_audit_page(

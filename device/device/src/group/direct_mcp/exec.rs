@@ -953,13 +953,17 @@ impl DirectTarget {
         started: Instant,
     ) {
         let _ = peer;
+        let matched = matched_fleet_token(parsed, view);
         let hold = match (&parsed.door, &parsed.credential) {
             (_, super::frame::DirectCredential::PageGrant { grant }) => {
                 DirectHold::page(peer, grant.page_holder.clone())
             }
             (_, super::frame::DirectCredential::FleetToken { .. }) => {
-                // Never write a presented bearer; the token id is unknown when it did not match.
-                DirectHold::token("unmatched", peer.to_owned())
+                // Never write a presented bearer; only a hash-matched record contributes its id.
+                match matched {
+                    Some(record) => DirectHold::token(record.id.clone(), peer.to_owned()),
+                    None => DirectHold::token("unmatched", peer.to_owned()),
+                }
             }
         };
         let tool = parsed
@@ -977,10 +981,13 @@ impl DirectTarget {
             super::frame::Door::Page => "page_grant",
             super::frame::Door::Fleet => "fleet_token",
         };
+        let token_id = matched.map(|record| record.id.as_str()).unwrap_or("");
         let credential_id = match parsed.door {
             super::frame::Door::Page => hold.holder_id(),
-            super::frame::Door::Fleet => String::new(),
+            super::frame::Door::Fleet => token_id.to_owned(),
         };
+        let credential_name =
+            matched.and_then(|record| token_display_name(&view.snapshot.tokens, &record.id));
         let row = GroupAuditRow::new(RowFacts {
             role: RowRole::Target,
             ts_ms: now,
@@ -991,10 +998,10 @@ impl DirectTarget {
             door: parsed.door.as_str(),
             credential_kind,
             credential_id: &credential_id,
-            credential_name: None,
-            // The matched token id is only known after verification; a refusal before that
-            // carries no id (never the bearer).
-            token_id: "",
+            credential_name: credential_name.as_deref(),
+            // A hash-matched active record names the token; an unknown/revoked or malformed
+            // bearer leaves the id and name empty (never the presented bearer).
+            token_id,
             holder_id: &hold.holder_id(),
             method: &method,
             tool: tool.as_deref(),
@@ -1069,6 +1076,29 @@ impl DirectTarget {
         self.record_refusal(peer, parsed, view, error, now, started)
             .await;
     }
+}
+
+/// The active fleet-token record whose hash matches the presented bearer, if any. Refusals
+/// before a hash match (malformed, unknown, revoked tombstone) resolve to `None`, so the audit
+/// row never echoes an unverified token id or name.
+fn matched_fleet_token<'a>(
+    parsed: &DirectCallParams,
+    view: &'a DirectStateView,
+) -> Option<&'a crate::group::fence::TokenRecord> {
+    if parsed.door != super::frame::Door::Fleet {
+        return None;
+    }
+    let super::frame::DirectCredential::FleetToken { token } = &parsed.credential else {
+        return None;
+    };
+    if !super::frame::is_fleet_token_shape(token) {
+        return None;
+    }
+    let hash = super::frame::token_hash(token);
+    view.snapshot
+        .tokens
+        .iter()
+        .find(|record| record.token_hash == hash)
 }
 
 #[cfg(test)]
