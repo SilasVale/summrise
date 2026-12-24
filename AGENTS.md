@@ -35,10 +35,12 @@ secret), `error_kind` (closed classification), `run_id` and `exit_code`; the pag
 `GET /api/group/audit?limit=200&before_ms=` (exact `has_more`, cap note above the list, `加载更早`);
 Access shows token tool scope against the 60-tool default and warns on stale mint-time snapshots;
 new fleet tokens default to the 60 AI tools without the four internal controls (`txn.*`,
-`browser.cast`). Existing tokens are unchanged and stay valid: all five active tokens minted
-before 2.2.12 keep their snapshots; the two in current use are 57-tool snapshots (missing `task.*`
-and `browser.click`/`browser.type`, carrying the four internal entries), the other three are
-39/52 tools; Access warns and re-mint is operator-paced. **No MCP protocol/tool-profile
+`browser.cast`). **On 2026-12-24 all five active fleet tokens were re-minted to the 60-tool default
+with the same names and device scopes and the five pre-2.2.12 snapshots were revoked;** the
+`local-dsh-mcp` (vm2 DSH) and `work-dsh-mcp` (work DSH) clients were updated and reconnected, the
+other three now hold fresh 60-tool replacements, and Access shows 5 × 60/60 with no stale
+warnings. The backend still never rewrites an existing token's scope; re-mint stays operator-paced.
+**No MCP protocol/tool-profile
 change, group-state/data-layout migration, new dependency or DSH restart.** 2.2.11's session-cap
 128 / automatic-task rotation / `session_limit` / `Sessions N/128` work, 2.2.10's call-state labels,
 2.2.9's Run-window/AI-ops feed, 2.2.8's page-design completion and earlier page fixes are carried
@@ -54,9 +56,8 @@ PASS (R-3 NOT RUN; S5.2 pilot, R-5 scale and R-1 visual/serial waived; topology 
 residuals accepted); 2.2.12 is a diagnostics/visibility follow-up, not a new acceptance round.
 **Post-release cleanup:** the device-local cleanup task ended only auto tasks started at/after the
 rollout cutoff (ended 9VH task-4c718d6e44c83388-692ab0-1 and 84T task-fe209fc2c119e368-678283-1 after per-task pause; running_after=[] on both; the hub verification auto task task-a2175256635912aa-e8c680-1 was also paused/ended with running_after=[]); `/api/local/tasks` showed no leftover rollout task. Known
-residuals are in `docs/RELEASE.md`, the status doc and the 2.2.12 evidence: the pre-2.2.12 active
-tokens' older scope snapshots (five; the two in current use are 57-tool; re-mint when convenient),
-`last_used` untracked, Activity source carrying
+residuals are in `docs/RELEASE.md`, the status doc and the 2.2.12 evidence: `last_used` untracked,
+Activity source carrying
 group-scope call rows only (群组/接入 buckets can be empty), memory timestamps, invite-link
 raw-code dependency, update-probe ambiguity, group RTT not exposed, unwired drawer `runsCount`,
 shared workbench/topbar contrast debt, Files/Runs window chrome in English, operator visual

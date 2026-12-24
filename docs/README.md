@@ -15,13 +15,13 @@ with these documents, these documents win.
 > names, failure/refusal reasons and loads older pages through `before_ms` (200-row page cap noted
 > above the list); Access shows token tool scope against the 60-tool default and warns when a
 > token's mint-time snapshot is stale. New tokens get the 60 AI tools without the four internal
-> controls; existing tokens stay valid and are not rotated. No MCP protocol/tool-profile change,
+> controls; on 2026-12-24 the five active tokens were re-minted to that default and the pre-2.2.12
+> snapshots revoked (same names/scopes; local/work DSH updated). No MCP protocol/tool-profile change,
 > group-state/data-layout migration, new dependency or DSH restart. The hub runs 2.2.12
 > `role: node`, group `Local` 3/3; 9VH/84T run 2.2.12 with `<install>\data` preserved, desktop 5 and
 > `previous=2.2.11`. Acceptance for `R-1`..`R-6` remains **accepted as canary, PARTIAL / WAIVED**
 > (R-3 NOT RUN; waivers in `REPORT.md`); 2.2.12 is a diagnostics/visibility follow-up, not a new
-> acceptance round. Known residuals: pre-2.2.12 active fleet tokens (five; the two in current use
-> are 57-tool) keep older scope snapshots (Access warns; re-mint when convenient), `last_used`
+> acceptance round. Known residuals: `last_used`
 > untracked, `/api/group/audit` still carries
 > call rows only (群组/接入 buckets can be empty), shared workbench/topbar contrast debt, memory
 > timestamps, invite-link raw-code dependency, update-probe ambiguity, unwired drawer `runsCount`,

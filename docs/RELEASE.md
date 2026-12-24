@@ -22,7 +22,11 @@
 > `browser.cast`), not all 64; existing tokens keep their signed snapshot and stay valid (all five
 > active tokens minted before 2.2.12 keep their snapshots; the two used by the current AI clients
 > are 57-tool snapshots — missing `task.*` and `browser.click`/`browser.type`, carrying the four
-> internal entries — and the other three are 39/52 tools; none was rotated automatically). **No MCP protocol/tool-profile change, group-state/schema migration, new dependency or
+> internal entries — and the other three are 39/52 tools; none was rotated automatically).
+> **Post-release (2026-12-24):** all five active fleet tokens were re-minted to the 60-tool default
+> with the same names and device scopes; the five pre-2.2.12 snapshots were revoked and the
+> `local-dsh-mcp`/`work-dsh-mcp` clients updated (Access shows 5 × 60/60, no stale warnings).
+> **No MCP protocol/tool-profile change, group-state/schema migration, new dependency or
 > DSH restart.** **Verification:** `cargo fmt --check`; clippy on modified crates (`-D warnings`);
 > full device unit suite **2391 passed / 0 failed** (serial, matching CI); page `npm run typecheck`,
 > `TZ=UTC npm test` (**205 files / 4862 passed, 2 expected fail**), `npm run build` and `./scripts/build-web.sh --check`

@@ -26,8 +26,9 @@ was moved out of `README.md` so the README can stay a product front page.
 > `run_id` and `exit_code`; Activity shows duration/token name/failure and refusal reasons and
 > loads older pages through `before_ms`; Access shows token tool scope against the 60-tool default
 > and warns on stale snapshots; new tokens get 60 AI tools without the four internal controls.
-> Existing pre-2.2.12 active tokens (five) keep their snapshots; the two in current use are
-> 57-tool (Access warns; re-mint is operator-paced). No MCP protocol/tool-profile change, data-layout migration, new dependency or
+> On 2026-12-24 the five active fleet tokens were re-minted to the 60-tool default and the
+> pre-2.2.12 snapshots revoked (same names/scopes; local/work DSH updated); Access shows
+> 5 × 60/60. No MCP protocol/tool-profile change, data-layout migration, new dependency or
 > DSH restart; 2.2.11's session-cap 128 / auto-task rotation / `Sessions N/128` page work is
 > carried forward. F1 fixed in 2.2.4 and F4 in 2.2.5; F2 test hardening; **F3 remains open:**
 > Setup's upgrade probe cannot copy the live `chrome-profile` Cookies while the device's

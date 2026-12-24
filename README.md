@@ -96,8 +96,9 @@ exit code and run id; 群组 · 活动 shows duration, failure/refusal reasons a
 older pages through `before_ms` (the 200-row cap is visible above the list). Access shows each
 token's tool count against the 60-tool default and warns when an older token's mint-time scope is
 stale; new tokens exclude the four internal controls. Existing tokens keep working and are not
-rotated (the five pre-2.2.12 active tokens keep their snapshots; the two in current use are
-57-tool; Access warns and re-mint is operator-paced). No MCP protocol/tool-profile change or data-layout migration. It carries 2.2.11's
+rotated by a release; on 2026-12-24 the five active fleet tokens were re-minted to the 60-tool
+default and the pre-2.2.12 snapshots revoked (same names and scopes; the local and work DSH
+clients updated; Access shows 5 × 60/60 and no stale warnings). No MCP protocol/tool-profile change or data-layout migration. It carries 2.2.11's
 session-cap and automatic-task rotation (128-session cap; `Sessions N/128`; auto rotation), 2.2.10's
 call-state labels, 2.2.9's Run-window/AI-ops feed, 2.2.8's page-design completion and earlier page
 fixes. vm2 runs 2.2.12 `role: node`, oracle target `100.85.163.159:52635` → `100.85.163.159:49412`,

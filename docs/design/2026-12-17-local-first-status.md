@@ -10,9 +10,13 @@
 > `credential_name`, `error_kind`, `run_id`, `exit_code`; the page reads `refusal`, shows
 > duration/token name/failure reasons and loads older Activity pages via `before_ms` (exact
 > `has_more`, cap note at the top, `加载更早`); Access shows per-token tool counts and stale-scope
-> warnings; new tokens default to 60 AI tools without the four internal controls. Existing live
-> tokens (five active; 57-tool `work-dsh-mcp`/`local-dsh-mcp` in current use) keep their signed
-> snapshots and work (not rotated); re-mint when convenient.
+> warnings; new tokens default to 60 AI tools without the four internal controls. Post-release
+> (2026-12-24) all five active fleet tokens were re-minted to the 60-tool default and the
+> pre-2.2.12 snapshots revoked; the `local-dsh-mcp`/`work-dsh-mcp` clients were updated and Access
+> shows 5 × 60/60, no stale warnings. `main` after 2.2.12 also carries two unreleased follow-ups:
+> the Activity first page omits `before_ms` for rolling compatibility with 2.2.11 peers, and
+> target refusal rows name the hash-matched token (both covered by tests; see
+> `/mnt/build/lanes24/lf-evidence/2.2.12-release/token-remint/`).
 > **No MCP protocol/tool-profile change, group-state/data-layout migration, new dependency or DSH
 > restart.** `cargo fmt --check`, clippy (`-D warnings`), full device unit suite
 > **2391 passed / 0 failed**, `npm run typecheck`, `TZ=UTC npm test` (205 files / 4862 passed, 2 expected fail),

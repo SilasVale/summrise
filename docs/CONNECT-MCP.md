@@ -7,8 +7,9 @@
 > carry additive `credential_name`, `error_kind`, `run_id` and `exit_code`; Activity shows duration,
 > token name, failure/refusal reasons and run id, and loads older pages through
 > `GET /api/group/audit?limit=200&before_ms=`; Access shows token tool scope against the 60-tool
-> default and warns on stale mint-time snapshots (existing live tokens keep their mint-time
-> snapshots and stay valid; the two in current use are 57-tool; re-mint is operator-paced). New fleet tokens default to the 60 AI tools
+> default and warns on stale mint-time snapshots (by 2026-12-24 all five active fleet tokens were
+> re-minted to the 60-tool default and the pre-2.2.12 snapshots revoked; the local and work DSH
+> clients were updated). New fleet tokens default to the 60 AI tools
 > without the four internal controls. No MCP protocol/tool-profile change, group-state/data-layout
 > migration, new dependency or DSH restart. **2.2.11 (prior) is a task/session-cap and
 > automatic-task rotation release:** a Task may attribute at most 128 Sessions (was 32); a bare
@@ -472,11 +473,13 @@ remote Tasks read-only and cannot act on them.
   later release adds tools, older tokens keep their signed snapshot: they still work, and Access
   shows the token's tool count against the current default plus `missing_tools`, `extra_tools`
   and a stale-scope warning. Re-mint the token and update the client to pick up newer tools (for
-  example `task.*`); the backend never rewrites an existing token's scope. All five active fleet
-  tokens minted before 2.2.12 are such snapshots: the two used by the current AI clients
-  (`work-dsh-mcp`, `local-dsh-mcp`) have 57 tools (missing `task.*` and
-  `browser.click`/`browser.type`, carrying the four internal entries), while the other three have
-  39 or 52 tools. They remain valid and are deliberately not rotated automatically.
+  example `task.*`); the backend never rewrites an existing token's scope. Tokens minted before
+  2.2.12 had older snapshots (the two then used by AI clients — `work-dsh-mcp`, `local-dsh-mcp` —
+  had 57 tools, missing `task.*` and `browser.click`/`browser.type` and carrying the four internal
+  entries; the other three had 39 or 52). They were not rotated automatically; on 2026-12-24 the
+  five active tokens were re-minted to the 60-tool default with the same names and device scopes,
+  the pre-2.2.12 snapshots were revoked, and the two DSH clients were updated. A later default
+  change again leaves older tokens on their signed snapshots until an operator re-mints them.
 - **New tokens include `task.*`** (not in the internal control-plane exclusion; exempt from the
   working-transaction requirement but still subject to the token's `tools` allowlist). Old tokens
   without `task.*` need not work; no old-token control-plane bypass exists. A new token no longer
