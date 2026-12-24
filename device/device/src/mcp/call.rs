@@ -57,6 +57,9 @@ pub(super) struct CallAudit<'a> {
     pub(super) step_title: Option<String>,
     /// The rmcp connection's own session handle on `/mcp`; `None` on raw doors.
     pub(super) session_handle: Option<SessionHandle>,
+    /// The call's cancellation control: gates tell a live reconnect from a call already
+    /// cancelled by its session closing.
+    pub(super) control: &'a CallControl,
 }
 
 impl CallAudit<'_> {
@@ -255,6 +258,7 @@ impl DeviceServer {
             plan_step: None,
             step_title: None,
             session_handle: context.session.clone(),
+            control: &control,
         };
         // O9 refusal storm control: a caller that already spent its refusal budget for this tool
         // is answered `rate_limited` immediately, without dispatching or writing a per-call audit
@@ -321,6 +325,7 @@ impl DeviceServer {
             name,
             arguments: &arguments,
             holder: &holder,
+            control: &control,
             meta: &context.meta,
             current,
             client: client.as_ref(),

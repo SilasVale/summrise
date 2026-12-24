@@ -297,10 +297,15 @@ impl DeviceServer {
         // Reconnect: the same holder resuming its detached task through a task-bound call or
         // `task.status` clears `ai_detached` and announces `task.attached` (a task-bound work call
         // normally clears it in scope resolution; this covers `task.*` reads and refused calls).
+        // A call already cancelled (its session closed or the caller cancelled) is unwinding, not
+        // reconnecting: it must leave the disconnect hook's `ai_detached` in place.
         if let Some(task_id) = audit.task_id.as_ref() {
             let now_ms = crate::http::now_ms();
             if let Some(task) = self.txns.task(task_id) {
-                if task.ai_detached && task.effective_holder() == audit.holder {
+                if task.ai_detached
+                    && task.effective_holder() == audit.holder
+                    && audit.control.reason().is_none()
+                {
                     if let Some(updated) = self.txns.mark_task_attached(task_id, now_ms) {
                         let _ = super::publish_task_event(
                             self.bus.as_deref(),

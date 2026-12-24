@@ -35,6 +35,7 @@ use super::call_meta::{CallMeta, PlanStepMeta};
 use super::session::SessionHandle;
 use super::{publish_task_event, record_task_expiry, DeviceServer, TxnResolution};
 use crate::capabilities::terminal::SessionId;
+use crate::remote::CallControl;
 use crate::txns::TASK_CAPACITY_REASON;
 use crate::txns::{check_task_owner, Task, TaskError};
 
@@ -70,6 +71,9 @@ pub(super) struct ScopeInput<'a> {
     pub(super) name: &'a str,
     pub(super) arguments: &'a Map<String, Value>,
     pub(super) holder: &'a Holder,
+    /// This call's cancellation control: a call already cancelled by its session closing (or an
+    /// explicit cancel) must not clear another connection's `ai_detached` on its way out.
+    pub(super) control: &'a CallControl,
     pub(super) meta: &'a CallMeta,
     pub(super) current: Option<TaskId>,
     pub(super) client: Option<&'a ClientAttribution>,
@@ -714,8 +718,14 @@ impl DeviceServer {
                 false,
             ));
         };
-        // Reconnecting to a detached task clears the flag on the first call that resumes it.
-        if task.ai_detached && task.effective_holder() == holder && !is_operator(holder) {
+        // Reconnecting to a detached task clears the flag on the first live call that resumes it.
+        // A call already cancelled because its session closed must not reattach the task as it
+        // unwinds: the disconnect hook owns the detached state.
+        if task.ai_detached
+            && task.effective_holder() == holder
+            && !is_operator(holder)
+            && input.control.reason().is_none()
+        {
             if let Some(updated) = self.txns.mark_task_attached(&task.id, now) {
                 let _ = publish_task_event(
                     self.bus.as_deref(),

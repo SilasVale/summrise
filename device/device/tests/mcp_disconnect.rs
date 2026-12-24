@@ -681,6 +681,13 @@ async fn a_closed_mcp_session_detaches_but_a_dropped_standalone_get_stream_does_
             })
     })
     .await;
+    assert!(
+        !device
+            .audit()
+            .iter()
+            .any(|row| { row["event"] == "task.attached" && row["task_id"] == task_id.as_str() }),
+        "a call cancelled by DELETE must not reattach the task as it unwinds"
+    );
     slow.abort();
 
     // A fresh session resumes the same task.
