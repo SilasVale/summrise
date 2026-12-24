@@ -5,7 +5,30 @@ removed the old public-console, hub-entry, 2.1.0 and autonomous-loop records fro
 they remain in **git history** only. When a sentence in an old commit or an external note disagrees
 with these documents, these documents win.
 
-> **2026-12-24 current state (v2.2.12).** `v2.2.12` is the published Activity-diagnostics and
+> **2026-12-25 current state (v2.2.13).** `v2.2.13` is the published AI-call/desktop
+> coordination release and live canary pointer: source `main` `32320d608efe067eb1c7a6ec4b79b5b9c7b0b223`, tag `v2.2.13`,
+> release `496540554`, source CI `51643461454` (attempt 2, all five jobs success), installer
+> `51650371113` (attempt 1, both jobs success; 22 assets); pointer `99b24d509751a7d4271cc0161dfa70a3bcfc3ba5dbe843a748cf68d8304e6d3f` (605
+> bytes; previous `349f9d66cf862195c6ce00445ffadc21259a4020ce1fd532e39a5a25a719e0da`; rollback **2.2.12**, with 2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
+> also retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS). Captured `runs.exec` output is decoded with
+> the active Windows console output code page (CP936) instead of lossy UTF-8; a running `runs.exec`
+> is attributed to its task at accept time and its output follows live in `runs.status` and the Run
+> window; a modern client's `server/discover` protocol-era probe is answered `-32601` and writes no
+> Activity refusal row. No MCP protocol/tool-profile change, group-state/data-layout migration, new
+> dependency or DSH restart; active tokens are unchanged. The hub runs 2.2.13 `role: node`, group
+> `Local` 3/3; 9VH/84T run 2.2.13 with `<install>\data` preserved, desktop 5 and
+> `previous=2.2.12`. Acceptance for `R-1`..`R-6` remains **accepted as canary, PARTIAL / WAIVED**
+> (R-3 NOT RUN; waivers in `REPORT.md`); 2.2.13 is an AI-call/desktop coordination follow-up, not a
+> new acceptance round. Known residuals: lossy decoder fallback for undecodable bytes and
+> per-host code-page heuristic, raw-byte history counts, no automatic rail-destination navigation,
+> `last_used` untracked, `/api/group/audit` carrying call rows only (群组/接入 buckets can be empty),
+> shared workbench/topbar contrast debt, memory timestamps, invite-link raw-code dependency,
+> update-probe ambiguity, unwired drawer `runsCount`, F3 open follow-up; see `RELEASE.md` and the
+> status doc. 2.2.12 and earlier records remain as history. Acceptance report:
+> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; 2.2.13 evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.13-release/`.
+
+> **Prior state (2026-12-24, v2.2.12).** `v2.2.12` is the published Activity-diagnostics and
 > token-scope release and live canary pointer: source `main` `d11e9448a30ed4c10da9b9e6ae21782c8d467989`, tag `v2.2.12`,
 > release `495004146`, source CI `51394587038` (attempt 1, all five jobs success; device core 17:28:37–17:45:16Z, Windows lifecycle 17:28:34–17:53:16Z, console web 17:28:33–17:33:36Z), installer
 > `51394601863` (attempt 1, all jobs success; Linux hub/broker/relay 17:28:38–17:34:01Z, Windows installer 17:34:05–18:00:19Z, 22 assets); pointer `349f9d66cf862195c6ce00445ffadc21259a4020ce1fd532e39a5a25a719e0da` (605

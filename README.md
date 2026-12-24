@@ -85,26 +85,27 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 ::    A group's /mcp/all takes a fleet token and an explicit machine list.
 ```
 
-**Where it stands (2026-12-24).** The **hostless cutover was executed** on 2026-12-20: vm2 runs
+**Where it stands (2026-12-25).** The **hostless cutover was executed** on 2026-12-20: vm2 runs
 the hostless hub (`role: node`), group `Local` has 3/3 machines online (hub, `DESKTOP-84T3LIN`,
 `DESKTOP-9VH92BJ`), the own `/mcp/all` fleet door returns the 38-tool core profile per machine and
 the page-to-member hop `/api/group/mcp` works; rollback material remains under
-`/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`. **2.2.12 is the published canary**
-(`v2.2.12`, source `main` `d11e9448a30ed4c10da9b9e6ae21782c8d467989`, release `495004146`): a diagnostics and
-visibility follow-up. Group audit rows now carry the token display name, a closed failure class,
-exit code and run id; 群组 · 活动 shows duration, failure/refusal reasons and run id, and loads
-older pages through `before_ms` (the 200-row cap is visible above the list). Access shows each
-token's tool count against the 60-tool default and warns when an older token's mint-time scope is
-stale; new tokens exclude the four internal controls. Existing tokens keep working and are not
-rotated by a release; on 2026-12-24 the five active fleet tokens were re-minted to the 60-tool
-default and the pre-2.2.12 snapshots revoked (same names and scopes; the local and work DSH
-clients updated; Access shows 5 × 60/60 and no stale warnings). No MCP protocol/tool-profile change or data-layout migration. It carries 2.2.11's
-session-cap and automatic-task rotation (128-session cap; `Sessions N/128`; auto rotation), 2.2.10's
-call-state labels, 2.2.9's Run-window/AI-ops feed, 2.2.8's page-design completion and earlier page
-fixes. vm2 runs 2.2.12 `role: node`, oracle target `100.85.163.159:52635` → `100.85.163.159:49412`,
-group 3/3; 9VH/84T run 2.2.12 with `<install>\data` preserved and `previous=2.2.11`. Canary
-acceptance for `R-1`..`R-6` remains **accepted as canary, PARTIAL / WAIVED** (`R-3` NOT RUN; waivers
-in `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); 2.2.12 is not a new acceptance
+`/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`. **2.2.13 is the published canary**
+(`v2.2.13`, source `main` `32320d608efe067eb1c7a6ec4b79b5b9c7b0b223`, release `496540554`): an AI-call/desktop
+coordination follow-up from the live check of recent calls. `runs.exec` stdout/stderr is now decoded
+with the Windows console code page, so PowerShell/`cmd` output in Chinese no longer turns into
+replacement characters or mismatched glyphs; history previews, replay, `runs.status` and the Run
+window share that decoding. A running `runs.exec` is attributed to its task when accepted and its
+captured output is published to the live-run store while it runs, so the desktop Run window and
+`runs.status` follow the tail before the call answers. A modern MCP client's `server/discover`
+protocol-era probe is answered `-32601` without an Activity refusal row. No MCP protocol/tool-profile
+change, group-state/data-layout migration, new dependency or DSH restart; existing tokens are
+unchanged. It carries 2.2.12's Activity diagnostics/token-scope work, 2.2.11's session-cap and
+automatic-task rotation, 2.2.10's call-state labels, 2.2.9's Run-window/AI-ops feed, 2.2.8's
+page-design completion and earlier page fixes. vm2 runs 2.2.13 `role: node`, oracle target
+`100.85.163.159:49412` → `100.85.163.159:32789`, group 3/3; 9VH/84T run 2.2.13 with
+`<install>\data` preserved and `previous=2.2.12`. Canary acceptance for `R-1`..`R-6` remains
+**accepted as canary, PARTIAL / WAIVED** (`R-3` NOT RUN; waivers in
+`/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); 2.2.13 is not a new acceptance
 round. Earlier records (`docs/design/2026-12-19-final-ui-mcp-acceptance.md`,
 `docs/design/2026-12-20-next-step-plan.md`, `docs/design/2026-12-20-data-layout.md`) remain as
 history where they differ. See [Release](docs/RELEASE.md),

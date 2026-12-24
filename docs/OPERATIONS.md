@@ -4,83 +4,46 @@ The runbook index and the everyday commands: build it, test it, install it, upda
 machine, cut a release. Each heavier operation has its own document, listed at the end. This page
 was moved out of `README.md` so the README can stay a product front page.
 
-> **Current state — 2026-12-24 (v2.2.12 Activity-diagnostics and token-scope canary released;
-> hostless cutover live; acceptance unchanged).** `v2.2.12` is the published release and live
-> canary pointer (source `d11e9448a30ed4c10da9b9e6ae21782c8d467989`, tag `v2.2.12`, release `495004146`, source CI
-> `51394587038`, installer `51394601863`; pointer `349f9d66cf862195c6ce00445ffadc21259a4020ce1fd532e39a5a25a719e0da`, 605
-> bytes; rollback **2.2.11**, with 2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained;
-> `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS; see `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.12 as a
-> hostless node: `/health` answers `version: 2.2.12`, `role: node`; group `Local` 3/3 online; the
-> static `summrise-hub` binary is 2.2.12; oracle target `100.85.163.159:49412` (was
-> `100.85.163.159:52635`). Own MCP path is `http://127.0.0.1:7737/mcp/all` (standard `tools/list`
+> **Current state — 2026-12-25 (v2.2.13 AI-call/desktop coordination canary released;
+> hostless cutover live; acceptance unchanged).** `v2.2.13` is the published release and live
+> canary pointer (source `32320d608efe067eb1c7a6ec4b79b5b9c7b0b223`, tag `v2.2.13`, release `496540554`, source CI
+> `51643461454`, installer `51650371113`; pointer `99b24d509751a7d4271cc0161dfa70a3bcfc3ba5dbe843a748cf68d8304e6d3f`, 605
+> bytes; rollback **2.2.12**, with 2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained;
+> `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS; see `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.13 as a
+> hostless node: `/health` answers `version: 2.2.13`, `role: node`; group `Local` 3/3 online; the
+> static `summrise-hub` binary is 2.2.13; oracle target `100.85.163.159:32789` (was
+> `100.85.163.159:49412`). Own MCP path is `http://127.0.0.1:7737/mcp/all` (standard `tools/list`
 > needs no selector; `tools/call` passes `arguments.device`), the page bridge
 > `POST /api/group/mcp`, and each device's local `/mcp`. 9VH (`C:\Program Files\Summrise`, data
 > `C:\Program Files\Summrise\data`) and 84T (`E:\Program Files\Summrise`, data
-> `E:\Program Files\Summrise\data`) run 2.2.12; data/ACL preserved and desktop relaunched; both
-> serve the 2.2.12 page (`data-lf-group-activity-window`, `data-lf-token-scope` and
-> `data-lf-session-quota` present, `/api/panel` 2.2.12) with `previous=2.2.11`. 84T's local broker
+> `E:\Program Files\Summrise\data`) run 2.2.13; data/ACL preserved and desktop relaunched; both
+> serve the 2.2.13 page (`/api/panel` 2.2.13) with `previous=2.2.12`. 84T's local broker
 > is retired (moved to vm2); the vm2 broker 8443 + relay 8444 and the oracle STUN forwarder remain
 > required (**S5.8 not met**), accepted as residual. `console.saisi.online` is static
-> release-artifacts only (`/installers/...`; `/` and `/health` return 404). **2.2.12 is a
-> diagnostics and visibility follow-up:** group audit rows add `credential_name`, `error_kind`,
-> `run_id` and `exit_code`; Activity shows duration/token name/failure and refusal reasons and
-> loads older pages through `before_ms`; Access shows token tool scope against the 60-tool default
-> and warns on stale snapshots; new tokens get 60 AI tools without the four internal controls.
-> On 2026-12-24 the five active fleet tokens were re-minted to the 60-tool default and the
-> pre-2.2.12 snapshots revoked (same names/scopes; local/work DSH updated); Access shows
-> 5 × 60/60. No MCP protocol/tool-profile change, data-layout migration, new dependency or
-> DSH restart; 2.2.11's session-cap 128 / auto-task rotation / `Sessions N/128` page work is
-> carried forward. F1 fixed in 2.2.4 and F4 in 2.2.5; F2 test hardening; **F3 remains open:**
+> release-artifacts only (`/installers/...`; `/` and `/health` return 404). **2.2.13 is an AI-call
+> and desktop coordination follow-up:** `runs.exec` output is decoded with the active Windows
+> console output code page (CP936) instead of lossy UTF-8, covering the recorded result, history
+> previews, replay, `runs.status`/observe and the Run window; a running `runs.exec` is attributed to
+> its task at accept time and publishes
+> its output to the live-run store while it runs, so `runs.status` and the desktop Run window
+> follow the tail before the call answers; a `server/discover` era probe is answered `-32601`
+> without an Activity refusal row. Existing history rows remain readable and active tokens are
+> unchanged. No MCP protocol/tool-profile change, data-layout migration, new dependency or
+> DSH restart; 2.2.12's Activity diagnostics and token-scope visibility, 2.2.11's session-cap
+> 128 / auto-task rotation, 2.2.10's call-state labels and earlier work are carried forward. F1
+> fixed in 2.2.4 and F4 in 2.2.5; F2 test hardening; **F3 remains open:**
 > Setup's upgrade probe cannot copy the live `chrome-profile` Cookies while the device's
 > `chrome-headless-shell.exe` runs (`os error 32`, `current.txt` untouched); upgrade with the
-> browser engine stopped and relaunch the desktop (done for 2.2.12). Acceptance for `R-1`..`R-6`
+> browser engine stopped and relaunch the desktop (done for 2.2.13). Acceptance for `R-1`..`R-6`
 > was executed on 2026-12-20 and the operator signed off at 19:20 CST as **accepted canary, PARTIAL
 > / WAIVED, not a full PASS** (R-3 NOT RUN; S5.2 pilot and R-5 scale waived; R-1 visual/serial
-> waived; topology and lossy rollback residuals accepted); 2.2.12 is a diagnostics/visibility
-> follow-up, not a new acceptance round. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.12-release/EVIDENCE.md`,
-> `/mnt/build/lanes24/lf-evidence/2.2.11-release/EVIDENCE.md`,
-> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; pre-2.2.12 hub backup at
-> `/var/backups/summrise-pre-2.2.12-20261223T180310Z`. Rollout-created auto tasks were ended after verification (ended 9VH task-4c718d6e44c83388-692ab0-1 and 84T task-fe209fc2c119e368-678283-1 after per-task pause; running_after=[] on both; the hub verification auto task task-a2175256635912aa-e8c680-1 was also paused/ended with running_after=[]); the
+> waived; topology and lossy rollback residuals accepted); 2.2.13 is an AI-call/desktop coordination
+> follow-up, not a new acceptance round. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.13-release/EVIDENCE.md`,
+> `/mnt/build/lanes24/lf-evidence/2.2.12-release/EVIDENCE.md`,
+> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; pre-2.2.13 hub backup at
+> `/var/backups/summrise-pre-2.2.13-20261224T194640Z`. Rollout-created auto tasks were ended after verification (9VH task-4c718d6e44c83388-907894-1 and 84T task-fe209fc2c119e368-2ffef2-1 paused+completed; running_after=[] on both); the
 > cleanup only targeted auto tasks started at/after the rollout cutoff. Sections below dated
 > earlier describe prior records and remain as history.
-
-> **Prior state — 2026-12-22 (v2.2.10 call-state label follow-up canary; retained as history).** `v2.2.10` is the published release and live canary
-> pointer (source `45834bde7e512c769e88a6e5f2f1baa802e2a190`, tag `v2.2.10`, release `492187535`, source CI
-> `50955631099`, installer `50955641660`; pointer `7451b126c8f83da125eef09eef9f962f4d576617e409012440d2e7293d3b50fe`, 605 bytes;
-> rollback **2.2.9**, with 2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained; `verify-release`
-> 67 PASS / 0 FAIL, VERDICT=PASS; see `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.10 as a hostless node:
-> `/health` answers `version: 2.2.10`, `role: node`; group `Local` 3/3 online; the static
-> `summrise-hub` binary is 2.2.10; oracle target `100.85.163.159:33734` (was
-> `100.85.163.159:38750`). Own MCP path is `http://127.0.0.1:7737/mcp/all` (standard `tools/list`
-> needs no selector; `tools/call` passes `arguments.device`), the page bridge `POST /api/group/mcp`,
-> and each device's local `/mcp`. 9VH (`C:\Program Files\Summrise`, data
-> `C:\Program Files\Summrise\data`) and 84T (`E:\Program Files\Summrise`, data
-> `E:\Program Files\Summrise\data`) run 2.2.10; data/ACL/console facts preserved and desktops
-> relaunched; both serve the 2.2.10 page (`data-lf-task-run-tabs` and `data-lf-ops-following`
-> present, `/api/panel` 2.2.10). 84T's local broker is retired (moved to vm2); the vm2 broker 8443
-> + relay 8444 and the oracle STUN forwarder remain required (attempt A rolled back; **S5.8 not
-> met**), accepted as residual. `console.saisi.online` is static release-artifacts only
-> (`/installers/...`; `/` and `/health` return 404). **2.2.10 is a page-only call-state label fix:**
-> a read-only 84T MCP query showed the AI-ops `Denied` cards were `runs.exec` commands that ran and
-> exited 1 (`executed_failure`), with no approval involved; closed failure reasons
-> (`executed_failure`, `arguments`, `internal`, `timeout`) now render as `Failed` (matching the
-> task snapshot), while approval/policy denials stay `Denied` and pause/end/handover refusals stay
-> `Refused`. No MCP/API/group-state/data migration; it carries 2.2.9's Run-window/AI-ops follow-up
-> and 2.2.8's page-design completion. F1 fixed in 2.2.4 and F4 fixed in 2.2.5; F2 test hardening;
-> **F3 remains open:** Setup's upgrade probe cannot copy the live `chrome-profile` Cookies while the
-> device's `chrome-headless-shell.exe` runs (`os error 32`, `current.txt` untouched); upgrade with
-> the browser engine stopped and relaunch the desktop (done for 2.2.10). Acceptance for `R-1`..`R-6`
-> was executed on 2026-12-20 and the operator signed off at 19:20 CST as **accepted canary, PARTIAL /
-> WAIVED, not a full PASS** (R-3 NOT RUN; S5.2 pilot and R-5 scale waived; R-1 visual/serial waived;
-> topology and lossy rollback residuals accepted); 2.2.10 is a call-state label bug-fix follow-up,
-> not a new acceptance round. Evidence:
-> `/mnt/build/lanes24/lf-evidence/2.2.10-release/EVIDENCE.md`, 84T analysis
-> `/mnt/build/lanes24/lf-evidence/84t-mcp-investigation-20261222/FINDINGS.md`,
-> `/mnt/build/lanes24/lf-evidence/page-design-optimization-20261222/EVIDENCE.md`,
-> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; pre-2.2.10 hub backup at
-> `/var/backups/summrise-pre-2.2.10-20261222T031012Z`. Rollout-created auto tasks were ended after verification (ended 9VH task-4c718d6e44c83388-bbe0f0-2 and 84T task-fe209fc2c119e368-ed9028-1 after per-task pause, running_after=[] on both; no MCP target call after cleanup); the
-> cleanup only targeted auto tasks started at/after the rollout cutoff. Sections below dated earlier
-> describe prior records and remain as history.
 
 > **Prior state — 2026-12-22 (v2.2.9 page follow-up canary; retained as history).** `v2.2.9` is the published release and live canary pointer (source
 > `8c22f4a1986de242c692c75a2a4fa65748350dae`, tag `v2.2.9`, release `492052839`, source CI `50929256894`,

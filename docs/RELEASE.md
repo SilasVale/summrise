@@ -1,6 +1,51 @@
 # Release status
 
-> **2026-12-24 canary release — v2.2.12 (current).** `v2.2.12` is the published release and
+> **2026-12-25 canary release — v2.2.13 (current).** `v2.2.13` is the published release and
+> live canary pointer: source `main` `32320d608efe067eb1c7a6ec4b79b5b9c7b0b223`, annotated tag `v2.2.13`, GitHub release
+> `496540554` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.13`, published
+> `2026-12-24T19:46:21Z (03:46:21 CST 2026-12-25)`, prerelease, 22 assets, unsigned R1/D2), source-SHA CI run `51643461454`
+> (attempt 2, all five jobs success) and installer run `51650371113` (attempt 1, both jobs success; 22 assets). The mirror `/installers/releases/v2.2.13/canary/` is installed and the pointer is
+> `2.2.13` (`99b24d509751a7d4271cc0161dfa70a3bcfc3ba5dbe843a748cf68d8304e6d3f`, 605 bytes; previous `349f9d66cf862195c6ce00445ffadc21259a4020ce1fd532e39a5a25a719e0da`; rollback
+> pointer/mirror **2.2.12**, with 2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained;
+> `verify-release` **67 PASS / 0 FAIL, VERDICT=PASS**). **AI MCP calls ↔ the desktop app (driven by the
+> 2.2.12 live check of recent calls as the desktop client displays them):** captured `runs.exec`
+> stdout/stderr is decoded with the active Windows console output code page instead of
+> `String::from_utf8_lossy` (CP936 `NP系列` had rendered as `NPϵ��` and PowerShell's CLIXML
+> `正在准备首次使用模块。` as replacement characters), shared by the recorded result, history
+> previews, replay, `runs.status`/observe and the Run window; a running `runs.exec` is attributed to
+> its task at accept time (`task.session` open + `run:<id>`) and its captured output is published to
+> the live-run store while it runs, so `observe`/`runs.status` and the desktop Run window follow the
+> tail before the call answers (the running note says `命令仍在运行，尚未产生输出。` and that the
+> tail updates live); and a modern MCP client's `server/discover` protocol-era probe is answered
+> `-32601` with no call/refusal row, so Activity no longer shows `已拒绝 · 不支持的方法` for
+> handshake negotiation (ordinary unsupported methods still leave their refused row). **No MCP
+> protocol version or tool-profile change, group-state/schema migration, new dependency or DSH
+> restart**; active fleet tokens are unchanged and none was revoked or rotated. **Verification:**
+> `cargo fmt --check`; workspace clippy (`-D warnings`); full device unit suite
+> **2402 passed / 0 failed** (serial, matching CI); `cargo xwin check` for the Windows target; page
+> `npm run typecheck`, `TZ=UTC npm test` (**205 files; 4863 passed, 2 expected fail**), `npm run build` and
+> `./scripts/build-web.sh --check` exit 0; real-browser `gate:local` all six legs passed; live
+> verification on the hub and both Windows machines (`hub discover probe -32601 with 0 new rows, runs.exec exit-7 diagnostics and older Activity page; 9VH/84T CP936 decode + live tail + run session at accept live_ok=True; page 200 rows/older button/60-60 scopes, 0 console errors`); static gates
+> `check-monolith-ratchet`, `check-architecture`, `check-activity-contract`, `doc-gate-map`,
+> `check-no-console`, `check-brand-assets`, `check-hostless-copy`, `check-run-limits` and
+> `git diff --check` pass. **Rollout:** hub on 2.2.13 `role: node`, oracle forward target
+> `100.85.163.159:49412` → `100.85.163.159:32789`, group `Local` 3/3; 9VH upgraded
+> 2.2.12→2.2.13 (03:47:36–03:49:19 CST); 84T (03:49:31–03:52:54 CST); both preserve data/ACL, relaunch
+> desktop (5 processes), serve the 2.2.13 page and keep `2.2.12` as previous. **Post-release
+> cleanup:** the device-local cleanup task paused/ended only auto tasks started at/after the rollout
+> cutoff (9VH task-4c718d6e44c83388-907894-1 and 84T task-fe209fc2c119e368-2ffef2-1 paused+completed; running_after=[] on both); no MCP target call after cleanup. The pre-2.2.13 hub backup is at
+> `/var/backups/summrise-pre-2.2.13-20261224T194640Z`. **Known limits:** the decoder's code-page choice is a per-host heuristic
+> (console output code page, else ANSI, else OEM; ASCII/valid UTF-8 pass through) and history byte
+> counts remain raw stream lengths rather than decoded lengths; the desktop page does not move the
+> rail destination on its own when a task produces a call (windows/tabs follow the task inside
+> AI 工作台; browsing another page stays the operator's choice); F3 (upgrade probe versus a running
+> browser profile) remains open and the rollout stopped the browser engine first. **Acceptance
+> unchanged from 2026-12-20:** **accepted canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers in the
+> acceptance report); 2.2.13 is an AI-call/desktop coordination follow-up, not a new R-1..R-6 round.
+> Evidence: `/mnt/build/lanes24/lf-evidence/2.2.13-release/` (`EVIDENCE.md`, `CLOSEOUT`,
+> `gate-full/`, logs, `windows/`, `investigate/`).
+
+> **Prior state (2026-12-24, v2.2.12 Activity-diagnostics and token-scope release; retained as history).** `v2.2.12` is the published release and
 > live canary pointer: source `main` `d11e9448a30ed4c10da9b9e6ae21782c8d467989`, annotated tag `v2.2.12`, GitHub release
 > `495004146` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.12`, published
 > `2026-12-23T18:02:45Z (02:02:45 CST 2026-12-24)`, prerelease, 22 assets, unsigned R1/D2), source-SHA CI run `51394587038`

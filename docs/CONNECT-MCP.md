@@ -1,17 +1,21 @@
 # Connecting an AI client
 
-> **2026-12-24 update (current canary `v2.2.12`; rollback `2.2.11`; `2.2.10`, `2.2.9`, `2.2.8`,
-> `2.2.7`, `2.2.6` and `2.2.5` also retained).** The hostless cutover was executed on 2026-12-20 and
-> the own fleet door is the hostless hub's `http://127.0.0.1:7737/mcp/all` (a fleet token names an
-> explicit machine list). **2.2.12 is a diagnostics and visibility follow-up:** group audit rows
-> carry additive `credential_name`, `error_kind`, `run_id` and `exit_code`; Activity shows duration,
-> token name, failure/refusal reasons and run id, and loads older pages through
+> **2026-12-25 update (current canary `v2.2.13`; rollback `2.2.12`; `2.2.11`, `2.2.10`, `2.2.9`,
+> `2.2.8`, `2.2.7`, `2.2.6` and `2.2.5` also retained).** The hostless cutover was executed on
+> 2026-12-20 and the own fleet door is the hostless hub's `http://127.0.0.1:7737/mcp/all` (a fleet
+> token names an explicit machine list). **2.2.13 is an AI-call/desktop coordination follow-up:**
+> captured `runs.exec` output is decoded with the active Windows console output code page (CP936
+> and PowerShell CLIXML no longer mojibake; the recorded result, previews, replay, `runs.status` and
+> the Run window share the decoding); a running `runs.exec` is attributed to its task at accept
+> time and its output follows live in `runs.status` and the desktop Run window; a
+> `server/discover` protocol-era probe is answered `-32601` without an Activity refusal row. No MCP
+> protocol/tool-profile change, group-state/data-layout migration, new dependency or DSH restart;
+> existing tokens are unchanged. **2.2.12 is the prior Activity-diagnostics and token-scope
+> release:** group audit rows add `credential_name`, `error_kind`, `run_id` and `exit_code`; Activity
+> shows duration, token name, failure/refusal reasons and run id, and loads older pages through
 > `GET /api/group/audit?limit=200&before_ms=`; Access shows token tool scope against the 60-tool
-> default and warns on stale mint-time snapshots (by 2026-12-24 all five active fleet tokens were
-> re-minted to the 60-tool default and the pre-2.2.12 snapshots revoked; the local and work DSH
-> clients were updated). New fleet tokens default to the 60 AI tools
-> without the four internal controls. No MCP protocol/tool-profile change, group-state/data-layout
-> migration, new dependency or DSH restart. **2.2.11 (prior) is a task/session-cap and
+> default and warns on stale mint-time snapshots; new fleet tokens default to the 60 AI tools without
+> the four internal controls. **2.2.11 is a task/session-cap and
 > automatic-task rotation release:** a Task may attribute at most 128 Sessions (was 32); a bare
 > session-creating call on a full current automatic task retires it as `expired` and continues in a
 > fresh automatic task, while explicit/inherited/paused/handed-over/in-flight tasks keep

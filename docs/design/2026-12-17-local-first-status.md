@@ -1,6 +1,28 @@
 # Local-first page and self-hosted group: current status and handoff
 
-> **2026-12-24 Activity diagnostics and token-scope release (v2.2.12, current).** `v2.2.12` is
+> **2026-12-25 AI-call/desktop coordination release (v2.2.13, current).** `v2.2.13` is
+> published and the live canary pointer: source `main` `32320d608efe067eb1c7a6ec4b79b5b9c7b0b223`, tag `v2.2.13`, release
+> `496540554` (prerelease, 22 assets, unsigned R1/D2), source CI `51643461454`
+> (attempt 2, all five jobs success), installer `51650371113` (attempt 1, both jobs success; 22 assets); mirror
+> `/installers/releases/v2.2.13/canary/`; pointer `99b24d509751a7d4271cc0161dfa70a3bcfc3ba5dbe843a748cf68d8304e6d3f` (605 bytes;
+> previous `349f9d66cf862195c6ce00445ffadc21259a4020ce1fd532e39a5a25a719e0da`; rollback **2.2.12**, with 2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
+> retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS). **Fix:** run output is decoded with the active
+> Windows console output code page (CP936/PowerShell CLIXML no longer mojibake), a running
+> `runs.exec` is attributed at accept time (`run:<id>` session) and its output follows live in
+> `runs.status` and the Run window, and a `server/discover` era probe is answered `-32601` without
+> an Activity refusal row. Existing history rows remain readable; existing tokens are unchanged.
+> **No MCP protocol/tool-profile change, group-state/data-layout migration, new dependency or DSH
+> restart.** `cargo fmt --check`, workspace clippy (`-D warnings`), full device unit suite
+> **2402 passed / 0 failed**, `cargo xwin check`, `npm run typecheck`, `TZ=UTC npm test`
+> (205 files; 4863 passed, 2 expected fail), `build-web.sh --check`, `gate:local` (all six legs passed), static gates pass;
+> live check hub discover probe -32601 with 0 new rows, runs.exec exit-7 diagnostics and older Activity page; 9VH/84T CP936 decode + live tail + run session at accept live_ok=True; page 200 rows/older button/60-60 scopes, 0 console errors. Hub on 2.2.13 `role: node`, oracle target `100.85.163.159:49412` →
+> `100.85.163.159:32789`, group `Local` 3/3; 9VH/84T on 2.2.13 with data/ACL preserved, desktop 5 and
+> `previous=2.2.12`; rollout auto tasks ended by cleanup (9VH task-4c718d6e44c83388-907894-1 and 84T task-fe209fc2c119e368-2ffef2-1 paused+completed; running_after=[] on both); pre-2.2.13 hub backup at
+> `/var/backups/summrise-pre-2.2.13-20261224T194640Z`. Acceptance unchanged: **accepted canary, PARTIAL / WAIVED**. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.13-release/` (`EVIDENCE.md`, `CLOSEOUT`, `gate-full/`, logs).
+> The 2.2.12 Activity/token-scope follow-up below is retained history.
+
+> **Prior state (2026-12-24, v2.2.12 Activity diagnostics and token-scope release; retained as history).** `v2.2.12` is
 > published and the live canary pointer: source `main` `d11e9448a30ed4c10da9b9e6ae21782c8d467989`, tag `v2.2.12`, release
 > `495004146` (prerelease, 22 assets, unsigned R1/D2), source CI `51394587038`
 > (attempt 1, all five jobs success; device core 17:28:37–17:45:16Z, Windows lifecycle 17:28:34–17:53:16Z, console web 17:28:33–17:33:36Z), installer `51394601863` (attempt 1, all jobs success; Linux hub/broker/relay 17:28:38–17:34:01Z, Windows installer 17:34:05–18:00:19Z, 22 assets); mirror
