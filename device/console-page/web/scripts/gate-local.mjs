@@ -3208,6 +3208,10 @@ async function runEnLeg(browser, html, evidenceDir) {
     await second.page.locator('[data-lf-page="group"]').waitFor({ state: 'visible' });
     await waitFor(async () => await second.page.locator('[data-lf-group-overview]').isVisible(), { label: 'English group overview' });
     await waitFor(async () => (await second.page.locator('[data-lf-group-stat]').count()) === 4, { label: 'English overview stats' });
+    // The pending-changes read resolves independently of the group stats: wait for its row
+    // before reading the overview text, or a loaded CI machine sees "Reading pending changes…"
+    // where the pending title assertion expects the proposal.
+    await waitFor(async () => (await second.page.locator('[data-lf-group-pending-item]').count()) >= 1, { label: 'English overview pending change row' });
     const enOverview = await second.page.locator('[data-lf-page="group"]').innerText();
     for (const needle of ['Overview', 'Machines', 'Activity', 'Online machines', 'My role', 'Pending changes', 'Recovery anchor', 'Member machines', 'Recent activity', 'Group information', 'Review & confirm', 'Promote LAPTOP-7K2M4Q to admin', 'This machine', 'Offline']) assert(enOverview.includes(needle), `English overview ${JSON.stringify(needle)}: ${enOverview.slice(0, 400)}`);
     noZh('English group overview', enOverview);
