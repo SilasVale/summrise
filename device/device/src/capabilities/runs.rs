@@ -35,6 +35,15 @@
 //! it to `<data>/runs.1.jsonl` first, so the newest rows are always in the current file. `list` and
 //! `get` read the current file and then the rotated one, newest first.
 //!
+//! Stdout and stderr are decoded into UTF-8 text once, by [`crate::runs_live::text`]: ASCII and valid
+//! UTF-8 pass through, and invalid UTF-8 is decoded with the active Windows console output code
+//! page (the system ANSI code page when no console is attached, the OEM page as fallback) instead
+//! of turning a PowerShell message or a Chinese path into U+FFFD. The recorded result, the
+//! history previews and every live reader share that one decoding. While a run is still executing,
+//! each capture thread publishes its decoded text to the live-run store, so `runs.status` and the
+//! desktop Run window follow the latest output tail before the call answers; the history byte
+//! counts (`stdout_bytes`, `stderr_bytes`) remain the raw observed stream lengths.
+//!
 //! A history that cannot be written is not a failed run. The command already ran and its result is
 //! returned with `history_recorded: false`; the failure is appended to `<data>/events.jsonl` as a
 //! `runs_history_failed` event carrying the io error. Errors before the spawn — validation,
@@ -99,7 +108,7 @@ mod capture;
 
 use history::{elapsed_ms, lock, now_ms, record_event};
 
-use capture::{join_capture, spawn_capture, CaptureTask};
+use capture::{join_capture, spawn_capture, CaptureTask, LiveSink};
 
 use process::{configure_process_group, kill_and_reap, platform_shell};
 
@@ -224,7 +233,7 @@ mod tools;
 pub use tools::call;
 #[cfg(test)]
 pub use tools::names;
-pub use tools::{call_with_control, owns};
+pub use tools::{call_for_ctx, owns};
 
 #[cfg(all(test, unix))]
 pub(crate) mod open_pipe_fixture {

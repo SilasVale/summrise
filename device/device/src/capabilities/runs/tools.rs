@@ -40,11 +40,57 @@ pub async fn call(
 
 /// [`call`] with a target-side deadline/cancel control for a forwarded call (O10); a local door
 /// passes `None`. Only `runs.exec` consults it, and only for synchronous (`wait: true`) runs.
+#[cfg(test)]
 pub async fn call_with_control(
     runs: &Arc<Runs>,
     tool: &str,
     arguments: Map<String, Value>,
     control: Option<&crate::remote::CallControl>,
+) -> Result<String, ToolError> {
+    call_with(runs, tool, arguments, control, None).await
+}
+
+/// The task facts needed to attribute an accepted run's session to its task before the call
+/// finishes.
+pub(crate) struct RunAttribution<'a> {
+    pub(crate) task: summrise_core::TaskId,
+    pub(crate) holder: summrise_core::Holder,
+    pub(crate) trace: String,
+    pub(crate) subject: Option<Value>,
+    pub(crate) txns: &'a crate::txns::TxnRegistry,
+    pub(crate) bus: Option<&'a summrise_bus::Bus>,
+}
+
+/// Run one of the capability's tools for a migrated MCP call: the same dispatch as
+/// `call_with_control`, plus early attribution of an accepted `runs.exec` run to the call's
+/// task. The run session and its task event then exist while the command is still running, so the
+/// desktop Run window follows the live output and the finished call never needs to re-attribute.
+pub async fn call_for_ctx(
+    ctx: &crate::capabilities::Ctx<'_>,
+    tool: &str,
+    arguments: Map<String, Value>,
+) -> Result<String, ToolError> {
+    let runs = ctx.runs;
+    let attribution = match (tool, ctx.task) {
+        ("runs.exec", Some(task)) => Some(RunAttribution {
+            task: task.clone(),
+            holder: ctx.holder.clone(),
+            trace: ctx.trace.to_owned(),
+            subject: ctx.subject.cloned(),
+            txns: ctx.txns,
+            bus: ctx.bus,
+        }),
+        _ => None,
+    };
+    call_with(runs, tool, arguments, ctx.control, attribution).await
+}
+
+async fn call_with(
+    runs: &Arc<Runs>,
+    tool: &str,
+    arguments: Map<String, Value>,
+    control: Option<&crate::remote::CallControl>,
+    attribution: Option<RunAttribution<'_>>,
 ) -> Result<String, ToolError> {
     match tool {
         "runs.exec" => {
@@ -67,9 +113,29 @@ pub async fn call_with_control(
                 idempotency_key: arguments.idempotency_key,
                 wait: arguments.wait,
             };
-            let outcome =
+            let outcome = if let Some(attribution) = attribution {
+                // Learn the accepted id on the async side while the blocking pool waits for the
+                // child: the run's task session then exists (and its live output reaches the
+                // desktop Run window) before the command finishes.
+                let (accept_tx, accept_rx) = tokio::sync::oneshot::channel::<String>();
+                let mut handle = tokio::task::spawn_blocking(move || {
+                    runs.exec_with_key_cancellable_notified(request, control, move |id| {
+                        let _ = accept_tx.send(id.to_owned());
+                    })
+                });
+                tokio::select! {
+                    result = &mut handle => result,
+                    id = accept_rx => {
+                        if let Ok(id) = id {
+                            attach_run_session(&attribution, &id);
+                        }
+                        handle.await
+                    }
+                }
+            } else {
                 tokio::task::spawn_blocking(move || runs.exec_with_key_cancellable(request, control))
                     .await
+            }
                 .map_err(|error| {
                     ToolError::Internal(format!("{tool}: the run task failed: {error}"))
                 })?
@@ -263,6 +329,47 @@ pub async fn call_with_control(
         other => Err(ToolError::Internal(format!(
             "{other}: the runs capability does not declare this tool"
         ))),
+    }
+}
+
+/// Attribute one newly accepted run to its task and publish the `task.session` open event.
+///
+/// Mirrors the finish-hook attribution (`mcp/finish.rs`): the finish hook sees the session
+/// already attached and publishes nothing twice. A task that ended or changed holder between the
+/// call's resolution and the accept attaches nothing; the finish hook gets the same chance later
+/// and reports the refusal through the call's own answer, never through a fabricated session.
+fn attach_run_session(attribution: &RunAttribution<'_>, run_id: &str) {
+    let session_id = format!("run:{run_id}");
+    let now = crate::http::now_ms();
+    let already = attribution
+        .txns
+        .task(&attribution.task)
+        .is_some_and(|task| task.sessions.contains_key(session_id.as_str()));
+    let attached = attribution.txns.attach_session(
+        &attribution.task,
+        &summrise_core::SessionRef::new(session_id.as_str()),
+        "run",
+        "runs.exec",
+        &attribution.holder,
+        now,
+    );
+    if attached.is_ok() && !already {
+        let _ = crate::mcp::publish_task_event(
+            attribution.bus,
+            "task.session",
+            attribution.subject.as_ref(),
+            Some(attribution.trace.as_str()),
+            json!({
+                "task_id": attribution.task.as_str(),
+                "state": "open",
+                "session_id": session_id,
+                "kind": "run",
+                "target": run_id,
+                "tool": "runs.exec",
+                "started_at_ms": now,
+                "call": attribution.trace.as_str(),
+            }),
+        );
     }
 }
 

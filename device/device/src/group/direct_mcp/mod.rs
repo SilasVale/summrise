@@ -38,6 +38,7 @@ pub mod admission;
 pub mod audit;
 pub mod caller;
 pub mod exec;
+mod fleet_methods;
 pub mod frame;
 pub mod wire;
 

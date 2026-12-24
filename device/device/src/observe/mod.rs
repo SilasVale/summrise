@@ -942,6 +942,10 @@ impl Producer {
                         }
                         Some(Signal::Runs) => {
                             self.refresh_runs(&sig_tx, &mut dirty);
+                            // A known run session is re-read on every live change: an early-attributed
+                            // run is not in `discover_runs` yet, and its output must still stream.
+                            let known = self.state.sessions.values().filter(|s| s.kind == "run");
+                            dirty.extend(known.map(|s| s.id.clone()));
                         }
                         Some(Signal::SessionGone(id)) => {
                             self.end_session(&id, "closed");

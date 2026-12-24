@@ -23,6 +23,7 @@ use super::audit::{
     RowRole,
 };
 use super::exec::DirectTarget;
+use super::fleet_methods::LocalAnswer;
 use super::frame::{
     default_page_holder, is_fleet_token_shape, mint_page_grant, token_hash, validate_page_holder,
     DirectCallParams, DirectCredential, Door, GrantScope, GrantSpec, GRANT_TTL_MS,
@@ -188,7 +189,7 @@ fn json_ok(body: Value) -> Response {
     (StatusCode::OK, Json(body)).into_response()
 }
 
-fn jsonrpc_error_body(id: Value, code: i64, message: &str) -> Value {
+pub(super) fn jsonrpc_error_body(id: Value, code: i64, message: &str) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -368,7 +369,7 @@ fn response_facts(
 
 /// The local `initialize` answer for a fleet-token call (no target dial: the gateway describes the
 /// token's own scope, like the old aggregate door's local initialize).
-fn fleet_initialize_result(devices: &[String]) -> Value {
+pub(super) fn fleet_initialize_result(devices: &[String]) -> Value {
     let list = devices.join(", ");
     let reach = if devices.is_empty() {
         "no machines are currently in this token's scope".to_owned()
@@ -1577,42 +1578,33 @@ pub(crate) async fn call_fleet_observed(
     }
 
     // Local methods: initialize/ping describe/answer the gateway without a target dial.
-    if method == "initialize" {
-        audit!(
-            "", &token_id, &holder_id, &method, None, "ok", None, 200, true, started, None, None
-        );
-        return Ok(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": fleet_initialize_result(&scope_devices),
-        }));
-    }
-    if method == "ping" {
-        audit!(
-            "", &token_id, &holder_id, &method, None, "ok", None, 200, true, started, None, None
-        );
-        return Ok(json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
-    }
-    if !matches!(method.as_str(), "tools/call" | "tools/list") {
-        audit!(
-            "",
-            &token_id,
-            &holder_id,
-            &method,
-            tool.as_deref(),
-            "refused",
-            Some("unsupported_method"),
-            200,
-            false,
-            started,
-            None,
-            None
-        );
-        return Ok(jsonrpc_error_body(
-            id,
-            -32601,
-            "the gateway supports initialize, ping, tools/list and tools/call",
-        ));
+    match super::fleet_methods::answer(&method, &id, &scope_devices) {
+        LocalAnswer::Continue => {}
+        LocalAnswer::Ok(body) => {
+            audit!(
+                "", &token_id, &holder_id, &method, None, "ok", None, 200, true, started, None,
+                None
+            );
+            return Ok(body);
+        }
+        LocalAnswer::Unsupported(body) => {
+            audit!(
+                "",
+                &token_id,
+                &holder_id,
+                &method,
+                tool.as_deref(),
+                "refused",
+                Some("unsupported_method"),
+                200,
+                false,
+                started,
+                None,
+                None
+            );
+            return Ok(body);
+        }
+        LocalAnswer::Probe(body) => return Ok(body),
     }
     if method == "tools/call" && tool.is_none() {
         audit!(

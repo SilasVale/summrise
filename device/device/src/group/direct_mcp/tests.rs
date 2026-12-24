@@ -5153,6 +5153,59 @@ async fn task_update_end_status_route_by_task_id_prefix_and_never_guess() {
 }
 
 #[tokio::test]
+async fn a_protocol_discover_probe_falls_back_without_an_activity_refusal() {
+    let net = Net::new();
+    let owner = a_id();
+    let token = fleet_token();
+    let now = net.clock.load(Ordering::SeqCst);
+    let tokens = vec![token_record(
+        &token,
+        &[&owner],
+        &["files.*"],
+        true,
+        3,
+        Some(now + 3_600_000),
+    )];
+    let _device = net.add_device(0xaa, view_with(&owner, &[&owner], 3, tokens));
+
+    // A modern MCP client probes the newer protocol era with `server/discover` before
+    // `initialize`. This gateway speaks the 2025-06-18 era only: the probe gets -32601 so the
+    // client falls back to `initialize`, and no refused call row reaches Activity.
+    let probe = super::caller::call_fleet_observed(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &json!({"jsonrpc": "2.0", "id": 93, "method": "server/discover", "params": {}}),
+        None,
+    )
+    .await
+    .expect("the probe is answered, not a transport failure");
+    assert_eq!(probe["error"]["code"], -32601, "{probe}");
+    assert_eq!(probe["id"], 93);
+    let rows = net.audit(&owner).read_newest(50).await;
+    assert!(
+        rows.is_empty(),
+        "a protocol negotiation probe writes no call or refusal row: {rows:?}"
+    );
+
+    // An ordinary unsupported method still leaves its refused call row.
+    let other = super::caller::call_fleet_observed(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &json!({"jsonrpc": "2.0", "id": 94, "method": "prompts/list", "params": {}}),
+        None,
+    )
+    .await
+    .expect("the unsupported method is answered");
+    assert_eq!(other["error"]["code"], -32601, "{other}");
+    let rows = net.audit(&owner).read_newest(50).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].outcome, "refused");
+    assert_eq!(rows[0].refusal.as_deref(), Some("unsupported_method"));
+}
+
+#[tokio::test]
 async fn fleet_tools_list_never_advertises_txn_or_cast_and_initialize_is_observed() {
     let net = Net::new();
     let owner = a_id();

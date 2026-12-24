@@ -95,10 +95,47 @@ describe("TaskRunWindow", () => {
     expect(container.querySelector('[data-lf-task-run-command="true"]')?.textContent).toBe("powershell.exe");
     expect(container.querySelector('[data-lf-task-run-tabs="true"]')).toBeNull();
     expect(text).toContain("运行中");
-    expect(text).toContain("命令仍在运行，输出会在运行结束后显示。");
+    expect(text).toContain("命令仍在运行，尚未产生输出。");
     expect(text).not.toContain("等待第一帧");
     expect(text).toContain("Runs 只保留运行元数据；此处的输出尾部来自只读观察。");
     expect(text).not.toContain("Runs 记录只有元数据，不保留输出正文");
+  });
+
+  it("shows the observed output tail of a running run while its call is still in flight", () => {
+    const running = entry(1, {
+      key: "run:run-live",
+      runId: "run-live",
+      callTrace: "tr-live",
+      commandHint: "powershell.exe",
+      callState: "running",
+      stateWord: "running",
+      frame: {
+        sessionId: "run:run-live",
+        kind: "run",
+        tool: "runs.exec",
+        call: "tr-live",
+        state: "running",
+        seq: 1,
+        atMs: 2_000,
+        frame: {
+          format: "run",
+          tail: "EXISTS=True\r\nFullName\r\nF:\\01_Projects\\NP系列\\log\r\n",
+          runId: "run-live",
+          runState: "running",
+          lines: 3,
+          bytes: 52,
+          truncated: false
+        },
+        problem: null,
+        revision: 1
+      }
+    });
+    const { container } = mount([running], running);
+    const text = container.textContent ?? "";
+    expect(container.querySelector('[data-lf-task-run-state="running"]')).not.toBeNull();
+    expect(container.querySelector('[data-lf-task-run-tail="true"]')?.textContent).toContain("NP系列");
+    expect(text).not.toContain("命令仍在运行，尚未产生输出。");
+    expect(text).toContain("运行中实时更新");
   });
 
   it("states the same running note in English", () => {
@@ -114,7 +151,7 @@ describe("TaskRunWindow", () => {
     const { container } = mount([running], running);
     const text = container.textContent ?? "";
     expect(text).toContain("Running");
-    expect(text).toContain("The command is still running; its output appears when the run finishes.");
+    expect(text).toContain("The command is still running; no output yet.");
     expect(text).not.toContain("Waiting for first frame");
     expect(text).toContain("Runs keeps run metadata only; the tail here comes from read-only observation.");
   });

@@ -27,7 +27,7 @@ fn pipe_capture_read_error_preserves_prefix_and_marks_incomplete() {
             Ok(6)
         }
     }
-    let captured = join_capture(Some(spawn_capture(FailsAfterPrefix(false), 128)));
+    let captured = join_capture(Some(spawn_capture(FailsAfterPrefix(false), 128, None)));
     assert_eq!(
         (captured.bytes, captured.total, captured.truncated),
         (b"prefix".to_vec(), 6, true)
@@ -52,7 +52,7 @@ fn pipe_capture_clean_eof_after_interruption_is_complete() {
             }
         }
     }
-    let captured = join_capture(Some(spawn_capture(InterruptedThenEof(0), 128)));
+    let captured = join_capture(Some(spawn_capture(InterruptedThenEof(0), 128, None)));
     assert_eq!(
         (captured.bytes, captured.total, captured.truncated),
         (b"ok".to_vec(), 2, false)
@@ -72,7 +72,7 @@ fn pipe_capture_reader_panic_preserves_published_prefix() {
             Ok(6)
         }
     }
-    let captured = join_capture(Some(spawn_capture(PanicsAfterPrefix(false), 128)));
+    let captured = join_capture(Some(spawn_capture(PanicsAfterPrefix(false), 128, None)));
     assert_eq!(
         (captured.bytes, captured.total, captured.truncated),
         (b"prefix".to_vec(), 6, true)

@@ -265,8 +265,10 @@ the page shape is:
   over Terminal on a medium-width stage, and becomes a Terminal-above-Browser deck on the narrow
   stacked page. The task **Run** window shows one `运行 #N` tab per `runs.exec` execution (the
   finished call's `run_id`, its run task session and its observed frame are one entry) and the
-  task's observed output tail; a still-running call shows its command and says output appears
-  when the run finishes. Call cards distinguish an executed failure from a refusal: a closed
+  task's observed output tail. A running `runs.exec` call is attributed to the task as soon as it
+  is accepted: the Run window opens on it, shows its command, and follows the latest observed
+  output tail while the command is still running (before the first bytes it says no output yet,
+  not that output waits for exit). Call cards distinguish an executed failure from a refusal: a closed
   failure reason carried by a live `call.denied` event (for example `executed_failure` for a
   nonzero `runs.exec` exit) renders as `Failed` / `失败`, matching the task snapshot, while
   approval/policy denials stay `Denied` and pause/end/handover refusals stay `Refused`. The

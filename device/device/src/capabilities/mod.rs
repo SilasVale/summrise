@@ -168,7 +168,7 @@ pub async fn call(
         return monitor::call(ctx.monitor, tool, arguments).await;
     }
     if runs::owns(tool) {
-        return runs::call_with_control(ctx.runs, tool, arguments, ctx.control).await;
+        return runs::call_for_ctx(ctx, tool, arguments).await;
     }
     if system::owns(tool) {
         return system::call(tool, arguments).await;

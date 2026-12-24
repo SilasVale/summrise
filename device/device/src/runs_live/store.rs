@@ -234,7 +234,12 @@ impl LiveRuns {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let run = guard.runs.iter().find(|run| run.id == id)?;
         let total = run.output_base.saturating_add(run.output.len() as u64);
-        let cut = run.output.len().saturating_sub(max_tail);
+        let mut cut = run.output.len().saturating_sub(max_tail);
+        // A live stream now holds decoded UTF-8; when the tail cut lands inside a character the
+        // newest text starts at the next complete character instead of a replacement marker.
+        while cut < run.output.len() && (run.output[cut] & 0xC0) == 0x80 {
+            cut += 1;
+        }
         let tail = String::from_utf8_lossy(&run.output[cut..]).into_owned();
         Some(RunObserve {
             state: run.state.as_str(),

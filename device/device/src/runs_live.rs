@@ -16,6 +16,7 @@
 mod page;
 mod state;
 mod store;
+pub(crate) mod text;
 
 pub(crate) use page::{StatusPage, LIVE_MAX_OUTPUT_BYTES, LIVE_MAX_STATUS_PAGE};
 use state::{now_ms, LiveState};

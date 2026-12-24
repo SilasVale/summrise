@@ -1,12 +1,34 @@
 //! Reading a child's two output streams on their own threads: the bounded head, the observed
 //! total, and the sealed handoff a worker joins.
+//!
+//! While a stream is read, its decoded text is also published to the live-run store so the
+//! desktop Run window and `runs.status` can follow a command that is still running. Sealing at
+//! handoff stops further publication: the live output and the captured head describe the same
+//! bytes up to that point.
 
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::runs_live::text::StreamDecoder;
+use crate::runs_live::LiveRuns;
+
 use super::lock;
+
+/// Where one capture thread publishes decoded output while the run is in flight.
+pub(super) struct LiveSink {
+    pub(super) live: Arc<LiveRuns>,
+    pub(super) id: String,
+}
+
+impl LiveSink {
+    fn append(&self, bytes: &[u8]) {
+        if !bytes.is_empty() {
+            self.live.append_output(&self.id, bytes);
+        }
+    }
+}
 
 /// One stream's retained head, observed byte count, and possible omission of data.
 #[derive(Default)]
@@ -31,22 +53,38 @@ pub(super) struct CaptureTask {
     pub(super) state: Arc<Mutex<CaptureState>>,
 }
 
-pub(super) fn spawn_capture(stream: impl Read + Send + 'static, cap: usize) -> CaptureTask {
+pub(super) fn spawn_capture(
+    stream: impl Read + Send + 'static,
+    cap: usize,
+    sink: Option<LiveSink>,
+) -> CaptureTask {
     let state = Arc::new(Mutex::new(CaptureState::default()));
     let reader_state = Arc::clone(&state);
-    let handle = thread::spawn(move || capture(stream, cap, reader_state));
+    let handle = thread::spawn(move || capture(stream, cap, reader_state, sink));
     CaptureTask { handle, state }
 }
 
-/// Drain outside the lock, publishing bounded heads and observed totals until handoff.
-/// After sealing, continue draining without refilling the transferred head or changing its count.
-fn capture(mut stream: impl Read, cap: usize, state: Arc<Mutex<CaptureState>>) {
+/// Drain outside the lock, publishing bounded heads, observed totals and live decoded text until
+/// handoff. After sealing, continue draining without refilling the transferred head, changing its
+/// count or publishing more live bytes.
+fn capture(
+    mut stream: impl Read,
+    cap: usize,
+    state: Arc<Mutex<CaptureState>>,
+    sink: Option<LiveSink>,
+) {
+    let mut decoder = StreamDecoder::new();
     let mut chunk = [0u8; 8192];
     loop {
         match stream.read(&mut chunk) {
             Ok(0) => {
                 let mut state = lock(&state);
                 if !state.sealed {
+                    // Flush a held partial character / undecided run once the stream ended, then
+                    // close the live stream before EOF is visible to the handoff.
+                    if let Some(sink) = sink.as_ref() {
+                        sink.append(decoder.finish().as_bytes());
+                    }
                     state.eof = true;
                 }
                 break;
@@ -55,6 +93,9 @@ fn capture(mut stream: impl Read, cap: usize, state: Arc<Mutex<CaptureState>>) {
                 let mut state = lock(&state);
                 if state.sealed {
                     continue;
+                }
+                if let Some(sink) = sink.as_ref() {
+                    sink.append(decoder.push(&chunk[..read]).as_bytes());
                 }
                 let captured = &mut state.captured;
                 captured.total += read as u64;

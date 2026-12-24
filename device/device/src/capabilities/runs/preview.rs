@@ -1,5 +1,5 @@
 //! The preview a run's history row carries: a capped, credential-scrubbed rendering of one
-//! captured stream.
+//! decoded stream.
 
 use super::PREVIEW_CHARS;
 
@@ -35,9 +35,11 @@ fn scrub_preview(text: &str) -> String {
     out
 }
 
-/// A capped, scrubbed preview of one captured stream.
-pub(super) fn preview_of(bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes);
+/// A capped, scrubbed preview of one decoded stream.
+///
+/// The caller passes the text [`crate::runs_live::text`] decoded: previews never re-decode bytes, so a
+/// legacy Windows console stream keeps its Chinese and a UTF-8 stream keeps its text.
+pub(super) fn preview_of(text: &str) -> String {
     let capped: String = text.chars().take(PREVIEW_CHARS).collect();
     scrub_preview(&capped)
 }

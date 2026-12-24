@@ -1017,6 +1017,128 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_observe_follows_a_running_run_before_the_call_finishes() {
+        let fixture = fixture("observe-local-live-run", Some(&token_hex()));
+        fixture
+            .store
+            .save(&fixture.store.initial())
+            .expect("the state saves");
+        let bus = Arc::new(
+            summrise_bus::Bus::open(fixture.config.data.join("journal")).expect("journal opens"),
+        );
+        let app = fixture.app_with_bus(Some(bus.clone()));
+        let task_id = begin_task(&app, "Observe a live run").await;
+
+        // Observe the task before the run starts.
+        let mut stream = open_sse(&app, &format!("/api/local/observe?task={task_id}"))
+            .await
+            .expect("the observation SSE opens");
+        stream
+            .wait_for("observe.ready", Duration::from_secs(5))
+            .await
+            .expect("ready arrives");
+
+        // A command that writes one line, keeps running, then writes another. The first line must
+        // reach the desktop while the call is still in flight.
+        #[cfg(unix)]
+        let (command, args) = ("sh", vec!["-c", "printf early; sleep 2; printf late"]);
+        #[cfg(windows)]
+        let (command, args) = (
+            "powershell.exe",
+            vec![
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Write-Output early; [Console]::Out.Flush(); Start-Sleep -Seconds 2; Write-Output late",
+            ],
+        );
+        let call_app = app.clone();
+        let call_task = task_id.clone();
+        let call = tokio::spawn(async move {
+            mcp_call(
+                &call_app,
+                31,
+                "runs.exec",
+                json!({ "command": command, "args": args }),
+                Some(&call_task),
+            )
+            .await
+        });
+
+        // The running run has a task session and a live frame carrying its first output line while
+        // the call is still in flight.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let run_id = loop {
+            assert!(Instant::now() < deadline, "no live run frame arrived");
+            let (event, data) = stream
+                .next_event(deadline.saturating_duration_since(Instant::now()))
+                .await
+                .expect("an event arrives");
+            if event != "observe.frame" || data["kind"] != "run" {
+                continue;
+            }
+            if data["frame"]["tail"]
+                .as_str()
+                .unwrap_or("")
+                .contains("early")
+            {
+                assert!(
+                    !call.is_finished(),
+                    "the call finished before the live frame arrived"
+                );
+                assert_eq!(data["frame"]["run_state"], "running");
+                break data["frame"]["run_id"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .expect("a run id on the live frame");
+            }
+        };
+
+        // The task attached the run session while the run was still executing: the task.session
+        // open event exists before call.finished.
+        let rows = bus.scan_newest(500).expect("the journal is readable");
+        let session_id = format!("run:{run_id}");
+        let live_open = rows.iter().any(|row| {
+            row.kind == "task.session"
+                && row.payload.get("state").and_then(Value::as_str) == Some("open")
+                && row.payload.get("session_id").and_then(Value::as_str)
+                    == Some(session_id.as_str())
+        });
+        assert!(
+            live_open,
+            "the run session opens while the call is still running"
+        );
+        let finished_early = rows.iter().any(|row| {
+            row.kind == "call.finished"
+                && row.payload.get("run_id").and_then(Value::as_str) == Some(run_id.as_str())
+        });
+        assert!(!finished_early, "call.finished has not been written yet");
+
+        // The call completes with the full result.
+        let answer = call.await.expect("the call task joins");
+        let result = tool_json(&answer, "runs.exec");
+        assert_eq!(result["id"], json!(run_id));
+        let stdout = result["stdout"].as_str().unwrap_or("");
+        assert!(stdout.contains("early"), "stdout: {stdout}");
+        assert!(stdout.contains("late"), "stdout: {stdout}");
+
+        // The live tail catches up with the final line while the stream is still open.
+        let tail = loop {
+            let (event, data) = stream
+                .next_event(Duration::from_secs(8))
+                .await
+                .expect("a trailing event arrives");
+            if event == "observe.frame" && data["kind"] == "run" {
+                let tail = data["frame"]["tail"].as_str().unwrap_or("").to_owned();
+                if tail.contains("late") {
+                    break tail;
+                }
+            }
+        };
+        assert!(tail.contains("late"), "final tail: {tail}");
+    }
+
+    #[tokio::test]
     async fn local_observe_attaches_a_new_session_watcher_without_the_maintenance_tick() {
         let fixture = fixture("observe-local-new-session", Some(&token_hex()));
         fixture

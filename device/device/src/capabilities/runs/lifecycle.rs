@@ -19,8 +19,9 @@ use super::types::{ExecRequest, ExecResult, Record};
 use super::worker::ChildSlot;
 use super::{
     configure_process_group, elapsed_ms, join_capture, kill_and_reap, lock, now_ms, platform_shell,
-    preview_of, record_event, spawn_capture, validate, Runs, RunsError, POLL_INTERVAL_MS,
+    preview_of, record_event, spawn_capture, validate, LiveSink, Runs, RunsError, POLL_INTERVAL_MS,
 };
+use crate::runs_live::text::decode_all;
 
 impl Runs {
     /// The accept half of a run: validate, confirm dedupe, reserve the id, spawn the child and
@@ -140,14 +141,28 @@ impl Runs {
         // must never stop what is *read*, or a child writing past the cap blocks on a full pipe.
         let stdout_cap = self.limits.stdout_bytes;
         let stderr_cap = self.limits.stderr_bytes;
-        let stdout_reader = child
-            .stdout
-            .take()
-            .map(|stream| spawn_capture(stream, stdout_cap));
-        let stderr_reader = child
-            .stderr
-            .take()
-            .map(|stream| spawn_capture(stream, stderr_cap));
+        // Both captures publish decoded text to this run's live row while they read, so the Run
+        // window follows a command that is still running instead of waiting for its exit.
+        let stdout_reader = child.stdout.take().map(|stream| {
+            spawn_capture(
+                stream,
+                stdout_cap,
+                Some(LiveSink {
+                    live: Arc::clone(&self.live),
+                    id: id.clone(),
+                }),
+            )
+        });
+        let stderr_reader = child.stderr.take().map(|stream| {
+            spawn_capture(
+                stream,
+                stderr_cap,
+                Some(LiveSink {
+                    live: Arc::clone(&self.live),
+                    id: id.clone(),
+                }),
+            )
+        });
 
         // Keep the child reachable from the registry until it is reaped. Both the worker and a
         // shutdown drain borrow it through this one lock, so the drain can kill a live group.
@@ -268,6 +283,10 @@ impl Runs {
 
         let stdout = join_capture(stdout_reader);
         let stderr = join_capture(stderr_reader);
+        // The captured heads decode exactly as the live stream did, so the recorded result, the
+        // history previews and the Run window tell the same text.
+        let stdout_text = decode_all(&stdout.bytes);
+        let stderr_text = decode_all(&stderr.bytes);
         let duration_ms = elapsed_ms(started);
         let exit_code = status.and_then(|status| status.code());
 
@@ -277,10 +296,10 @@ impl Runs {
         // (never a fabricated success or failure). The bounded captured heads are published with
         // the terminal state. There is exactly one finish seam, so no early return can leave a run
         // stuck in Running on either the waiting or the accepted path.
+        // Output already reached the live row through the capture threads; the terminal state is
+        // the one transition this half publishes.
         let finish = |state: RunState| {
             self.live.set_state(&id, state);
-            self.live.append_output(&id, &stdout.bytes);
-            self.live.append_output(&id, &stderr.bytes);
         };
         let terminal = if cancelled.is_some() {
             // The caller's deadline or disconnect stopped the run: the process group was killed
@@ -320,8 +339,8 @@ impl Runs {
             started_at_ms,
             stdout_bytes: stdout.total,
             stderr_bytes: stderr.total,
-            stdout_preview: preview_of(&stdout.bytes),
-            stderr_preview: preview_of(&stderr.bytes),
+            stdout_preview: preview_of(&stdout_text),
+            stderr_preview: preview_of(&stderr_text),
         };
         let history_recorded = match self.append(&record) {
             Ok(()) => true,
@@ -336,8 +355,8 @@ impl Runs {
             exit_code,
             timed_out,
             duration_ms,
-            stdout: String::from_utf8_lossy(&stdout.bytes).into_owned(),
-            stderr: String::from_utf8_lossy(&stderr.bytes).into_owned(),
+            stdout: stdout_text,
+            stderr: stderr_text,
             truncated: stdout.truncated || stderr.truncated,
             history_recorded,
             cancelled: cancelled.is_some(),

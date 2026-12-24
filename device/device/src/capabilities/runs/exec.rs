@@ -134,17 +134,37 @@ impl Runs {
         request: ExecRequest,
         control: Option<crate::remote::CallControl>,
     ) -> Result<ExecOutcome, RunsError> {
+        self.exec_with_key_cancellable_notified(request, control, |_| {})
+    }
+
+    /// [`Runs::exec_with_key_cancellable`] with an accept notification: `on_accept` sees the id of
+    /// the run this call newly started *before* a synchronous run waits for its child. The MCP
+    /// layer uses it to attribute the run's session to the task while the command is still
+    /// running, so the desktop Run window can follow the live output. A replay starts no run and
+    /// does not call it; a run that never got a worker does not call it either.
+    pub(crate) fn exec_with_key_cancellable_notified(
+        &self,
+        request: ExecRequest,
+        control: Option<crate::remote::CallControl>,
+        on_accept: impl FnOnce(&str),
+    ) -> Result<ExecOutcome, RunsError> {
         let wait = request.wait.unwrap_or(true);
         let control = if wait { control } else { None };
         match self.accept_controlled(request, control)? {
             AcceptDecision::Replayed { id, state } => Ok(ExecOutcome::Replayed { id, state }),
             AcceptDecision::Started(started) if wait => {
+                on_accept(&started.id);
                 Ok(ExecOutcome::Completed(self.finish(started)))
             }
             // The real worker spawn delegates to the seam below; production and the failure
             // witness differ only in whether the prepared worker body ever starts.
             AcceptDecision::Started(started) => {
-                self.spawn_worker_with(started, |builder, body| builder.spawn(body))
+                let outcome =
+                    self.spawn_worker_with(started, |builder, body| builder.spawn(body))?;
+                if let ExecOutcome::Accepted { id } = &outcome {
+                    on_accept(id);
+                }
+                Ok(outcome)
             }
         }
     }

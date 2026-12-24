@@ -23,6 +23,7 @@ mod host;
 mod job;
 mod process;
 mod screen;
+mod text;
 
 pub use host::{
     cpu_percent, host_facts, session_of_process, HostFacts, Session, Volume, CPU_SAMPLE_MS,
@@ -32,6 +33,9 @@ pub use process::{processes, terminate, Process};
 pub use screen::{
     attach_input_desktop, capture_primary_screen, current_thread_desktop_name, input_desktop_name,
     process_window_station_name, InputDesktop, Screen,
+};
+pub use text::{
+    console_output_code_page, decode_code_page, decode_console_output, incomplete_tail,
 };
 
 #[cfg(test)]
