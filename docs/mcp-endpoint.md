@@ -1,18 +1,22 @@
 # MCP doors and page channels
 
-**Status: final direction shipped in the operator-directed `v2.2.1` canary and carried through
-2.2.3 into the current `v2.2.4` canary; functional code `211a5973`, candidate HEAD `d4eef5d6`;
-current release `956f05fd` (tag `v2.2.4`, release `489899366`, source CI `50605961290`, installer
-`50608250229`; rollback `2.2.3`).** The design home is
+**Status: current release `v2.2.15` (hardening on the 2.2.14 read-only desktop workbench);
+carried from the operator-directed `v2.2.1` canary (functional code `211a5973`, candidate HEAD
+`d4eef5d6`) through 2.2.14.** The design home is
 [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (rewritten under D11); the client
 contract is [`CONNECT-MCP.md`](CONNECT-MCP.md); the runtime map is
 [`ARCHITECTURE.md`](ARCHITECTURE.md). The hostless group base merged at `5ef77ce9` is included,
 and the hostless migration/cutover (R-2/S5) was executed on 2026-12-20: vm2 runs the hostless hub
-(`role: node`, version `2.2.4`), group `Local` is 3/3 online; 84T's local broker is retired and
-the vm2 broker/relay + oracle STUN remain residual. F1 is fixed/verified in 2.2.4; F3 is an open
-upgrade follow-up. Acceptance was executed on 2026-12-20 and operator-signed as **accepted
-canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers/known issues in
-`/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`).
+(`role: node`, version `2.2.15`), group `Local` is 3/3 online; 84T's local broker is retired and
+the vm2 broker/relay + oracle STUN remain residual. F1 is fixed/verified (2.2.4), F4 in 2.2.5,
+and in 2.2.15 the D4 F3 fix makes the Setup upgrade probe skip the live `chrome-profile` so the
+rollout no longer pre-stops the browser engine. 2.2.15 A2 adds `approval_ui=0` fast-fail
+(`approval_unavailable`) and A3 moves `plugins.add`/`remove`/`restart` to operator/page-only; the
+AI profile is 38 core + 19 full = 57 advertised + 7 operator-only/internal in the 64-tool
+registry. Acceptance was executed on 2026-12-20 and operator-signed as **accepted canary,
+PARTIAL / WAIVED** (R-3 NOT RUN on 2026-12-20; waivers/known issues in
+`/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); the 2026-12-27 addendum records
+the 2.2.15 closeout, the re-scoped R-3/B1 entry and the hub rollback drill, not a new sign-off.
 Current state: [status doc](design/2026-12-17-local-first-status.md), [RELEASE.md](RELEASE.md).
 Shipped in the 2.2.1 canary: observation (`b92ee814`, `4f9ce13d`), task Sessions/run attribution
 (`31573057`, `4d7f3639`), profiles (`aa38e2de`, `0f3b2dec`), media/caps and AI-door shaping,
@@ -23,9 +27,9 @@ transport ceilings and the internal-tool gate (`b85c6210`, `8f63eed1`, `76e0aaf8
 | Surface | Where | Credential | Reaches | Role / status |
 |---|---|---|---|---|
 | `POST /mcp` | local device, `http://127.0.0.1:<port>/mcp` | install token (`<data>/token`) | this machine | **AI endpoint**; stateful MCP Streamable HTTP session; Task API; AI-door media shaping/caps; core profile default, full profile via Access; shipped in the 2.2.1 canary |
-| `POST /mcp/all` | local device gateway → one direct mesh hop to the target | fleet token (`srm_…`) only; target verifies caller/token/epoch/scope | machines the token's explicit non-empty list names | **AI endpoint**; stateless between calls; AI-door media shaping with 1 MiB frame ceilings; final Task API and hostless transport in the 2.2.1 canary (cutover not executed) |
+| `POST /mcp/all` | local device gateway → one direct mesh hop to the target | fleet token (`srm_…`) only; target verifies caller/token/epoch/scope | machines the token's explicit non-empty list names | **AI endpoint**; stateless between calls; AI-door media shaping with 1 MiB frame ceilings; final Task API and hostless transport live since the 2026-12-20 cutover |
 | `POST /api/local/mcp` | local device, same-origin page | none (loopback + same-origin gate) | this machine, for the page's tabs | **page bridge**; never an AI endpoint; never auto-tasked; raw capability answers and legacy `txn` |
-| `POST /api/group/mcp` | local page proxy → one direct mesh hop | none from the page; caller device signs a short-lived page caller grant | group machines for the page's remote tabs | **page proxy**; never an AI endpoint; raw capability answers; hostless transport in the 2.2.1 canary (cutover not executed) |
+| `POST /api/group/mcp` | local page proxy → one direct mesh hop | none from the page; caller device signs a short-lived page caller grant | group machines for the page's remote tabs | **page proxy**; never an AI endpoint; raw capability answers; hostless transport live since the 2026-12-20 cutover |
 | `GET /events` | local device, same-origin page | none (loopback + same-origin gate) | page's single live SSE channel | **page only**; task/call/approval/operator/handover/observation events; presence derived from active `/events` connections |
 | `/api/local/approvals*`, `/api/local/operator*`, `/api/local/observe`, `/api/local/tasks*`, `/api/local/clients` | local device page surface | none (loopback + same-origin gate) | page state, decisions, read-only observation | **page only**, never MCP tools; observation and page channels shipped in the 2.2.1 canary |
 | `GET /api/group/observe?device=&task=&session=`, `GET /api/group/tasks?device=` | local page group surface | page caller + member/epoch check | remote read-only observation via `observe.follow`; one-shot task list fallback | **page only**; committed (`4f9ce13d`); no remote decisions |
@@ -47,16 +51,17 @@ released, `/mcp/all` are the client path. An AI token can never open the page or
 - The AI surface is the lean **core profile** (38 tools: Task API, browser actions incl.
   `browser.click`/`browser.type`/`browser.screenshot`/`browser.close`, terminal core,
   `runs.exec/status/list/get`, files, memory core, `state.get`, `host.facts`, `screen.capture`).
-  The **full profile** (per AI credential on the Access page) adds 22 management tools
-  (`forward.*`, `monitor.*`, `plugins.*`, `system.*`, `journal.*`, `host.restart`,
-  `browser.shutdown`). Four internal tools — `txn.begin`/`txn.commit`/`txn.abort` and
-  `browser.cast` — are never advertised to AI and **AI doors refuse them at call time with
-  JSON-RPC `-32602`** before any task or transaction and before any target audit row (`/mcp`
-  writes no audit row; `/mcp/all` records the refused attempt only in the gateway's caller-side
-  audit); a fleet token minted from the
-  page gets the default scope of every registry tool except these four (60 tools). Profiles and
-  the token's `tools` allowlist filter `tools/list` only (list-only: authorization is unchanged
-  for non-internal tools); the 38/22/4 split is pinned by
+  The **full profile** (per AI credential on the Access page) adds 19 management tools
+  (`forward.*`, `monitor.*`, `plugins.list/inspect/logs`, `system.*`, `journal.*`, `host.restart`,
+  `browser.shutdown`). Seven operator-only/internal tools — `txn.begin`/`txn.commit`/`txn.abort`,
+  `browser.cast` and `plugins.add`/`plugins.remove`/`plugins.restart` (2.2.15 A3: plugin install
+  runs unsandboxed code as the device user) — are never advertised to AI and **AI doors refuse
+  them at call time with JSON-RPC `-32602`** before any task or transaction and before any target
+  audit row (`/mcp` writes no audit row; `/mcp/all` records the refused attempt only in the
+  gateway's caller-side audit); a page-minted fleet token gets the default scope of the 57
+  advertised tools (the 64-tool registry except these seven). Profiles and the token's `tools`
+  allowlist filter `tools/list` only (list-only: authorization is unchanged for non-internal
+  tools); the 38/19/7 split (57 advertised) is pinned by
   `AI_CORE_TOOLS`/`AI_FULL_TOOLS`/`AI_INTERNAL_TOOLS` in `device/device/src/operator/access.rs`
   (64-tool registry).
 - **AI doors get shaped answers; page and legacy doors stay raw.** Image blocks, output
@@ -114,7 +119,7 @@ scope, otherwise the first in-scope machine's catalogue (2.2.5, F4); `tools/call
 `device` for a multi-machine token. No aggregate/router/relay authority sits in between. Stateless
 between calls: in-flight calls are cancelled on channel close, but there is no persistent
 connection to mark a between-call disconnect; `last_activity_ms`, idle TTL and explicit operator
-end cover that documented limit. Tasks bind per holder (token + caller). The hostless transport (merged at `5ef77ce9`) and the final Task API and lean profiles (`211a5973`, candidate HEAD `d4eef5d6`) are in the 2.2.1 canary (release commit `339c84de`); the hostless cutover was not executed and acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN).
+end cover that documented limit. Tasks bind per holder (token + caller). The hostless transport (merged at `5ef77ce9`) and the final Task API and lean profiles (`211a5973`, candidate HEAD `d4eef5d6`) shipped from the 2.2.1 canary (release commit `339c84de`) and are current in 2.2.15; the hostless cutover was executed on 2026-12-20 and acceptance is **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
 
 ## Page-only channels (never AI endpoints or tools)
 
@@ -176,12 +181,13 @@ curl -sS -X POST http://127.0.0.1:<port>/mcp \
 
 The local page must load on `http://127.0.0.1:<port>/` with no retired public origin request, no
 sign-in and no public console; the page bridge and the AI-operations states are exercised by
-`npm run gate:local` in `device/console-page/web` (the final AI-operations legs and refreshed screenshots are recorded in the closeout
-acceptance checklist; the earlier baseline legs and the real-device leg are supporting evidence
-only). Acceptance rows for Task API, approvals, observation, pause/takeover/handover and
+`npm run gate:local` in `device/console-page/web` (7 legs: local, ai, states, layout, access,
+remote, en; the 2.2.14/2.2.15 workbench legs and screenshots are in the 2.2.15 evidence; the earlier
+baseline legs and the real-device leg are supporting evidence only). Acceptance rows for Task API, approvals, observation, pause/takeover/handover and
 the page are in [`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md)
 and are a closeout record (local `PASS`/`PARTIAL`, `[R]` rows NOT RUN; overall **PARTIAL / NOT RELEASABLE**; the 2.2.1 canary did not re-verify any row). Hostless M1–M8/S5, the real test-group pilot and the
-`Local` cutover are separate release gates; the hostless cutover (R-2/S5) was not executed.
+`Local` cutover were separate release gates; the cutover was executed on 2026-12-20 and the
+external pilot remains pending (OWNER B4).
 
 ## Legacy and retired
 

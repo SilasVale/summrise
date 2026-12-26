@@ -1,29 +1,36 @@
 # Connecting an AI client
 
-> **2026-12-26 update (current canary `v2.2.14`; rollback `v2.2.13`, with 2.2.12, 2.2.11, 2.2.10,
-> 2.2.9, 2.2.8, 2.2.7, 2.2.6 and 2.2.5 also retained).** `v2.2.14` is the read-only desktop AI
-> workbench release: the local page's AI 工作台 is now a read-only observation desktop (320px
-> operations sidebar, main Run/Browser/Terminal window, live strip of up to three other running
-> tasks, execution film, Dock, 窗口总览, follow/pin, failure/disconnect/idle); it renders no
-> pause/resume, approve/reject, approval cards, takeover/handback, end, cancel or retry control and
-> no screen/mouse/keyboard input. **The MCP contract in this document is unchanged:** the Task
-> API, approval policy, pause, takeover/handover, handback and end routes remain for compatibility,
-> explicit `ask_tools` policies and rollback, and the supported default keeps `ask_tools` empty
-> with browser actions allowed (routine calls run without a per-call confirmation; a policy that
-> lists `ask_tools` parks a call until timeout because the page has no approval card).
-> `GET /api/local/tasks` adds additive local-page-only `failures`, `last_tool` and `active_call`;
-> `task.list` and MCP summaries are unchanged; no protocol/tool-profile change, group-state/data
-> layout migration, dependency or DSH restart; active tokens unchanged. Hub on 2.2.14 `role: node`,
-> group `Local` 3/3; 9VH/84T on 2.2.14 with `<install>\data` preserved and `previous=2.2.13`.
-> Evidence: `/mnt/build/lanes24/lf-evidence/2.2.14-release/`; page design
-> `docs/design/2026-12-26-desktop-workbench.md`.
+> **2026-12-27 update (current canary `v2.2.15`; rollback `2.2.14`, with
+> 2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained).** `v2.2.15` is the hardening release on the 2.2.14 read-only
+> desktop AI workbench. **What changes for a client:** **A3** — `plugins.add`, `plugins.remove` and
+> `plugins.restart` are operator-only (not advertised to AI; AI doors refuse them with `-32602`);
+> the AI profile is **38 core + 19 full = 57 advertised + 7 operator-only/internal**
+> (`txn.begin/commit/abort`, `browser.cast`, `plugins.add/remove/restart`) in the 64-tool registry;
+> `plugins.list`/`inspect`/`logs` stay in full, and the page bridge/legacy doors keep all 64. A
+> page-minted fleet token's default scope is now 57 tools; older signed snapshots keep working and
+> show `extra_tools` / stale scope on Access until re-minted. **A2** — the 2.2.14+ page declares
+> `approval_ui=0` on `/events`; with only non-approval viewers an Ask (`ask_tools`,
+> `browser_actions=ask|inherit`, an authorization Ask) fails fast with `approval_unavailable` /
+> cause `no_approval_surface` (no pending row, no 60 s wait); a legacy approval-capable `/events`
+> viewer keeps the pending/allow/deny flow. The supported default keeps `ask_tools` empty with
+> browser actions allowed. **A1** — break-glass stop/resume is outside the workbench (desktop
+> tray/menu **Stop AI Work** / **Resume AI Work** and `scripts/operator-stop`;
+> `POST /api/local/operator/stop`, resume via `POST /api/local/operator/pause` with
+> `scope:"all",paused:false`; audit `operator.paused` reason `operator_stop`). **No MCP
+> protocol-version, group-state, data-layout or token-format migration; no new dependency or DSH
+> restart.** Hub on 2.2.15 `role: node`, group `Local` 3/3; 9VH/84T on 2.2.15 with
+> `<install>\data` preserved and `previous=2.2.14`. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.15-hardening/`; page
+> design `docs/design/2026-12-26-desktop-workbench.md`; the 2.2.14 release record is in
+> [docs/history/2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md).
 
-> **Prior updates (2026-12-25, v2.2.13 and earlier; historical):** preserved in
+> **Prior updates (2026-12-26 and earlier; historical):** the 2.2.14 release record is in
+> [docs/history/2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md); 2.2.13 and
+> earlier updates are preserved in
 > [docs/history/2026-12-26-prior-state.md](history/2026-12-26-prior-state.md).
 
 **Status: final client contract, shipped in the operator-directed `v2.2.1` canary; final code
 `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de` with tag `v2.2.1` (release
-`489217009`), and carried through 2.2.14.** The design home is
+`489217009`), and carried through 2.2.15.** The design home is
 [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (rewritten under operator decision
 D11; earlier annotations are superseded background). Decisions D1–D11 are in
 `/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/DECISIONS.md`; the historical closeout
@@ -33,8 +40,9 @@ acceptance rows are in
 2.2.1 canary did not re-verify any row). The hostless group base merged to `main` at `5ef77ce9`
 shipped in the 2.2.1 canary, and the hostless migration/cutover (R-2/S5) was executed on
 2026-12-20: vm2 is a hostless hub (`role: node`) and group `Local` has 3/3 machines online. The
-2026-12-20 acceptance is signed **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN); 2.2.14 is
-the current release. Current state:
+2026-12-20 acceptance is signed **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on
+2026-12-20); 2.2.15 is the current release (the 2026-12-27 addendum records the re-scoped `R-3`/B1
+entry and the hub rollback drill, not a new sign-off). Current state:
 [status document](design/2026-12-17-local-first-status.md), [RELEASE.md](RELEASE.md).
 
 There is no public MCP origin and no operator sign-in. An AI client on a Summrise machine talks to
@@ -83,8 +91,9 @@ Accept: application/json, text/event-stream
   They are display attribution only — never identity proof and never a policy key. Fallback: token
   name or `本机 AI`.
 - **`tools/list` is the advertised AI profile.** The core profile (38 tools) is advertised by
-  default; a credential switched to the **full** profile on the Access page also sees management
-  tools. The token's `tools` allowlist filters the list too. `txn.*` is never advertised and is
+  default; a credential switched to the **full** profile on the Access page also sees 19 management
+  tools (57 advertised); the 7 operator-only/internal tools (`txn.*`, `browser.cast`,
+  `plugins.add/remove/restart`) are never advertised. The token's `tools` allowlist filters the list too. `txn.*` is never advertised and is
   refused at call time on AI doors (§4). On `/mcp/all`, a multi-machine token's standard
   `tools/list` (no `arguments.device`) lists the gateway's own catalogue when its device is in
   scope, otherwise the first in-scope machine's catalogue (2.2.5, F4); pass
@@ -191,23 +200,26 @@ The device registry declares built-in tools in **15 capability groups** (`task`,
   `terminal.create/write/read/resize/close/list/screen/goal`; `runs.exec/status/list/get`;
   `files.read/write/mkdir/list`; `memory.append/update/delete/search/list/export`;
   `state.get`, `host.facts`, `screen.capture`.
-- **Full profile (optional, per AI credential on the Access page):** adds 22 management tools —
+- **Full profile (optional, per AI credential on the Access page):** adds 19 management tools —
   `forward.add/remove/list`; `monitor.add/remove/list/probe/status`;
-  `plugins.add/remove/restart/list/inspect/logs`; `system.process_list/process_kill/net_test`;
+  `plugins.list/inspect/logs`; `system.process_list/process_kill/net_test`;
   `journal.get/read/day`; `host.restart`; `browser.shutdown`.
-- **Never advertised to AI (4 internal tools):** `txn.begin`, `txn.commit`, `txn.abort` and the
-  page's `browser.cast`. The 64-tool registry is exactly 38 core + 22 full-only + 4 internal
-  (`AI_CORE_TOOLS` / `AI_FULL_TOOLS` / `AI_INTERNAL_TOOLS` in
-  `device/device/src/operator/access.rs`; the page's `GET /api/local/clients` `profiles` table is
-  the same split). **AI doors refuse the four at call time with JSON-RPC `-32602`** — the message
-  names the tool and points at the advertised tools / Task API / operator page — before any task
-  or transaction is created and before any target-side audit row (`/mcp` writes no audit row for
-  the refusal; on `/mcp/all` the gateway records the refused attempt in its own caller-side
-  audit); they are not callable on AI doors even if authorization alone
-  would allow the token. A fleet token minted from the page gets the default scope of every static
-  registry tool except the four (60 tools); the four are in no AI profile either. The page bridge,
-  the local page and legacy/grant/principal doors keep internal paths; `txn` never appears on the
-  page, no aliases map `txn.*` to Tasks, and there is no old-client compatibility.
+- **Never advertised to AI (7 operator-only/internal tools):** `txn.begin`, `txn.commit`,
+  `txn.abort`, the page's `browser.cast`, and the operator-only plugin mutations
+  `plugins.add`/`plugins.remove`/`plugins.restart` (2.2.15 A3: installing a plugin runs
+  unsandboxed code as the device user, so only the local page installs it). The 64-tool registry
+  is exactly 38 core + 19 full-only + 7 operator-only/internal (`AI_CORE_TOOLS` /
+  `AI_FULL_TOOLS` / `AI_INTERNAL_TOOLS` in `device/device/src/operator/access.rs`; the page's
+  `GET /api/local/clients` `profiles` table is the same split). **AI doors refuse the seven at
+  call time with JSON-RPC `-32602`** — the message names the tool and points at the advertised
+  tools / Task API / operator page — before any task or transaction is created and before any
+  target-side audit row (`/mcp` writes no audit row for the refusal; on `/mcp/all` the gateway
+  records the refused attempt in its own caller-side audit); they are not callable on AI doors
+  even if authorization alone would allow the token. A fleet token minted from the page gets the
+  default scope of the 57 advertised tools (the 64-tool registry except these seven); none of the
+  seven is in any AI profile. The page bridge, the local page and legacy/grant/principal doors
+  keep internal paths; `txn` never appears on the page, no aliases map `txn.*` to Tasks, and there
+  is no old-client compatibility.
 - **Profiles filter `tools/list` only**, never authorization; the token's `tools` allowlist also
   filters the list. A non-internal tool not listed for a profile still follows existing
   authorization if called (list-only semantics, by design). Internal tools are not advertised at
@@ -240,7 +252,7 @@ machine advertises):
 | `forward` | `forward.add`, `forward.remove`, `forward.list` | full | local relay rules through SSH |
 | `state` | `state.get` | core | device state document and health |
 | `journal` | `journal.get`, `journal.read`, `journal.day` | full | reads this machine's record |
-| `plugins` | `plugins.list`, `plugins.inspect`, `plugins.add`, `plugins.remove`, `plugins.restart`, `plugins.logs` | full | plugin host management |
+| `plugins` | `plugins.list`, `plugins.inspect`, `plugins.add`, `plugins.remove`, `plugins.restart`, `plugins.logs` | `plugins.list`/`inspect`/`logs` full; `plugins.add`/`remove`/`restart` operator/page-only (never AI; `-32602` on AI doors) | plugin host management; install only trusted (unsandboxed) code from the page |
 | `txn` | `txn.begin`, `txn.commit`, `txn.abort` | **never advertised; refused on AI doors (`-32602`)** | internal legacy machinery only; page bridge/page/old tests; no aliases into Tasks; not shown on the page |
 
 **Images and caps.** `browser.screenshot` and `screen.capture` return MCP **image content blocks**
@@ -334,7 +346,10 @@ Events and connections are first-class; nothing is detected by polling or a hear
 Authorization and approval are two gates. `Deny` from token scope or group policy can never be
 bypassed by approval. A Call that hits `Ask` or the approval policy creates a pending approval on
 the **target machine** without executing; the Call waits at most `min(call deadline, 60 s)` (TTL
-floor 500 ms).
+floor 500 ms). **2.2.15 A2:** the 2.2.14+ page declares `approval_ui=0` on its `/events` viewer —
+when only non-approval viewers are connected, an Ask fails fast with `approval_unavailable` /
+cause `no_approval_surface`, creates no pending row and does not wait; a legacy approval-capable
+`/events` viewer keeps the flow below.
 
 - **Default policy:** `ask_tools` is **empty** — routine terminal/files/runs/
   browser calls execute automatically under the token's scope; browser actions
@@ -352,10 +367,11 @@ floor 500 ms).
   less).
 - **Flow:** `/events` pushes `approval.requested`; an approval-capable local page (the pre-2.2.14
   UI, an API-driven operator or tests) shows the `等待确认` card with the tool, scrubbed argument
-  summary, session and countdown, and the operator clicks `允许一次` or `拒绝`. **The 2.2.14
-  workbench renders no approval card**, so a call that asks while only that page is connected is
-  not decided; the supported default keeps `ask_tools` empty (the 2026-12-27 hardening plan tracks
-  failing an Ask fast with `approval_unavailable` instead of parking).
+  summary, session and countdown, and the operator clicks `允许一次` or `拒绝`. **The 2.2.14+
+  workbench renders no approval card**, so with only that page connected an Ask is not decided:
+  2.2.15 A2 fails it fast with `approval_unavailable` (cause `no_approval_surface`) instead of
+  parking; the supported default keeps `ask_tools` empty, and a legacy approval-capable `/events`
+  viewer (old page, API-driven operator, tests) keeps the flow above.
   Allow executes **once** with the same exact arguments and returns the result. Deny, expiry,
   disconnect, task end/pause/handover or an absent page is a structured refusal with no side
   effect. Pending approvals cancel immediately on caller disconnect (no 30-min wait) and when the
@@ -457,8 +473,10 @@ remote Tasks read-only and cannot act on them.
   re-minted. `last_used` is not tracked per call: Access says "Not tracked — see Activity", and
   Activity rows can be searched by token name (`credential_name`) when the row was written after
   2.2.12. **A token's `tools` list is a snapshot from its mint time.** A page-minted token without
-  an explicit list gets the *current default*: the registered AI tools except the four internal
-  controls (`txn.begin`, `txn.commit`, `txn.abort`, `browser.cast`; 60 tools in 2.2.12). When a
+  an explicit list gets the *current default*: the 57 advertised AI tools — the 64-tool registry
+  except the seven operator-only/internal tools (`txn.begin`, `txn.commit`, `txn.abort`,
+  `browser.cast`, `plugins.add`, `plugins.remove`, `plugins.restart`; the 2.2.12–2.2.14 default
+  was 60 tools without the first four). When a
   later release adds tools, older tokens keep their signed snapshot: they still work, and Access
   shows the token's tool count against the current default plus `missing_tools`, `extra_tools`
   and a stale-scope warning. Re-mint the token and update the client to pick up newer tools (for
@@ -472,8 +490,9 @@ remote Tasks read-only and cannot act on them.
 - **New tokens include `task.*`** (not in the internal control-plane exclusion; exempt from the
   working-transaction requirement but still subject to the token's `tools` allowlist). Old tokens
   without `task.*` need not work; no old-token control-plane bypass exists. A new token no longer
-  includes the four internal tools by default (they were never advertised to AI and remain refused
-  on AI doors).
+  includes the seven operator-only/internal tools by default (they were never advertised to AI and
+  remain refused on AI doors); tokens minted before 2.2.15 keep their signed 60-tool snapshots and
+  show `extra_tools` on Access until re-minted.
 - **Page caller grant** — internal, short-lived, signed by the caller device for one page
   caller→target call; never an AI credential, never accepted on `/mcp/all`, never shown to the
   operator. A page grant presented to `/mcp/all` is refused.
@@ -502,9 +521,10 @@ merges the revocation/removal.
   `params.arguments.device` selects another machine's catalogue. The target never forwards to a
   second device.
 - `tools/list` accepts `params.capability` / `params.capabilities`; canonical dotted names are
-  advertised; no duplicate flat aliases. `txn.*` and `browser.cast` are not advertised and are
-  refused (`-32602`) at call time on this door. A default fleet token minted from the page excludes
-  the four internal tools from its scope.
+  advertised; no duplicate flat aliases. `txn.*`, `browser.cast` and the operator-only plugin
+  mutations (`plugins.add`/`remove`/`restart`) are not advertised and are refused (`-32602`) at
+  call time on this door. A default fleet token minted from the page excludes the seven
+  operator-only/internal tools from its scope (57 tools).
 - **Answers over `/mcp/all` are capped for the 1 MiB mesh frame.** Explicit pages clamp to 128 KiB
   raw text (`files.read` text, `runs.exec`, `browser.eval`) / 640 KiB encoded base64
   (`files.read`) / 96 KiB raw (`terminal.read`) with a `note`, and every `next` hint asks for a
@@ -605,9 +625,9 @@ the deployment inject it from a secret. Tools appear under `mcp__summrise-device
 For a joined group, the same client points at `http://127.0.0.1:<port>/mcp/all` with a fleet token
 (`srm_…`), minted in **接入与策略** (or the group panel); every tool call names its target in `device` unless the
 token names exactly one machine. The target verifies the caller, token, epoch and scope directly.
-The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.14;
+The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.15;
 the hostless cutover was executed on 2026-12-20 and the 2026-12-20 acceptance is signed **accepted
-canary, PARTIAL / WAIVED** (`R-3` NOT RUN).
+canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
 
 ## Security and limits
 
@@ -627,8 +647,8 @@ canary, PARTIAL / WAIVED** (`R-3` NOT RUN).
   120 s (`PLUGIN_TIMEOUT`); `runs.exec` up to ten minutes; pending approvals 32 / 4 per holder / 4
   per task; observation 8 connections / 4 per task / 16 sessions, ≤2 fps, browser frame ≤512 KiB,
   terminal/run ≤16 KiB; task slots 20 (8 per holder), ended retention 64; internal
-  `txn.*`/`browser.cast` hidden and refused at call time on AI doors.
-- **Implementation shipped in the 2.2.1 canary and carried through 2.2.14.** The final Task
+  `txn.*`/`browser.cast`/`plugins.add`/`remove`/`restart` hidden and refused at call time on AI doors.
+- **Implementation shipped in the 2.2.1 canary and carried through 2.2.15.** The final Task
   API, profiles, approvals, observation and page shipped in the 2.2.1 canary; the 2.2.1 closeout
   checklist is historical (local rows `PASS`/`PARTIAL`, `[R]` rows NOT RUN, overall PARTIAL / NOT
   RELEASABLE; the canary did not re-verify any row), and the 2026-12-20 acceptance is signed

@@ -10,6 +10,30 @@
 > and hostless group rules remain. The navigation shape is amended by
 > [design/2026-12-21-navigation-redesign.md](design/2026-12-21-navigation-redesign.md).
 >
+> **2026-12-27 v2.2.15 hardening update — break-glass, approval honesty, operator-only plugin
+> mutations (current; the 2.2.14 read-only workbench stands).** The workbench still renders no
+> pause/resume, approve/reject, takeover/handback, end, cancel or retry control and no CUA.
+> **Break-glass** lives outside the workbench: the desktop tray and application menu **Stop AI
+> Work** / **Resume AI Work** and `scripts/operator-stop` act on the local operator API
+> (`POST /api/local/operator/stop` pauses all AI work, cancels in-flight calls and pending
+> approvals and audits the existing `operator.paused` row with reason `operator_stop`; resume is
+> `POST /api/local/operator/pause` with `scope:"all", paused:false`); no system-wide hotkey.
+> **Approval honesty (A2):** the page declares `approval_ui=0` on its `/events` viewer; when only
+> non-approval viewers are connected, an Ask (`ask_tools`, `browser_actions=ask|inherit` or an
+> authorization Ask) fails fast with `approval_unavailable` / cause `no_approval_surface` instead
+> of parking for the bounded wait, with no pending row; a legacy approval-capable `/events` viewer
+> keeps the pending/allow/deny flow, and the Access page warns that such a policy cannot be
+> decided in this UI. **Plugin mutations are operator-only (A3):** `plugins.add`,
+> `plugins.remove` and `plugins.restart` are not in any AI profile and are refused on AI doors
+> (`-32602`); the AI full profile keeps `plugins.list`/`inspect`/`logs` and the AI surface is
+> 38 core + 19 full = 57 advertised + 7 operator-only/internal (`txn.*`, `browser.cast`,
+> `plugins.add/remove/restart`) in the 64-tool registry; the page keeps install/remove/restart.
+> Installing a plugin runs unsandboxed code as the device user (SYSTEM when the service is
+> SYSTEM); install only trusted code, and never from an AI client. Statements below that say a
+> policy listing `ask_tools` "parks until timeout", or that plugin management tools are in the
+> full AI profile, are the 2.2.14-and-earlier record; the Task/API model they describe remains at
+> the backend level.
+>
 > **2026-12-26 v2.2.14 update — read-only desktop AI workbench (shipped; amends the page and
 > workbench paragraphs below).** The operator-directed desktop redesign removed every human-control
 > entry from the AI workbench: no pause/resume, approve/reject, takeover/handback, end, cancel or
@@ -18,8 +42,9 @@
 > the AI executes automatically. The backend Task API, approval policy, pause, takeover/handover
 > and end routes remain for compatibility and rollback, and the automated default (`ask_tools`
 > empty, browser actions allow) is the supported configuration; a policy that still lists
-> `ask_tools` parks a call until it times out because the workbench offers no per-call
-> confirmation. The old draggable-window AI-ops workbench is replaced by the A/B/C desktop design:
+> `ask_tools` fails fast with `approval_unavailable` when only the read-only workbench is
+> connected (2.2.15 A2; a legacy approval-capable `/events` viewer keeps the pending/allow/deny
+> flow). The old draggable-window AI-ops workbench is replaced by the A/B/C desktop design:
 > see [design/2026-12-26-desktop-workbench.md](design/2026-12-26-desktop-workbench.md) and the
 > operator-approved boards plus 10/10 review under
 > `/mnt/build/lanes24/lf-evidence/2.2.14-mockup/v2/`. Statements below describing approval cards,
@@ -106,9 +131,9 @@ object the hub organizes; the final design adds the operator-facing AI-operation
 | **Client (AI client)** | an AI client connected over MCP (DeepSeek Harness, Claude Desktop, …), identified by `initialize.clientInfo` + token | attributing an action by a display name that a client can claim freely; `clientInfo` is attribution, never identity proof |
 | **Holder** | owner of a Task, Session or working transaction: an AI client (token + caller), the local page operator (`panel`), the install door or a mesh peer | one caller reading or closing another's work; the page auto-attaching to a foreign session |
 | **Authorization** | standing permission: which tools a token names, which machines it reaches, whether destructive calls are allowed, and policy `Allow / Deny / Ask` | a permission nobody can revoke, or a policy a token can bypass |
-| **Approval** | a backend operation on one specific Call (`允许一次` / `拒绝`) on the executing machine's local API, one-time, same arguments, never reusable. The 2.2.14 workbench renders no approval control; the supported automation default keeps `ask_tools` empty so no approval is created. An explicit `ask_tools` policy still parks the call until its bounded wait expires | an AI approving itself, an approval replayed or repurposed, or a call silently parked with no confirmation surface |
+| **Approval** | a backend operation on one specific Call (`允许一次` / `拒绝`) on the executing machine's local API, one-time, same arguments, never reusable. The 2.2.14 workbench renders no approval control; the supported automation default keeps `ask_tools` empty so no approval is created. With only non-approval viewers (the 2.2.14+ page), an explicit `ask_tools` policy fails fast with `approval_unavailable`; a legacy approval-capable `/events` viewer keeps the pending/allow/deny flow and the bounded wait | an AI approving itself, an approval replayed or repurposed, or a call silently parked with no confirmation surface |
 | **Observation** | a read-only subscription showing an AI Task's Sessions to the local page (and group members' pages); frames are pushed from source events, never a screen-poll loop; nothing persisted | disguising audit summaries as a live screen, or an observation channel that can type, click or take ownership |
-| **Pause** | a backend operation on the executing machine's local API pauses a Task or all local AI; new AI Calls are refused with a named error; an operator resumes it through the API. The 2.2.14 workbench renders no pause/resume control | an AI that resumes itself, or an operator who must wait for idle expiry to stop it |
+| **Pause** | a backend operation on the executing machine's local API pauses a Task or all local AI; new AI Calls are refused with a named error; the operator resumes it through the API, the desktop tray/menu **Resume AI Work**, or `scripts/operator-stop` (subcommand `resume`); break-glass stop (**Stop AI Work** or `scripts/operator-stop` `stop`) pauses all AI work and cancels in-flight calls and pending approvals. The 2.2.14+ workbench renders no pause/resume control | an AI that resumes itself, or an operator who must wait for idle expiry to stop it |
 | **Takeover / Handover / Handback** | explicit atomic transfer of selected AI Sessions to the local page holder so the operator continues in the same window; handback returns them; the AI cannot reclaim or self-restore. A backend operation; the 2.2.14 workbench renders no takeover/handback control | "take the keyboard back" only in theory; or two holders driving one Session |
 | **Transaction (`txn`)** | internal working/authorization machinery only; **never visible to the AI or the page** and never a client concept | a leaked implementation word confusing users, or legacy compatibility constraining the Task API |
 
@@ -144,9 +169,12 @@ token (`srm_…`) is the group credential verified by the target on every call. 
 `Ask` or the target's approval policy creates a **pending approval on the target machine** without
 executing; the backend waits for a one-time decision within a bounded wait. There is no
 always-allow or remembered approval, no AI self-approval, and no approval on a group peer's page
-for another machine's Call. The 2.2.14 workbench renders no per-call confirmation: Access lists
+for another machine's Call. The 2.2.14+ workbench renders no per-call confirmation: Access lists
 pending records and their history for information, and the supported configuration is the
-automated default (`ask_tools` empty) so no call asks. Token minting does not decide per-call
+automated default (`ask_tools` empty) so no call asks. Under 2.2.15 A2 the page declares
+`approval_ui=0`; a non-empty `ask_tools` or `browser_actions=ask` with only that page connected
+fails fast with `approval_unavailable` instead of parking, and the Access page warns; a legacy
+approval-capable `/events` viewer keeps the pending/allow/deny flow. Token minting does not decide per-call
 approval; the record shows every call, decision and handover. Group token metadata does not track
 per-call use: Access says "Not tracked — see Activity".
 
@@ -234,9 +262,13 @@ the page shape is:
   cancel or retry control, and it has no screen/mouse/keyboard input (no CUA; the read-only
   Screen view is not a control surface). The backend Task API, approval policy, pause,
   takeover/handover and end routes remain for API compatibility and rollback; the runtime keeps
-  the automated policy default (`ask_tools` empty, browser actions allow), and a policy that
-  still lists `ask_tools` parks a call until it times out because the workbench offers no
-  per-call confirmation (design record: `docs/design/2026-12-26-desktop-workbench.md`). The
+  the automated policy default (`ask_tools` empty, browser actions allow); under 2.2.15 A2 a
+  policy that still lists `ask_tools` fails fast with `approval_unavailable` when only the
+  read-only workbench is connected (a legacy approval-capable viewer keeps the pending/allow/deny
+  flow), and the Access page warns (design record:
+  `docs/design/2026-12-26-desktop-workbench.md`). Break-glass stop/resume is outside the
+  workbench: the desktop tray/menu **Stop AI Work** / **Resume AI Work** and
+  `scripts/operator-stop` call the local operator API. The
   **operations sidebar (320px)** shows the current task (`运行中` / `含失败`), the per-task session
   attribution against the 128 cap (`Sessions N/128`, Chinese `会话 N/128`), the standard plan
   steps (`步骤 3 / 5`; state words, not controls), the calls feed or the three most recent calls,
@@ -270,7 +302,7 @@ the page shape is:
   task with failures reads `已中止 · 含 1 次失败`; there is no task-level `failed` state.
 - **本机** is an inline page on the same shell, with two tabs. **工具** is the tool catalogue (grouped
   by capability, searchable, tagged by default-policy action `需确认` / `修改` / `只读` /
-  `未标注`), the installed plugins (list, add, remove, restart) and long-term memory (search and
+  `未标注`), the installed plugins (list, inspect and logs; add/remove/restart are operator-only on this page because plugin code runs unsandboxed as the device user) and long-term memory (search and
   list, **read-only**: memory is written by AI tools, not from this page). **机器** is the service
   and app status, the app restart behind an explicit consequence confirmation, live `host.facts`,
   and the background process list with protected rows and a confirmed kill. A remote group machine
@@ -291,9 +323,11 @@ the page shape is:
   Activity"), **tool profile** (`core` default / `full` per AI credential), **confirmation
   policy** (ask tools, browser actions allow/ask/inherit, per client or default; audited; the AI
   cannot change it) and the **four endpoints** (`/mcp`, `/mcp/all`, `/api/local/mcp`,
-  `/api/group/mcp`), plus pending approval records and their history. In 2.2.14 these records
+  `/api/group/mcp`), plus pending approval records and their history. In 2.2.14+ these records
   are informational only (the workbench offers no per-call confirmation), so the automated
-  default with an empty `ask_tools` list is the supported configuration.
+  default with an empty `ask_tools` list is the supported configuration; under 2.2.15 A2 the
+  Access page warns when `ask_tools` or `browser_actions=ask` is set, and such a call fails fast
+  with `approval_unavailable` while only the read-only workbench is connected.
   Admin-only token changes stay gated; on a local-only machine the group-token card says why it is
   empty. The avatar menu's `AI 接入与令牌` opens this page. `#fleet/access` redirects to `#access`.
 - **Files and Runs fill their host.** Embedded in a window or the local-tools drawer they are
@@ -353,9 +387,11 @@ the page shape is:
   each other directly over the operator's private network, and any broker or relay is untrusted
   transport that carries bytes and never authority.
 - **Not a per-device public hostname.** A tunnel per device is the shape this replaces.
-- **Not a plugin marketplace.** v1 installs an MCP server from a directory the operator trusts.
-  There is no registry, signature or sandbox, and installing is trusting; the product says so
-  plainly.
+- **Not a plugin marketplace.** v1 installs an MCP server from a directory the operator trusts,
+  from the local page only: `plugins.add`/`remove`/`restart` are operator-only (not in any AI
+  profile), and there is no registry, signature or sandbox — a plugin runs unsandboxed with the
+  device user's privileges (SYSTEM when the service runs as SYSTEM); installing is trusting, and
+  the product says so plainly.
 - **Not an agent-team / chat / cloud orchestrator.** Summrise does not plan, launch, schedule or
   coordinate agents, teams or conversation threads, and has no hosted control plane. The AI client
   brings the Task and its optional plan; Summrise gives the operator a read-only desktop around
@@ -448,9 +484,11 @@ one is a constraint on a change, not a mood.
    (the first Tab stop on onboarding and on the shell; it focuses the main content and leaves the
    hash alone). The window tabs are a tablist; `窗口总览` is a focus-trapped dialog.
 9. **Trust is stated, not implied.** "Installing a plugin runs its code with this machine's
-   privileges" appears where the install happens. The 2.2.14 automated default is stated on the
-   Access policy page: `ask_tools` empty and browser actions allowed; the workbench has no
-   per-call confirmation.
+   privileges" appears where the install happens; installation is operator-only on the local page
+   (an AI full token can list, inspect and read logs, not install). The 2.2.15 automated default is
+   stated on the Access policy page: `ask_tools` empty and browser actions allowed; the workbench
+   has no per-call confirmation, and an `ask_tools` / `browser_actions=ask` policy fails fast with
+   `approval_unavailable` while only the read-only workbench is connected.
 10. **Deletion is part of the design.** Every addition names what it replaces. The default answer
     to "and also" is no.
 11. **Measured, not argued.** Contrast and type are a Rust test for the shared token contract; the
@@ -458,8 +496,8 @@ one is a constraint on a change, not a mood.
     (0 contrast failures across its 18 states); the operator visual/a11y sign-off remains R-6
     (NOT RUN — separate gate). Landing is `scripts/layout-gate.mjs`. The
     local page's real-browser proof is `device/console-page/web/scripts/gate-local.mjs`, run by
-    `npm run gate:local` in CI's `console-web` job (7 legs in the 2.2.14 release; evidence paths are
-    in `AGENTS.md`). The real-process `device/device/tests/group_e2e.rs` covers the group path; the
+    `npm run gate:local` in CI's `console-web` job (7 legs in the 2.2.14 and 2.2.15 releases;
+    evidence paths are in `AGENTS.md`). The real-process `device/device/tests/group_e2e.rs` covers the group path; the
     hostless cutover was executed on 2026-12-20 (vm2 `role: node`, group `Local` 3/3). The old
     five-surface screenshot and legacy gate scripts are retired with the hub page and are not
     current proof; the fixture capture and earlier audit are baseline evidence only. A change that
@@ -521,10 +559,12 @@ one is a constraint on a change, not a mood.
     minimise, maximise, close and resize are the OS's, and page content starts below the caption
     area; no page-drawn caption or hidden-titlebar overlay. The tray is minimal — Open Summrise ·
     New ▸ (New Terminal, New SSH Connection…, New Serial Connection…, New Browser Session…) ·
-    Check for updates… · Quit Summrise — with `Summrise <version> · <group state> · <health>` in the
-    tooltip, where the group state is `Local`, `Group: <name>`, `Group: <name> (out of sync)` or
-    `Group: <name> (recovery needed)`; About, version, diagnostics and data folder live in the
-    application menu. The final brand mark ships on tray, taskbar, executable, shortcuts, installer
+    Stop AI Work · Resume AI Work · Check for updates… · Quit Summrise — with
+    `Summrise <version> · <group state> · <health>` in the tooltip, where the group state is
+    `Local`, `Group: <name>`, `Group: <name> (out of sync)` or `Group: <name> (recovery needed)`;
+    About, version, diagnostics and data folder live in the application menu, which also carries
+    the AI section **Stop AI Work** / **Resume AI Work** (no accelerator; both call the local
+    operator API). The final brand mark ships on tray, taskbar, executable, shortcuts, installer
     and landing favicon.
 
 ## How we know it works
@@ -580,17 +620,21 @@ public listener.
 - `docs/design/2026-12-17-local-first-group-architecture.md` — the local-first principles; its
   fixed-host parts are superseded by the 2026-12-18 design and its page/visual shape is amended by
   the final design.
-- `docs/design/2026-12-17-local-first-status.md` — the living handoff: the 2.2.14 release
-  block, what is landed, open defects and known limits; its 2.2.13-and-earlier prior blocks are
+- `docs/design/2026-12-17-local-first-status.md` — the living handoff: the 2.2.15 release
+  block, what is landed, open defects and known limits; its 2.2.14-and-earlier prior blocks are
   retained history.
 - `docs/CONNECT-MCP.md`, `docs/ARCHITECTURE.md`, `docs/mcp-endpoint.md`, `docs/QUICKSTART.md` —
   client contract, engineering map, door map and first-run guide.
-- `docs/RELEASE.md` — release truth: the 2.2.14 canary (current), the rollback assets and the
-  acceptance boundary. Prior release records (2.2.13 and earlier) are in
-  [docs/history/README.md](history/README.md).
-- `docs/design/2026-12-27-hardening-plan.md` — the 2026-12-27 hardening working plan after
-  2.2.14 (safety, acceptance/pilot, convergence, reliability and productisation; not an
-  acceptance record).
+- `docs/RELEASE.md` — release truth: the 2.2.15 hardening canary (current), the rollback assets
+  and the acceptance boundary. Prior release records (2.2.14 and earlier) are in
+  [docs/history/README.md](history/README.md), with the 2.2.14 record in
+  [docs/history/2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md).
+- `docs/design/2026-12-27-hardening-plan.md` — the 2026-12-27 hardening plan (Phase 1 delivered
+  in 2.2.15; Phase 2 open; not an acceptance record), and
+  [design/2026-12-27-acceptance-addendum.md](design/2026-12-27-acceptance-addendum.md) —
+  the 2026-12-27 acceptance addendum filled at the 2.2.15 closeout.
+- `docs/PILOT.md` — the external pilot kit (OWNER B4) and its metrics; `tools/release/README.md`
+  — the reusable release/current-state and evidence-retention helpers.
 - `device/console-page/web/src/local/localRoutes.test.ts`, `device/console-page/web/src/local/LocalApp.test.tsx`
   and `device/console-page/web/src/local/local.css` — the page's route table, shell labels and
   visual system (source of truth; this file states the shape, not pixel values).

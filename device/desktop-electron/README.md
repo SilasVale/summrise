@@ -5,10 +5,9 @@ CDP/browser-session host. It is the installed app's Run/shortcut target and the 
 surface: P2 removed the old Rust/WebView2 fallback, its tray row and its `--fallback` handling.
 Local-first slice 1 (`docs/design/2026-12-17-local-first-group-architecture.md` §7) replaced the
 hub-first main window and the full-size tray with this machine's local entry, native window
-frames, a minimal tray and the approved light brand icons. The local-first shell is landed and
-committed with slice 1 (`d86a90e8`; 230/230 desktop tests passing; real Windows interactive
-behavior not yet tested); the group slice is paused WIP on `wip/lf-snapshot-20261217`, so page
-group state and the tray group name are not wired. See
+frames, a minimal tray and the approved light brand icons. The local-first shell, the group tray state and the 2.2.15 break-glass AI rows are landed; the
+desktop suite is 249 passed / 0 failed (Electron shell suite) (`node --test test/*.mjs`, no Electron; real Windows interactive
+behavior remains an operator item). See
 `docs/design/2026-12-17-local-first-status.md`.
 
 ## Local-first main window and offline fallback
@@ -61,12 +60,15 @@ markup.
 
 The application menu (`src/app-menu.ts`) is the shortcut table, installed once with
 `Menu.setApplicationMenu` and never a system-wide `globalShortcut`. `autoHideMenuBar` keeps the
-bar hidden until Alt asks for it. It has thirteen rows in three sections:
+bar hidden until Alt asks for it. It has fifteen rows in four sections:
 
 - **Session:** New Terminal `Ctrl+Shift+T`, New SSH Connection… `Ctrl+Shift+S`, New Serial
   Connection… `Ctrl+Shift+P`, New Browser Session… `Ctrl+Shift+B`.
 - **Window:** Close Window `Ctrl+W`, Reload Window `Ctrl+R`, Zoom In `Ctrl+=`, Zoom Out
   `Ctrl+-`, Reset Zoom to 100% `Ctrl+0`, Open Developer Tools `Ctrl+Shift+I`.
+- **AI:** Stop AI Work, Resume AI Work (no chords; they call the local operator routes
+  `POST /api/local/operator/stop` and `POST /api/local/operator/pause {scope:"all",paused:false}`
+  and report the result — the break-glass stop/resume outside the read-only workbench).
 - **Help:** About Summrise, Copy Shell Diagnostics, Open Desktop Data Folder (no chords; these
   moved out of the tray).
 
@@ -80,18 +82,23 @@ grant or device identity); the data folder is `%LOCALAPPDATA%\Summrise`, holding
 
 ## Minimal tray, deep links and the host window
 
-The tray's top-level rows are exactly `Open Summrise`, `New ▸`, `Check for updates…` and
-`Quit Summrise` (separators between groups); `New ▸` carries the four Session rows above.
+The tray's top-level rows are exactly `Open Summrise`, `New ▸`, `Stop AI Work`, `Resume AI Work`,
+`Check for updates…` and `Quit Summrise` (separators between groups); `New ▸` carries the four
+Session rows above. **Stop AI Work** / **Resume AI Work** call the local operator API and report
+the result; they are the break-glass control outside the read-only workbench. The same stop/resume
+is available without the page through `scripts/operator-stop` (`stop|resume|status --port`; the
+hub default is `:7737`, a device passes its `<data>/device.port`; loopback + same-origin, no
+bearer).
 `Open Summrise` (or a tray click) focuses the main window and re-enters local-entry selection; it
 never opens the system browser. The old rows are gone, not hidden: `Open local page (this
 machine)`, `Open hub`, `Browser`, `Harness`, the version/health rows, `Copy shell diagnostics`,
 `About Summrise`, `Open desktop data folder`, `Open console` and the fallback rows.
 
 The tooltip carries the facts the tray no longer shows as rows:
-`Summrise <version> · <Local or Group> · <state>`. The group slot is the `Local` placeholder
-(`TRAY_GROUP_LOCAL` in `src/main.ts`); group state is not wired because the group slice is paused
-WIP at the 2026-12-17 pause, so the tooltip reads `Summrise 2.2.0 · Local · <state>`. The format
-already carries a group name for when the group slice lands.
+`Summrise <version> · <Local or Group> · <state>`. The group slot comes from this machine's
+`GET /api/group/status` (`Local` when not joined, `Group: <name>`, `Group: <name> (out of sync)` or
+`Group: <name> (recovery needed)`), so the tooltip reads `Summrise <version> · <Local or Group> ·
+<state>`.
 `<state>` is the live observation the policy crate computes from the 30 s status poll ("starting"
 before the first poll). `Check for updates…` opens a dialog naming the running version and states
 that updates are installed by the Summrise setup, not downloaded by the app; this host has no
@@ -177,8 +184,9 @@ npm run dist -- --win dir   # dist/win-unpacked (no installer; no wine needed)
 ```
 
 The suite runs on Node builtins, needs no Electron binary or display, and covers the local-first
-entry, native chrome, tray/menu, icons, browser sessions, embedded views, device port, CLI checks
-and window state. It reads `device/tests/fixtures/embedded-bridge.json`.
+entry, native chrome, tray/menu (including the break-glass Stop/Resume AI Work rows and the
+operator-stop CLI), icons, browser sessions, embedded views, device port, CLI checks and window
+state. It reads `device/tests/fixtures/embedded-bridge.json`.
 
 `build:js` emits in place (`outDir: "src"`), so the generated `src/*.js` sit beside their `.ts`
 sources and are gitignored — never commit them. `tsconfig.json` carries `"exclude": []` because

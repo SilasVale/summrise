@@ -1,6 +1,38 @@
 # Local-first page and self-hosted group: current status and handoff
 
-> **2026-12-26 desktop AI workbench release (v2.2.14, current).** `v2.2.14` is published and the
+> **2026-12-27 hardening release (v2.2.15, current).** `v2.2.15` is published and the live
+> canary pointer: source `main` `515e8bfa118dd753785aff6ceac35a5e7a20def5`, tag `v2.2.15`, release `498685274` (prerelease,
+> 22 assets, unsigned R1/D2), source CI `51978029598` (attempt 1, all five jobs success, 16:50:20–17:12:22Z, run completed 17:12:23Z), installer
+> `51980755738` (attempt 1, both jobs success, Linux hub/broker/relay 17:12:52–17:18:09Z and Windows installer 17:18:11–17:42:23Z, run completed 17:42:23Z, 22 assets in the draft release bundle); mirror `/installers/releases/v2.2.15/canary/`; pointer
+> `48730d3a814941aa5f06be563e7850f910a2f78bf08fb172e3bf83e8c561eafe` (605 bytes; previous `a2eb67618c251d40bee779290eac30db09c22d99450f264cd3f0f2375ae674b3`; rollback
+> **`2.2.14`**, with 2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained; `verify-release`
+> **67 PASS / 0 FAIL, VERDICT=PASS**). **What ships:** the hardening work on the 2.2.14 read-only desktop
+> workbench — A1 break-glass stop/resume (tray/menu + `scripts/operator-stop`; no workbench
+> control), A2 approval honesty (`approval_ui=0`; fail fast `approval_unavailable` /
+> `no_approval_surface` with only non-approval viewers; legacy viewer keeps the flow), A3 plugin
+> mutations operator-only (AI profile 38 core + 19 full = 57 advertised + 7 operator-only/internal;
+> page catalogue 64; unsandboxed warning), D4 F3 fixed (the upgrade probe skips `chrome-profile`;
+> rollout no longer pre-stops the browser), D1 pinned page-test TZ, D2 Windows real-browser smoke
+> (84T PASS; 9VH PASS), the D3 hub rollback drill,
+> C1 current/history split and C4 `tools/release/` helpers. The
+> workbench still renders no pause/resume, approve/reject, approval cards, takeover/handback, end,
+> cancel or retry control and no CUA. No MCP protocol-version, group-state, data-layout or
+> token-format migration; no new dependency or DSH restart; older tokens keep their signed
+> snapshots. **Local gates:** `cargo fmt --check`, workspace clippy (`-D warnings`), full 18-crate
+> device suite 4218 passed / 0 failed across the 18 workspace crates, summrise-device unit suite 2412 passed / 0 failed, `cargo xwin check`, desktop suite 249 passed / 0 failed (Electron shell suite), page typecheck,
+> `npm test` (`TZ` pinned; non-UTC and UTC) (208 files; 4897 passed, 2 expected fail (TZ=UTC and TZ=America/Los_Angeles runs)), `npm run build`,
+> `build-web.sh --check`, `gate:local` (all 7 legs passed (local, ai, states, layout, access, remote, en)), static gates and `scripts/check.sh --fast`
+> all exit 0. **Rollout:** hub on 2.2.15 `role: node`, oracle target `100.85.163.159:34337` →
+> `100.85.163.159:36708`, group `Local` 3/3; 9VH (01:49:02–01:49:48 CST (Setup started 01:49:02; 2.2.15 observed 01:49:48; desktop restart + final verify 01:56:04)); 84T (01:57:57–01:58:34 CST (Setup started 01:57:57; 2.2.15 observed 01:58:34; desktop restart + final verify 01:59:17)); data/ACL
+> preserved, desktop 5, `previous=2.2.14`. **Cleanup:** 9VH task-4c718d6e44c83388-d13ce3-1 and 84T task-fe209fc2c119e368-29b735-1, task-fe209fc2c119e368-29b735-3 paused+completed; running_after=[] and leaked=[] on both; no MCP target call after cleanup. **Backup:**
+> `/var/backups/summrise-pre-2.2.15-20261226T174601Z`. **Live verification:** LIVE_VERIFY PASS — hub 2.2.15 health/panel/page idle; A1 scripts/operator-stop stop/cancel/resume (calls_cancelled=1); A2 ask fast-fail; A3 38-tool core tools/list + plugins.add -32602; live C2 task + workbench; diagnostics; 9VH/84T state/page/C2, CP936 encoding, page-holder A1 stop/resume and live follow; D2 9VH PASS and 84T PASS; R-3/B1 separately PARTIAL. Acceptance remains **accepted canary, PARTIAL
+> / WAIVED** (signed 2026-12-20, `R-3` NOT RUN; the
+> [2026-12-27 addendum](2026-12-27-acceptance-addendum.md) records the re-scoped `R-3`/B1 entry
+> `R3_STATUS`: PARTIAL and the hub rollback drill `ROLLBACK_STATUS`: PASS, not
+> a new sign-off). Evidence: `/mnt/build/lanes24/lf-evidence/2.2.15-hardening/` (`EVIDENCE.md`, gate logs, live verification,
+> `R-3-20261227/`, rollback log). The 2.2.14 workbench block below is retained history.
+
+> **Prior state (2026-12-26, v2.2.14 read-only desktop workbench release; retained as history).** `v2.2.14` is published and the
 > live canary pointer: source `main` `1880701cb7155795e4af8eae15ee64a863bed5de`, tag `v2.2.14`, release
 > `498361205` (prerelease, 22 assets, unsigned R1/D2), source CI `51937736578` (attempt 1, all five jobs success, 10:56:44–11:21:59Z, run completed 11:22:10Z), installer
 > `51940696070` (attempt 1, both jobs success, Linux hub/broker/relay and Windows installer 11:23:42–11:56:36Z, 22 assets in the draft release bundle); mirror `/installers/releases/v2.2.14/canary/`; pointer

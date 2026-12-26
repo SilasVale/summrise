@@ -1,12 +1,13 @@
 # Design records
 
 This directory holds the current local-first design pair, the living status/handoff and the
-approved hostless group and final UI/MCP design. Current release truth is `v2.2.14` (see
+approved hostless group and final UI/MCP design. Current release truth is `v2.2.15` (see
 [../RELEASE.md](../RELEASE.md)); the hostless cutover was executed on 2026-12-20 (vm2 hostless hub
 `role: node`, group `Local` 3/3) and the 2026-12-20 acceptance is signed **accepted canary,
 PARTIAL / WAIVED** (`R-3` NOT RUN). The 2.2.1 canary shipped the hostless base (`5ef77ce9`) and the
 final UI/MCP implementation (`211a5973`; candidate HEAD `d4eef5d6`, clippy-clean lint-only), and
-that direction is carried through 2.2.14. The earlier dated design records (capability hub,
+that direction is carried through 2.2.14 into 2.2.15 (hardening: break-glass stop/resume,
+approval honesty, operator-only plugin mutations, F3 fix, rollback drill, docs split). The earlier dated design records (capability hub,
 architecture-of-record, console reviews, v1 notes, landing explorations, forward/rules notes,
 program ledger) were removed from the working tree in the 2026-12-17 docs cleanup; they remain in
 git history only and are not current instructions. Prior release and prior-state records are in
@@ -18,12 +19,19 @@ git history only and are not current instructions. Prior release and prior-state
   AI workbench: A multi-task / B single-task / C failure–disconnect–idle boards, the 320px
   operations sidebar, live strip, execution film, Dock, follow/pin, and the removal of every
   human-control entry from the workbench. It amends the AI 工作台 body of the 2.2.8 navigation
-  redesign; the four rail destinations and the inline 本机/群组/接入与策略 pages are unchanged.
+  redesign; the four rail destinations and the inline 本机/群组/接入与策略 pages are unchanged. The
+  workbench stands in 2.2.15; break-glass stop/resume lives outside it (tray/menu +
+  `scripts/operator-stop`), A2 adds `approval_ui=0` fast-fail and A3 makes plugin mutations
+  operator-only.
+- [2026-12-27-acceptance-addendum.md](2026-12-27-acceptance-addendum.md) — the 2026-12-27
+  acceptance addendum filled at the 2.2.15 closeout (re-scoped `R-3`/B1, break-glass, hub rollback
+  drill, OWNER items); it does not rewrite the 2026-12-20 signed record. The external pilot kit
+  is [../PILOT.md](../PILOT.md).
 - [2026-12-21-navigation-redesign.md](2026-12-21-navigation-redesign.md) — the approved
   navigation redesign (feature `95336984`; page design completed in v2.2.8): four labelled rail
   destinations, inline pages, local-tools drawer, route table and implementation deviations.
-- [2026-12-27-hardening-plan.md](2026-12-27-hardening-plan.md) — the active 2026-12-27 hardening
-  working plan after 2.2.14 (not a design approval or acceptance record).
+- [2026-12-27-hardening-plan.md](2026-12-27-hardening-plan.md) — the 2026-12-27 hardening plan
+  (Phase 1 delivered in 2.2.15; Phase 2 open; not a design approval or acceptance record).
 - [2026-12-17-local-first-group-architecture.md](2026-12-17-local-first-group-architecture.md) —
   the approved local-first page + self-hosted group architecture. Supersedes the hub-entry/public
   console operator surface of the earlier capability-hub plan.
@@ -31,7 +39,7 @@ git history only and are not current instructions. Prior release and prior-state
   checklist (historical; the 2.2.1 closeout checklist and the 2026-12-20 acceptance supersede its
   status).
 - [2026-12-17-local-first-status.md](2026-12-17-local-first-status.md) — the living handoff: the
-  2.2.14 release block, what is landed, open defects, known limits and canary boundaries. Its
+  2.2.15 release block, what is landed, open defects, known limits and canary boundaries. Its
   older prior blocks are retained history.
 
 ## Approved hostless group design (2026-12-18; shipped in the 2.2.1 canary; cutover executed 2026-12-20)
@@ -49,7 +57,7 @@ git history only and are not current instructions. Prior release and prior-state
   PARTIAL / WAIVED). It supersedes fixed-host parts of the approved architecture for the
   post-2.2.0 candidate; `v2.2.0` stays in history for rollback.
 
-## Final UI/MCP contract (2026-12-18; shipped in the 2.2.1 canary: functional code `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de`, tag `v2.2.1`; carried through 2.2.14; acceptance accepted canary, PARTIAL / WAIVED)
+## Final UI/MCP contract (2026-12-18; shipped in the 2.2.1 canary: functional code `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de`, tag `v2.2.1`; carried through 2.2.14 into 2.2.15; acceptance accepted canary, PARTIAL / WAIVED)
 
 - [2026-12-18-mcp-api.md](2026-12-18-mcp-api.md) — **final MCP/API contract; shipped in the 2.2.1 canary;
   this is a design record, not a release record.** **rewritten 2026-12-19
@@ -58,9 +66,10 @@ git history only and are not current instructions. Prior release and prior-state
   Holder; `txn` never visible to AI or page; no old-client compat), events and connections
   first-class (no polling; `ai_detached`; `observe.follow`; page presence from `/events` SSE),
   layered interruption (30-min expiry only last-resort cleanup + capacity eviction), lean AI
-  surface (core 38 tools, full adds 22 management, `txn.*`/`browser.cast` never advertised and
-  refused on AI doors, AI-door-only image blocks/caps with `/mcp/all` 1 MiB frame ceilings and
-  page/legacy raw answers), approvals on the target local page, read-only observation,
+  surface (core 38 tools, full adds 19 management = 57 advertised; 7 operator-only/internal —
+  `txn.*`, `browser.cast`, `plugins.add/remove/restart` — never advertised and refused on AI
+  doors; AI-door-only image blocks/caps with `/mcp/all` 1 MiB frame ceilings and page/legacy raw
+  answers), approvals on the target local page, read-only observation,
   pause/takeover/handover, and the Option D **AI-operations workbench** matching the D mockups
   (Chinese chrome originally; English default with a 中/EN switch since 2.2.3; the 2.2.14 AI 工作台
   body is the read-only desktop workbench). `v2.2.0` is untouched. The 2.2.1 closeout checklist
@@ -73,7 +82,7 @@ git history only and are not current instructions. Prior release and prior-state
   amends the page/visual parts of the earlier records; their local-first, no-login and hostless
   rules remain. The living docs (`PRODUCT.md`, `CONNECT-MCP.md`, `ARCHITECTURE.md`,
   `mcp-endpoint.md`, `QUICKSTART.md`, `OPERATIONS.md`, `AGENTS.md` and `RELEASE.md`) carry the
-  current 2.2.14 truth; the 2.2.1-canary-era text is history, with prior records in
+  current 2.2.15 truth; the 2.2.1-canary-era text is history, with prior records in
   [../history/README.md](../history/README.md).
 
 For the product statement see [../PRODUCT.md](../PRODUCT.md); for the full document index see

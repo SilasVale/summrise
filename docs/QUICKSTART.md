@@ -6,13 +6,24 @@ long forms are [`CONNECT-MCP.md`](CONNECT-MCP.md) (client contract, Task API, to
 [`PLUGINS.md`](PLUGINS.md) (plugin contract). The product statement is [`PRODUCT.md`](PRODUCT.md);
 the final design is [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md).
 
-> **2026-12-26 update (current canary `v2.2.14`).** The local page's AI 工作台 is the read-only
-> desktop workbench: the AI runs automatically and the operator observes (main stage, live strip,
-> execution film, Dock, honest failure/disconnect/idle states); there is no pause, approval,
-> takeover, end or retry control in the workbench. The MCP contract in this document is unchanged
-> (`ask_tools` defaults to empty; a client-supplied plan still drives `task.begin` →
-> calls → `task.end`); prior updates are retained in [docs/history/2026-12-26-prior-state.md](history/2026-12-26-prior-state.md). See
-> `docs/design/2026-12-26-desktop-workbench.md` and `docs/RELEASE.md`.
+> **2026-12-27 update (current canary `v2.2.15`).** `v2.2.15` is the hardening release on the
+> 2.2.14 read-only desktop workbench: the AI runs automatically and the operator observes (main
+> stage, live strip, execution film, Dock, honest failure/disconnect/idle states); there is no
+> pause, approval, takeover, end or retry control in the workbench. **Break-glass** is outside the
+> workbench: tray/menu **Stop AI Work** / **Resume AI Work** or `scripts/operator-stop`
+> (`stop|resume|status --port`; the hub default is `:7737`; a device passes its
+> `<data>\device.port`). **A2:** the page declares `approval_ui=0`, so with only this page
+> connected an `ask_tools` / `browser_actions=ask` policy fails fast with `approval_unavailable`
+> instead of parking; a legacy approval-capable page keeps the pending/allow/deny flow. **A3:**
+> `plugins.add`/`remove`/`restart` are operator-only on the page (an AI call is refused with
+> `-32602`; the AI full profile keeps `plugins.list`/`inspect`/`logs`; the AI surface is 38 core +
+> 19 full = 57 advertised + 7 operator-only/internal). The MCP contract is unchanged (`ask_tools`
+> defaults to empty; a client-supplied plan still drives `task.begin` → calls → `task.end`); prior
+> updates are retained in [docs/history/2026-12-26-prior-state.md](history/2026-12-26-prior-state.md)
+> and the 2.2.14 release record in
+> [docs/history/2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md). See
+> `docs/design/2026-12-26-desktop-workbench.md`,
+> `docs/design/2026-12-27-acceptance-addendum.md` and `docs/RELEASE.md`.
 
 ## 1. Install
 
@@ -25,8 +36,9 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 
 The version to install is what the release pointer reports; do not treat a version pinned in these
 docs as current — read the configured release source and [`RELEASE.md`](RELEASE.md) first. The
-2.1.0 draft/tag is held and obsolete; the published release is the 2.2.14 canary (read-only
-desktop workbench). The hostless cutover was executed on 2026-12-20, and the 2026-12-20 acceptance
+2.1.0 draft/tag is held and obsolete; the published release is the 2.2.15 hardening canary
+(read-only desktop workbench plus break-glass, approval honesty and operator-only plugin
+mutations). The hostless cutover was executed on 2026-12-20, and the 2026-12-20 acceptance
 is **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN); see [`RELEASE.md`](RELEASE.md).
 
 The device's own page is loopback only and has no login — if you can read it, you are on the box.
@@ -111,7 +123,11 @@ live strip of up to three other running tasks, an execution film, a task Dock, �
 follow/pin and honest failure/disconnect/idle states. It renders no pause/resume, approve/reject,
 approval cards, takeover/handback, end, cancel or retry control and no screen/mouse/keyboard input;
 the operator observes and switches views, and local Terminal/Files/Runs/Screen tools stay
-operator-driven. The page defaults to English with a 中/EN switch.
+operator-driven. The page defaults to English with a 中/EN switch. Break-glass stop/resume is
+outside the workbench: the tray/menu **Stop AI Work** / **Resume AI Work** and
+`scripts/operator-stop`. The page declares `approval_ui=0`, so an `ask_tools` /
+`browser_actions=ask` policy fails fast with `approval_unavailable` while only this page is
+connected (a legacy approval-capable page keeps the flow).
 
 Onboarding is one card with three choices: **Use this machine only**, **Create a group**, and
 **Join a group**; while local there is no 群组 rail entry, and joining later is via the account
@@ -121,7 +137,7 @@ navigation design record is
 2.2.14 workbench record is
 [`design/2026-12-26-desktop-workbench.md`](design/2026-12-26-desktop-workbench.md). The
 local-origin real-browser gate is `npm run gate:local` in `device/console-page/web` (7 legs in the
-2.2.14 release).
+2.2.14 and 2.2.15 releases).
 
 ## 4. Connect a client
 
@@ -157,9 +173,11 @@ controls. The client contract is [`CONNECT-MCP.md`](CONNECT-MCP.md).
    Activity". AI tokens are client credentials, never a way to sign in to the page or gain admin
    rights.
 5. **Profiles.** By default an AI credential gets the lean **core** profile (38 tools); the
-   **full** profile (toggled per credential in Access) adds 22 management tools; the four internal
-   tools (`txn.*`, `browser.cast`) are never advertised to AI. Profiles filter `tools/list` only
-   (list-only: authorization is unchanged); the exact 38/22/4 split is pinned in
+   **full** profile (toggled per credential in Access) adds 19 management tools (57 advertised);
+   7 tools are operator-only/internal — `txn.*`, `browser.cast` and `plugins.add`/`remove`/
+   `restart` — and are never advertised to AI. The AI full profile keeps `plugins.list`/`inspect`/
+   `logs`; the page/legacy catalogue stays at 64 tools. Profiles filter `tools/list` only
+   (list-only: authorization is unchanged); the exact 38/19/7 split is pinned in
    `device/device/src/operator/access.rs`.
 
 ## 5. Make the first call
@@ -211,10 +229,12 @@ curl -sS -X POST "$ENDPOINT" \
   browser actions are allowed by default and read-only tools never ask. An operator-configured
   `ask_tools` policy asks on the target local page: an approval-capable page (pre-2.2.14 UI,
   API-driven operator or tests) can choose `允许一次` or `拒绝` within the bounded wait (60 s TTL),
-  and with no active page the call returns `approval_unavailable`; the 2.2.14 workbench renders no
-  approval card, so a call that asks while only the workbench is connected parks until the
-  bounded wait expires. The operator can adjust the policy per verified credential on the Access
-  page.
+  and with no active page the call returns `approval_unavailable`. The 2.2.14+ workbench renders
+  no approval card and declares `approval_ui=0`: 2.2.15 A2 fails an Ask fast with
+  `approval_unavailable` / cause `no_approval_surface` (no pending row, no 60 s wait) while only
+  non-approval viewers are connected; a legacy approval-capable `/events` viewer keeps the flow.
+  The Access page warns when `ask_tools` / `browser_actions=ask` is set. The operator can adjust
+  the policy per verified credential on the Access page.
 - Task `status` is `running` (with optional `paused` / `ai_detached` flags), `handed_over`,
   `completed`, `aborted` or `expired`; 30-min idle expiry is last-resort cleanup, and a full slot
   pool evicts the oldest idle running task. Device restart loses live tasks; old ids answer
@@ -245,12 +265,15 @@ record.
    > This runs the plugin's code with this machine's privileges. Install only code you trust.
 
 3. The row shows **Running**, its namespace and its tool count. The same page's catalogue lists
-   `hello.greet` with its schema. Plugin management tools (`plugins.*`) are in the **full** AI
-   profile; on the local `/mcp` door an AI credential set to full sees them, subject to the token's
-   own `tools` allowlist and the approval policy (a plugin tool is a tool like any other: under
-   an explicit ask policy it parks unless an approval-capable local page decides; with the
-   default empty `ask_tools` it executes automatically). **Remove** forgets the plugin and
-   stops its process; it never deletes `C:\SummrisePlugin\hello`.
+   `hello.greet` with its schema. Plugin mutations are **operator-only** in 2.2.15: the page
+   (本机 · 工具 → Plugins) installs, removes and restarts; an AI full-profile credential keeps
+   `plugins.list`/`inspect`/`logs` only, and an AI call to `plugins.add`/`remove`/`restart` is
+   refused with `-32602` (the AI surface is 38 core + 19 full = 57 advertised + 7
+   operator-only/internal). Plugin code runs unsandboxed as the device user — install only code
+   you trust. A plugin tool is a tool like any other: under an explicit ask policy it needs an
+   approval-capable local page to decide; with the default empty `ask_tools` it executes
+   automatically. **Remove** forgets the plugin and stops its process; it never deletes
+   `C:\SummrisePlugin\hello`.
 
 The full contract is [`PLUGINS.md`](PLUGINS.md). The old console-host end-to-end script retired
 with the console crate; the page path and the device's own tests are the current proof.
@@ -284,9 +307,9 @@ with the value left out. Send the 64 characters as the bearer, without the file'
 |---|---|
 | `402`/`403`/`-32001` on a group call | The tool is outside the fleet token's tool set, the token is stale/revoked, or the target refused the caller (non-member, stale epoch, legacy grant). Mint a token that includes the tool and names the machine; the local `/mcp` door takes the install token only. |
 | `401` | The bearer was not accepted: missing/not a bearer, or not this machine's install token on local `/mcp` (a fleet token or grant is refused there). For `/mcp/all`, a revoked, expired, out-of-scope or stale-epoch fleet token is also `401`; mint a new one. |
-| `approval_denied` / `approval_expired` / `approval_cancelled` / `approval_unavailable` | The operator denied the Call, the bounded wait expired, the pending approval was cancelled (disconnect, task end/pause/handover, page closed), or no local page was connected to decide. No side effect ran. Re-issue the Call only if still appropriate; the operator can allow once on an approval-capable local page (the 2.2.14 workbench renders no approval card). |
+| `approval_denied` / `approval_expired` / `approval_cancelled` / `approval_unavailable` | The operator denied the Call, the bounded wait expired, the pending approval was cancelled (disconnect, task end/pause/handover, page closed), or no approval-capable local page was connected to decide. On the 2.2.14+ workbench (no approval card, `approval_ui=0`) an Ask fails fast with `approval_unavailable` / cause `no_approval_surface`; a legacy approval-capable page keeps the pending/allow/deny flow. No side effect ran. Re-issue the Call only if still appropriate. |
 | `task_unknown` / `task_ended` / `task_not_owned` / `task_session_mismatch` | The task id is unknown/evicted/expired (or lost on a device restart), the task already ended, the caller does not own the task, or an explicit task conflicts with a Session-inherited task. Use `task.list` / `task.status`, or begin a new task. |
-| `operator_paused` / `task_paused` / `task_handed_over` | The local operator paused all local AI or this task, or took the task's Sessions over. The AI cannot resume or reclaim; the operator resumes or hands back through the local operator API (the 2.2.14 workbench renders no such control). |
+| `operator_paused` / `task_paused` / `task_handed_over` | The local operator paused all local AI or this task, or took the task's Sessions over. The AI cannot resume or reclaim; the operator resumes or hands back through the local operator API, the desktop tray/menu **Resume AI Work**, or `scripts/operator-stop resume` (the 2.2.14+ workbench renders no such control). |
 | `session_not_owned` | The Session belongs to another holder (another page, machine or AI client). The page never auto-attaches; use a Session this holder owns. |
 | `plan_step_invalid` | `_meta.summrise.plan_step` is not an integer, has no plan, or is out of range. Fix the step or omit it. |
 | `too_many_tasks` | Live task slots are full (20 total, 8 per holder) and none was evictable. End a finished task or retry after an idle task expires. |

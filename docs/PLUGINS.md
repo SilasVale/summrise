@@ -3,6 +3,15 @@
 > **Installing a plugin runs its code with this machine's privileges. There is no sandbox, no
 > signature and no registry in v1. Install only code you trust.**
 
+> **Operator-only mutations since 2.2.15 (A3).** `plugins.add`, `plugins.remove` and
+> `plugins.restart` are **not** in any AI profile: the local page (**本机 · 工具 → Plugins**; the
+> page bridge keeps the calls) is the only install/remove/restart path, and an AI door (`/mcp`,
+> `/mcp/all`) does not advertise them and refuses a `tools/call` with `-32602`. The AI full
+> profile keeps `plugins.list`, `plugins.inspect` and `plugins.logs`; the 64-tool page catalogue
+> keeps all six. Install only trusted code: a plugin runs unsandboxed as the device user (SYSTEM
+> when the service runs as SYSTEM).
+
+
 A plugin is an **MCP server**: a program the hub starts as a child process and talks MCP to over
 stdio. Its tools are advertised behind the device's one endpoint as `<namespace>.<tool>`, under the
 same token and in the same Activity record as the built-ins. A plugin is for the capability the
@@ -233,6 +242,11 @@ token scope and in Activity with no special case.
 `path` is an absolute path to the plugin directory on the device. `state` is one of `running`,
 `starting`, `stopped`, `failed`; `tools` is a number; `last_error` is a string or `null`.
 
+**AI profile (2.2.15 A3):** `plugins.list`, `plugins.inspect` and `plugins.logs` are in the AI
+**full** profile; `plugins.add`, `plugins.remove` and `plugins.restart` are operator/page-only (not
+in any AI profile; AI doors refuse them with `-32602`). The page/legacy doors keep all six, and the
+64-tool page catalogue is unchanged.
+
 **Add.** The hub canonicalises the path, requires a directory, reads and validates `plugin.json`,
 refuses a namespace or id that is taken, refuses a namespace that is a built-in capability, checks
 that `command[0]` resolves, then spawns and handshakes. The record is written to
@@ -315,12 +329,9 @@ open, and the example copied to a directory on the device, for example
    sentence is above the button: *This runs the plugin's code with this machine's privileges.
    Install only code you trust.*
 
-   Or call the same tool through any MCP client:
-
-   ```json
-   {"jsonrpc":"2.0","id":1,"method":"tools/call",
-    "params":{"name":"plugins.add","arguments":{"path":"C:\\SummrisePlugin\\hello"}}}
-   ```
+   There is no AI-client install path in 2.2.15: `plugins.add` is operator-only. The page
+   bridge keeps the call; AI doors (`/mcp`, `/mcp/all`) do not advertise it and refuse it with
+   `-32602`. Install from the page above.
 
    The answer is `{"plugin": {...state: "running"...}, "tools": 2}`.
 
@@ -351,7 +362,7 @@ $ask | powershell -NoProfile -ExecutionPolicy Bypass -File plugin.ps1
 See [`examples/plugins/hello/README.md`](../examples/plugins/hello/README.md) for the reference's
 tools and the same smoke test.
 
-## Installing a plugin over MCP
+## Installing a plugin from the page (operator-only)
 
 A plugin is an MCP server installed from a directory on the device. The hub starts it as a child,
 namespaces its tools, and merges them into `tools/list`; the contract above is the whole of it.
@@ -359,64 +370,16 @@ namespaces its tools, and merges them into `tools/list`; the contract above is t
 **Installing a plugin runs its code with this machine's privileges. There is no sandbox, signature or
 registry in v1; install only code you trust.**
 
-The reference is [`examples/plugins/hello/`](../examples/plugins/hello/). Copy it to the device (for
-example `C:\SummrisePlugin\hello`), then install it from **Device → Tools → Plugins → Add plugin**.
-For an MCP client, use the session and transaction lifecycle in
-[`QUICKSTART.md`](QUICKSTART.md#5-make-the-first-call). The installing token must name
-`terminal.create`, `terminal.close` and `plugins.add`, with destructive consent for creating the
-shell and installing the plugin. The `txn.begin`, `txn.commit` and `txn.abort` control tools are
-admitted independently of the capability allowlist.
+Since 2.2.15 the install/remove/restart mutation is **operator-only**: use the local page
+(**本机 · 工具 → Plugins → Add plugin**; the page bridge keeps `plugins.add`/`remove`/`restart`),
+never an AI client. An AI full profile keeps `plugins.list`, `plugins.inspect` and
+`plugins.logs`; AI doors do not advertise `plugins.add`/`remove`/`restart` and refuse a
+`tools/call` with JSON-RPC `-32602`. The install token therefore no longer needs `plugins.add`;
+the page path above and the device's own tests are the current proof.
 
-Send these requests in order. Use the `id` returned by `terminal.create` for `<session-id>` and the
-`txn` returned by `txn.begin` for `<txn-id>`:
-
-```json
-{"jsonrpc":"2.0","id":1,"method":"tools/call",
- "params":{"name":"terminal.create","arguments":{"kind":"pty"}}}
-```
-
-```json
-{"jsonrpc":"2.0","id":2,"method":"tools/call",
- "params":{"name":"txn.begin","arguments":{"session":"<session-id>","purpose":"Install the hello plugin."}}}
-```
-
-```json
-{"jsonrpc":"2.0","id":3,"method":"tools/call",
- "params":{"name":"plugins.add","arguments":{"path":"C:\\SummrisePlugin\\hello","txn":"<txn-id>"}}}
-```
-
-Close the session while the transaction is working, then declare the work done:
-
-```json
-{"jsonrpc":"2.0","id":4,"method":"tools/call",
- "params":{"name":"terminal.close","arguments":{"id":"<session-id>"}}}
-```
-
-```json
-{"jsonrpc":"2.0","id":5,"method":"tools/call",
- "params":{"name":"txn.commit","arguments":{"txn":"<txn-id>"}}}
-```
-
-On failure, close the session while its transaction is working and use
-`txn.abort` with `{"txn":"<txn-id>","reason":"Plugin installation did not complete."}` instead of
-commit. Abort declares that the attempt did not achieve its purpose; it undoes nothing.
-
-The device advertises `hello.greet` and `hello.echo` after installation. An existing token's tool set
-does not expand when a plugin is installed: mint a new device token naming `hello.greet`, `terminal.create`
-and `terminal.close`, with destructive consent for the shell bootstrap. Start a new session-bound
-transaction as above, then call the plugin with the advertised `txn` argument:
-
-```json
-{"jsonrpc":"2.0","id":6,"method":"tools/call",
- "params":{"name":"hello.greet","arguments":{"name":"Ada","txn":"<txn-id>"}}}
-```
-
-Close that session before committing or aborting its transaction. The hub consumes `txn` before
-forwarding the plugin's own arguments.
-
-After a hub is deployed, the page path above proves the flow end to end — add, list, call
-`hello.greet`, read the log, remove, and prove the tool disappeared. The old console-host
-end-to-end script retired with the console crate in C5e.
+The pre-2.2.15 MCP-client install walkthrough (`terminal.create` → `txn.begin` → `plugins.add` →
+`txn.commit`) is retired from AI doors; internal `txn.*` remains page/legacy-only and is never
+advertised to AI. See [QUICKSTART.md](QUICKSTART.md#6-add-a-plugin) for the current page flow.
 
 ## What v1 is not
 
@@ -426,7 +389,10 @@ end-to-end script retired with the console crate in C5e.
   user's filesystem and network.
 - No plugin-specific permission UI. The token names tools and destructive consent; that is the runtime
   brake, and every plugin call is in the same record.
-- No approval queue. Installing is the trust decision; the token is what limits a call.
+- No AI-initiated plugin install. `plugins.add`/`remove`/`restart` are operator/page-only; a
+  full-profile AI token can list, inspect and read logs.
+- No approval queue. Installing is the trust decision; the token (which names tools and destructive
+  consent) is what limits a call.
 
 These are v1 boundaries, not missing screens. The superseded 2026-11-02 capability-hub plan
 (git history only) names them in §10; the current product statement is [PRODUCT.md](PRODUCT.md).

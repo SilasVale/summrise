@@ -1,6 +1,6 @@
 # Navigation redesign: four labelled destinations and inline pages (2026-12-21)
 
-> **Status: implemented and released in v2.2.8 (2026-12-22).** The navigation redesign landed on
+> **Status: implemented and released in v2.2.8 (2026-12-22); carried through v2.2.14 (read-only desktop workbench) and v2.2.15 (hardening).** The navigation redesign landed on
 > `main` at feature commit `95336984` (2026-12-21) with the labelled rail and inline pages. The
 > 2.2.8 page-design completion rebuilt the page bodies the redesign had only reused: 本机 · 工具/机器,
 > 群组 · 总览/机器/活动, 接入与策略 and the local-tools drawer, and closed the design audit's P0/P1
@@ -69,6 +69,14 @@
 > `/mnt/build/lanes24/lf-evidence/2.2.14-implementation/` and `2.2.14-release/`; release state in
 > `docs/RELEASE.md`.
 
+> **2.2.15 follow-up (2026-12-27):** hardening only — no navigation, route or page-shape
+> change. A1 break-glass stop/resume lives outside the workbench (tray/menu + `scripts/operator-stop`);
+> A2 adds `approval_ui=0` on the page's `/events` viewer and an Access warning on
+> `ask_tools`/`browser_actions=ask` (an Ask fails fast `approval_unavailable` with only non-approval
+> viewers; a legacy approval-capable viewer keeps the flow); A3 makes `plugins.add`/`remove`/`restart`
+> operator-only (the page's 本机 · 工具 plugin install stays; the AI profile is 38 core + 19 full = 57
+> advertised + 7 operator-only/internal). Evidence: `/mnt/build/lanes24/lf-evidence/2.2.15-hardening/`; release state in `docs/RELEASE.md`.
+
 ## Decision
 
 The old page put **Machine** in the rail as a six-tab workspace and **Fleet** as a second rail
@@ -93,7 +101,7 @@ The design artifacts are the visual reference; this section is the behavioural c
 | Destination | Kind | When | Contents |
 |---|---|---|---|
 | **AI 工作台** | Workbench | Always | Since 2.2.14: the read-only 320px operations sidebar + task-scoped stage (Run/Browser/Terminal windows), live strip, execution film, Dock, 窗口总览, follow/pin. No human controls and no CUA; local tools stay here (`本机工具` with a task, idle Dock without one). The pre-2.2.14 approvals/handover sidebar is gone. |
-| **本机 · 工具** | Inline page tab | Always | Tool catalogue grouped by capability with search and default-policy tags (`需确认` / `修改` / `只读` / `未标注`), and the real loaded tool count on the tab; installed plugins (list, add, remove, restart, plus inline **检查** `plugins.inspect` and **日志** `plugins.logs`); long-term memory (search, list, **add, edit, delete with confirmation** through the real `memory.*` tools). The subtitle states the policy composition (`core 38` default + `full` adds 22 management tools); it never claims a loaded total. |
+| **本机 · 工具** | Inline page tab | Always | Tool catalogue grouped by capability with search and default-policy tags (`需确认` / `修改` / `只读` / `未标注`), and the real loaded tool count on the tab; installed plugins (page install/remove/restart are operator-only in 2.2.15; inline **检查** `plugins.inspect` and **日志** `plugins.logs`); long-term memory (search, list, **add, edit, delete with confirmation** through the real `memory.*` tools). The subtitle states the policy composition (`core 38` default + `full` adds 19 management tools = 57 advertised + 7 operator-only/internal); it never claims a loaded total. |
 | **本机 · 机器** | Inline page tab | Always | Four real status cards (service, update, host, group), app/update card (`当前版本`, update status, last check, `检查更新`, `重启应用` with confirmation), network & reachability (local page, MCP endpoint, group direct; measured local read only), recent operations from the real event tails with a bounded read-only log dialog, machine facts including data directory and page address, background processes with search, protected rows and confirmed kill. A **remote** group machine shows one read-only notice and makes no API call. |
 | **群组 · 总览 / 机器 / 活动** | Inline page tabs | Joined only | New read-only pages over the same group reads: 总览 (four stat cards, member table, pending-change card, group information, recent activity); 机器 (member table, invite link/code when the raw invite carries them, admin co-signing and recovery-anchor cards); 活动 (全部/任务/群组/接入 filters, search, date-grouped timeline, unreachable-machine notice, explainer and machine availability). `群组管理`/`邀请机器`/`查看并确认` open the existing `DGroupPanel`. Nothing on these pages approves, pauses, takes over, ends or kills anything. |
 | **接入与策略** | Inline page | Always | The existing `DAccess` surface in page mode: endpoints, AI clients and per-credential tool profile, confirmation policy (CAS), install/fleet tokens with one-time reveal/revoke/rotate, pending approvals where this machine is the target, and history. Admin-only token management remains gated exactly as before. |

@@ -93,32 +93,37 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 ::    A group's /mcp/all takes a fleet token and an explicit machine list.
 ```
 
-**Where it stands (2026-12-26).** The **hostless cutover was executed** on 2026-12-20: vm2 runs
-the hostless hub (`role: node`), group `Local` has 3/3 machines online (hub, `DESKTOP-84T3LIN`,
-`DESKTOP-9VH92BJ`), the own `/mcp/all` fleet door returns the 38-tool core profile per machine and
-the page-to-member hop `/api/group/mcp` works; rollback material remains under
-`/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`. **2.2.14 is the published canary**
-(`v2.2.14`, source `main` `1880701c`, release `498361205`): the operator-approved read-only desktop AI
-workbench replaces the AI-ops + draggable-window stage. The AI 工作台 is one observation desktop —
-a 320px operations sidebar, a main Run/Browser/Terminal window, a live strip of up to three other
-running tasks, an execution film, a task Dock, 窗口总览, follow/pin, and honest failure, disconnect
-and idle states. The workbench renders no pause/resume, approve/reject, approval cards,
-takeover/handback, end, cancel or retry control and no screen/mouse/keyboard input; the operator
-observes and switches views, local tools stay operator-driven, and the AI executes automatically.
-The backend Task API, approval policy, pause/takeover/end routes remain for compatibility and
-rollback; the supported default keeps `ask_tools` empty with browser actions allowed.
-`GET /api/local/tasks` adds `failures`, `last_tool` and `active_call`; no MCP protocol/tool-profile
-change, group-state/data-layout migration, new dependency or DSH restart; existing tokens are
-unchanged. It carries 2.2.13's output decoding, live Run follow and quiet `server/discover` probe,
-2.2.12's Activity diagnostics/token-scope work, 2.2.11's session-cap and automatic-task rotation,
-2.2.10's call-state labels, 2.2.9's Run-window feed, 2.2.8's page-design completion and earlier
-page fixes. vm2 runs 2.2.14 `role: node`, oracle target `100.85.163.159:32789` → `100.85.163.159:34337`, group 3/3; 9VH/84T run
-2.2.14 with `<install>\data` preserved and `previous=2.2.13`. Canary acceptance for `R-1`..`R-6`
-remains **accepted as canary, PARTIAL / WAIVED** (`R-3` NOT RUN; waivers in
-`/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); 2.2.14 is a page/observation
-release, not a new acceptance round. Earlier records (`docs/design/2026-12-19-final-ui-mcp-acceptance.md`,
+**Where it stands (2026-12-27).** The **hostless cutover was executed** on 2026-12-20: vm2
+runs the hostless hub (`role: node`), group `Local` has 3/3 machines online (hub,
+`DESKTOP-84T3LIN`, `DESKTOP-9VH92BJ`), the own `/mcp/all` fleet door advertises the 57-tool AI
+surface per machine (38 core + 19 full; 7 operator-only/internal in the 64-tool registry) and the
+page-to-member hop `/api/group/mcp` works; rollback material remains under
+`/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`. **2.2.15 is the published canary**
+(`v2.2.15`, source `main` `515e8bfa`, release `498685274`): the **hardening release** on
+the 2.2.14 read-only desktop workbench. It adds break-glass stop/resume outside the workbench
+(desktop tray/menu and `scripts/operator-stop`; no workbench control), approval honesty (the page
+declares `approval_ui=0`; an `ask_tools`/`browser_actions=ask` policy fails fast with
+`approval_unavailable` instead of parking, and a legacy approval-capable viewer keeps the flow),
+operator-only plugin mutations (`plugins.add`/`remove`/`restart` leave the AI profile; 38 core + 19
+full = 57 advertised + 7 operator-only/internal; the 64-tool page catalogue keeps them), the F3
+upgrade-probe fix (the probe skips the live `chrome-profile`; rollouts no longer pre-stop the
+browser), a pinned page-test TZ, a real headless-browser check on 9VH/84T, the hub rollback drill
+and the current/history docs split. It carries 2.2.14's workbench and every earlier page/data fix.
+No MCP protocol-version, group-state, data-layout or token-format migration; existing fleet tokens
+keep their signed snapshots and older tokens carrying plugin mutations show `extra_tools` until
+re-minted; no new dependency or DSH restart. vm2 runs 2.2.15 `role: node`, oracle target
+`100.85.163.159:34337` → `100.85.163.159:36708`, group 3/3; 9VH/84T run 2.2.15 with `<install>\data`
+preserved and `previous=2.2.14`; rollback is `2.2.14` (with
+2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained). Canary acceptance for `R-1`..`R-6` remains **accepted as
+canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20; waivers in
+`/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); the
+[2026-12-27 acceptance addendum](docs/design/2026-12-27-acceptance-addendum.md) records the
+re-scoped `R-3`/B1 entry (`R3_STATUS`: PARTIAL) and the hub rollback drill
+(`ROLLBACK_STATUS`: PASS) and is not a new sign-off. The pilot kit is
+[docs/PILOT.md](docs/PILOT.md); `tools/release/` holds the reusable release helpers. Earlier
+records (`docs/design/2026-12-19-final-ui-mcp-acceptance.md`,
 `docs/design/2026-12-20-next-step-plan.md`, `docs/design/2026-12-20-data-layout.md`) and the prior
-release blocks (2.2.13 and earlier) are kept as history in
+release blocks (2.2.14 and earlier) are kept as history in
 [docs/history/README.md](docs/history/README.md). See [Release](docs/RELEASE.md),
 [Operations](docs/OPERATIONS.md) and [Quick start](docs/QUICKSTART.md).
 
@@ -126,13 +131,16 @@ release blocks (2.2.13 and earlier) are kept as history in
 
 - **[Quick start](docs/QUICKSTART.md)** — install, use alone or join a group, first call, first plugin.
 - **[Product](docs/PRODUCT.md)** — what it is, the Task/Call model, the AI-operations page and the design rules.
-- **[Hardening plan (current working plan)](docs/design/2026-12-27-hardening-plan.md)** — safety, acceptance/pilot, current-truth convergence, reliability and productisation after 2.2.14.
+- **[Hardening plan](docs/design/2026-12-27-hardening-plan.md)** — the 2026-12-27 hardening program (Phase 1 delivered in 2.2.15: break-glass, approval honesty, operator-only plugin mutations, F3 fix, rollback drill, docs split; Phase 2 items open).
+- **[Acceptance addendum (2026-12-27)](docs/design/2026-12-27-acceptance-addendum.md)** — the 2.2.15 closeout facts, the re-scoped `R-3`/B1 entry and the hub rollback drill; it does not rewrite the 2026-12-20 operator sign-off.
+- **[Pilot kit](docs/PILOT.md)** — the 30-minute external-operator pilot (OWNER B4) and the metrics it feeds.
+- **[Release tools](tools/release/README.md)** — reusable current-state renderer and evidence-retention helper.
 - **[Final MCP/UI design](docs/design/2026-12-18-mcp-api.md)** — Task API, events/connections, lean tools, approvals, observation, pause/takeover/handover, page direction.
 - **[Acceptance records](docs/design/2026-12-19-final-ui-mcp-acceptance.md)** — the historical 2.2.1 closeout checklist (PARTIAL / NOT RELEASABLE); the 2026-12-20 acceptance is **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN).
-- **[History archive](docs/history/README.md)** — prior release records and prior-state blocks (2.2.13 and earlier) moved out of the living docs; historical, not current instructions.
+- **[History archive](docs/history/README.md)** — prior release records and prior-state blocks (2.2.14 and earlier) moved out of the living docs, including the 2.2.14 release record; historical, not current instructions.
 - **[Architecture](docs/ARCHITECTURE.md)** — the runtime's parts, the local page and the repository layout.
 - **[Operations](docs/OPERATIONS.md)** — build, test, install, update, onboard, release.
-- **[Release](docs/RELEASE.md)** — release truth: 2.2.14 current block, rollback assets, acceptance boundary and tooling/signing notes; prior release blocks in [docs/history](docs/history/README.md).
+- **[Release](docs/RELEASE.md)** — release truth: 2.2.15 current block, rollback assets, acceptance boundary and tooling/signing notes; prior release blocks (2.2.14 and earlier) in [docs/history](docs/history/README.md).
 - **[All documentation](docs/README.md)** — every living document, and the records kept as written.
 - **Public site:** <https://summrise.saisi.online>
 

@@ -6,7 +6,8 @@ pilot has not been run**: it needs a non-owner operator and a spare machine, whi
 self-supplied. This kit is the runbook and the record format for that run; it changes no acceptance
 verdict.
 
-- Acceptance addendum (what 2.2.14/2.2.15 prove, R-3 re-scope, placeholders):
+- Acceptance addendum (what 2.2.14/2.2.15 prove, the re-scoped R-3/B1 status and the hub
+  rollback result — filled at the 2.2.15 closeout):
   [design/2026-12-27-acceptance-addendum.md](design/2026-12-27-acceptance-addendum.md)
 - Signed 2026-12-20 record: `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`
 - 2026-12-19 checklist: [design/2026-12-19-final-ui-mcp-acceptance.md](design/2026-12-19-final-ui-mcp-acceptance.md)
@@ -63,17 +64,16 @@ operator path.
 
 ### The release
 
-- Install from the **v2.2.15 canary** when it is published. Read [RELEASE.md](RELEASE.md) first; do
-  not pin a version from this document. If the current canary is still 2.2.14, the break-glass
+- Install from the **v2.2.15 canary** (published). Read [RELEASE.md](RELEASE.md) first; do not pin
+  a version from this document. If the machine's current canary is still 2.2.14, the break-glass
   path, the ask-policy fast-fail and the re-scoped `R-3` behaviors are **not in it** — wait for
   2.2.15 or ask the Lead.
-- Verify `SHA256SUMS` before running the installer. Rollback target for 2.2.15: **2.2.13** (2.2.14
-  is the pre-pilot version; confirm the rollback target, the previous version and the pre-upgrade
-  backup in RELEASE.md and on the page's 本机 → 机器 panel).
-- Known F3 residual on 2.2.4–2.2.14: Setup's upgrade probe cannot copy the live `chrome-profile`
-  while the browser engine runs. Stop the browser engine before an upgrade (the 2.2.13/2.2.14
-  rollouts did). Check the 2.2.15 release notes / RELEASE.md for whether the D4 probe fix landed;
-  stopping the browser engine first remains a safe step.
+- Verify `SHA256SUMS` before running the installer. Rollback target for 2.2.15: **2.2.14**
+  (2.2.13 also remains retained; confirm the rollback target, the previous version and the
+  pre-upgrade backup in RELEASE.md and on the page's 本机 → 机器 panel).
+- F3 is fixed in 2.2.15 (D4): the Setup upgrade probe skips the live `chrome-profile` at the data
+  root, so the rollout no longer pre-stops the browser engine. Stopping the browser engine before
+  an upgrade remains a safe step.
 
 ### The AI client
 
@@ -205,19 +205,19 @@ files. The clock is a guide; a stalled step is a stop condition.
 
 ### 28–30 min — Rollback readiness and data preservation
 
-- Read (do **not** execute on a production-like machine): the rollback target `2.2.13`, the
+- Read (do **not** execute on a production-like machine): the rollback target `2.2.14`, the
   pre-upgrade backup path and `previous` version; confirm `<install>\data` is intact (file
   count/size against the pre-upgrade record), ACL/settings preserved, health and page still 2.2.15,
   and that the update source can roll back. Take a screenshot of the 本机 → 机器 status/update card.
-- Full rollback drill — **only on a rehearsal machine in an OWNER window**: restore the 2.2.13
+- Full rollback drill — **only on a rehearsal machine in an OWNER window**: restore the 2.2.14
   drop-in/binary and backup, retarget the update pointer/oracle forward, verify `/health` reports
-  2.2.13, group 3/3 and the page is reachable, then roll forward to 2.2.15 and verify again. Record
+  2.2.14, group 3/3 and the page is reachable, then roll forward to 2.2.15 and verify again. Record
   timings and `rollback_drill: true` (or `false` on failure). On any machine with real data, record
   `rollback_drill: null` ("not attempted") and do the readiness check only.
 - **Pass:** rollback target, backup and previous version are present and match RELEASE.md; data is
   preserved.
 - **Record:** `checks.json`: `rollback_ready_ok`, `rollback_drill`, `data_preserved_ok`.
-- The D3 hub rollback drill is a separate Lead-run item (`ROLLBACK_STATUS` in the addendum); a
+- The D3 hub rollback drill is a separate Lead-run item (recorded as `ROLLBACK_STATUS` in the addendum at the 2.2.15 closeout); a
   pilot readiness check does not replace it.
 
 ### 30 min — Feedback and upload

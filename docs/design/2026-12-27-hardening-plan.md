@@ -1,8 +1,9 @@
 # Project hardening plan (2026-12-27)
 
-**Status:** active working plan (not a design approval and not an acceptance record). It turns the
-2026-12-27 whole-project review into a phased, verifiable program after the shipped v2.2.14
-read-only desktop workbench canary.
+**Status:** active working plan — Phase 1 delivered in the `v2.2.15` hardening canary; Phase 2
+remains open (not a design approval and not an acceptance record). It turns the 2026-12-27
+whole-project review into a phased, verifiable program after the shipped v2.2.14 read-only
+desktop workbench canary.
 
 **Baseline (end of 2.2.14, 2026-12-26):** `v2.2.14` at `1880701c`, release `498361205`, hub/9VH/84T
 on 2.2.14; acceptance from 2026-12-20 is **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN;
@@ -13,6 +14,48 @@ about 5,500 lines and each release prepends another "prior state" block.
 **Evidence root:** `/mnt/build/lanes24/lf-evidence/2.2.15-hardening/` (host:
 `/home/zss/lf-evidence/2.2.15-hardening/`; host symlink from `/mnt/build/lanes24/lf-evidence/`).
 The 2.2.14 evidence remains at `/mnt/build/lanes24/lf-evidence/2.2.14-release/`.
+
+## Delivery status at the 2.2.15 closeout (2026-12-27)
+
+Phase 1 was delivered in the v2.2.15 hardening canary (`515e8bfa`, release `498685274`);
+Phase 2 remains open. A checked box means the item's evidence is in the 2.2.15 evidence root
+(`/mnt/build/lanes24/lf-evidence/2.2.15-hardening/`) or the closeout records; it is not an acceptance sign-off. The external pilot
+(B4) has **not** been run.
+
+- [x] A1 — break-glass stop/resume outside the workbench (backend route + Electron tray/menu + `scripts/operator-stop`; live probe on the hub and a device)
+- [x] A2 — approval honesty: `approval_ui=0`, fast `approval_unavailable` / `no_approval_surface`, legacy viewer keeps the flow, Access warning
+- [x] A3 — plugin mutations operator-only; AI profile 38 core + 19 full = 57 advertised + 7 operator-only/internal; page catalogue 64
+- [x] B1 — re-scoped `R-3` real DSH client run recorded in the [2026-12-27 addendum](2026-12-27-acceptance-addendum.md) (`PARTIAL`; the 2026-12-20 `R-3` row remains NOT RUN)
+- [x] B2 — [../PILOT.md](../PILOT.md) + `scripts/pilot-report` (external pilot B4 still pending, OWNER)
+- [x] B3 — [2026-12-27-acceptance-addendum.md](2026-12-27-acceptance-addendum.md) filled at closeout
+- [x] C1 — current truth split from history into `docs/history/`
+- [x] C4 — `tools/release/` current-state + prune-evidence helpers; full rollout/live-verify extraction stays Phase 2
+- [x] D1 — page tests pin `TZ=UTC`; `npm test` passes under a non-UTC system TZ and UTC
+- [x] D2 — headless real-browser smoke on the 9VH/84T local page (DOM + absence of retired controls + screenshot; 84T PASS; 9VH PASS, recorded in the live-verification evidence)
+- [x] D3 — hub rollback drill 2.2.15 → `2.2.14` → 2.2.15 (`PASS`); device rehearsal is an OWNER window
+- [x] D4 — F3 fixed: the Setup upgrade probe skips `chrome-profile`; the rollout no longer pre-stops the browser engine
+- [ ] A4, A5 — browser-profile isolation and plugin trust/threat-model design (Phase 2)
+- [ ] C2 — legacy hub-entry retirement (Phase 2)
+- [ ] C5 — page weight/perf budget (Phase 2)
+- [ ] D5, D6 — diagnostics bundle and soak/chaos/perf (Phase 2)
+- [ ] B4 — external pilot and operator sign-off (OWNER, not run)
+- [ ] E1–E4 — landing deploy, code signing, macOS decision, release cadence (OWNER; E1 at closeout: OWNER — landing not deployed; deploy is a separate manual dispatch, the OG card is the earlier render; tree copy + landing gate updated)
+
+| Item | Phase 1 status | Evidence / note |
+|---|---|---|
+| A1 break-glass | Delivered | Rust operator tests, Electron tray/menu tests, live CLI + page probe; addendum `A1_STATUS`: PASS — hub scripts/operator-stop live (stop rc 0, calls_cancelled 1, operator_paused true, run cancelled, resume rc 0, resumed call ok; revision 9->10) and 9VH/84T page-holder local stop/resume live (run cancelled, paused snapshot, AI calls refused while paused, resumed call ok); Rust operator tests and Electron tray/app-menu + operator-stop CLI tests (desktop 249 passed); no workbench control |
+| A2 approval honesty | Delivered | Rust/page tests + live probe; addendum `A2_STATUS`: PASS — live A2 ask probe ok (real 2.2.15 page approval_ui=0, no approval surface, fast structured refusal, zero pending rows, no 60 s wait); legacy approval-capable /events viewer tests retained; page suite 4897 passed / 2 expected fail with DAccess warning; no workbench approval control |
+| A3 plugin operator-only | Delivered | profile/token-scope/registry/page tests + docs; addendum `A3_STATUS`: PASS — live AI tools/list 38 core tools and plugins.add refused -32602 with no side effect; full profile 38+19=57 by tests; plug-in mutations in neither AI profile; page 64-tool catalogue keeps them; Rust token-scope/profile/registry tests and page install regression pass; docs updated |
+| B1 `R-3` re-scoped | PARTIAL | `R-3-20261227/`; §4 of the addendum |
+| B2 pilot kit | Delivered | `docs/PILOT.md`, `scripts/pilot-report`; external pilot B4 pending |
+| B3 acceptance addendum | Delivered | 2026-12-27 addendum, filled from the closeout values |
+| C1 docs split | Delivered | `docs/history/` + living-doc fixes; doc gates green |
+| C4 release tools | Delivered (Phase 1) | `tools/release/` current-state + prune-evidence; full conductor extraction is Phase 2 |
+| D1 TZ | Delivered | non-UTC and UTC `npm test` logs; CI command unchanged |
+| D2 Windows browser | Delivered | headless-browser DOM/screenshot evidence on 9VH/84T; addendum `D2_STATUS`: PASS — 9VH PASS and 84T PASS (headless real browser on the local page; DOM/markers, retired-hooks absence, clean console, screenshot; evidence device-browser-215) |
+| D3 rollback drill | PASS (hub) | rollback log + snapshots; device rehearsal OWNER |
+| D4 F3 probe | Delivered (fixed) | probe skips `chrome-profile`; rollout no longer pre-stops the browser |
+| E1 landing | OWNER — landing not deployed; deploy is a separate manual dispatch, the OG card is the earlier render; tree copy + landing gate updated | OWNER; landing deploy remains a separate manual dispatch |
 
 ## 1. What this program fixes
 
@@ -167,14 +210,17 @@ not block them:
   workbench DOM/absence of retired controls and captures a screenshot/console result; include it
   in the 2.2.15 live verification and save the evidence. Fallback documented if the browser engine
   cannot run on the device.
-- **D3 — Rollback drill.** Perform a controlled hub rollback to the previous release (2.2.15 →
-  2.2.14; restore the saved drop-in/binary, retarget the oracle forward, verify `/health`, group
-  3/3 and page reachable), then roll forward to 2.2.15 and verify again. Save proof, timings and a
-  device rollback runbook; device rollback rehearsal is OWNER-window if it requires re-running
-  Setup. The 2.2.13 rollback material stays retained and documented.
-- **D4 — F3 upgrade probe (evaluate/fix).** Determine whether the Setup upgrade probe can stop or
-  tolerate a running browser engine; if the fix is bounded, implement and test; otherwise record
-  the exact residual and keep the rollout pre-stop step as the verified workaround.
+- **D3 — Rollback drill (hub-only).** Controlled hub rollback to the previous release (2.2.15 →
+  2.2.14; restore the saved drop-in/binary, retarget the oracle forward, verify
+  `/health`, group 3/3 and page reachable), then roll forward to 2.2.15 and verify again. Save
+  proof, timings and a device rollback runbook; device rollback rehearsal (9VH/84T) stays an
+  OWNER window if it requires re-running Setup. The 2.2.14 and 2.2.13 rollback material stays
+  retained and documented. Closeout: the hub drill is recorded (result: PASS);
+  the device rehearsal was not run.
+- **D4 — F3 upgrade probe (evaluate/fix; fixed in 2.2.15).** The Setup upgrade probe now skips the
+  live `chrome-profile` at the data root (`device/launch/src/probe.rs`), so the rollout no longer
+  pre-stops the browser engine; tests are in `device/launch/src/tests.rs`. Stopping the browser
+  engine first remains a safe optional step; the 2.2.4–2.2.14 residual is recorded history.
 - **D5 — Diagnostics bundle (Phase 2).** A local-only diagnostics export (versions, service/page
   health, recent audit/call tails, data/ACL status, redacted tokens) that the operator can collect
   without ad-hoc scripts.
@@ -187,8 +233,7 @@ not block them:
 - **E1 — Landing:** redraw/re-render the OG card for the 2.2.14+ workbench, run the landing gates
   and fingerprint flow, and deploy the 2.2.14/2.2.15 tree (workflow dispatch or the documented
   local wrangler flow); verify live index/preview/OG hashes. Deploy is an operator-approved
-  production change; if not approved in this cycle, record it as an OWNER item with the exact
-  commands.
+  production change. At the 2.2.15 closeout: OWNER — landing not deployed; deploy is a separate manual dispatch, the OG card is the earlier render; tree copy + landing gate updated.
 - **E2 — Code signing (OWNER):** obtain a certificate and wire the existing signing hooks so
   releases are not unsigned; SmartScreen/installer verification is a productisation gate.
 - **E3 — macOS decision (OWNER):** either commit to a real macOS lifecycle or remove the
@@ -198,12 +243,12 @@ not block them:
 
 ## 4. Phases and exit criteria
 
-### Phase 1 — 2.2.15 hardening candidate (this cycle)
+### Phase 1 — 2.2.15 hardening candidate (delivered)
 
-Deliver A1, A2, A3, B1, B2, B3, C1 (if the docs pass fits the cycle), D1, D2, D3 (hub), C4
-(retention + at least the reusable current-state helper), and E1 only if the operator/token path
-is approved; then run the full gates, publish 2.2.15 canary, roll out to hub/9VH/84T, live-verify
-(including the Windows browser check and R-3), clean up, and close out with docs/CI.
+Delivered: A1, A2, A3, B1 (re-scoped), B2, B3, C1, C4 (Phase-1 helpers), D1, D2, D3 (hub),
+D4 (F3 fixed); E1 remained an OWNER item (see its closeout status). The full gates, the 2.2.15
+canary publish, the hub/9VH/84T rollout, live verification (including the Windows browser
+check and R-3) and docs closeout were run; see `docs/RELEASE.md`.
 
 Exit criteria: all five source jobs and installer jobs green; `gate:local` 7 legs; Rust/page/
 static gates; `verify-release` PASS; hub/9VH/84T on 2.2.15; R-3 transcript stored; break-glass and
@@ -211,8 +256,8 @@ no-approval probes PASS; rollback drill recorded; no leaked rollout tasks; docs 
 
 ### Phase 2 — structural hardening (next cycle)
 
-C2 legacy retirement, C4 release conductor full extraction, D4 F3 fix, D5 diagnostics, D6
-soak/chaos/perf, A4/A5 trust design, B4 external pilot/sign-off, E1–E3 operator items. Exit
+C2 legacy retirement, C4 release conductor full extraction, D5 diagnostics, D6 soak/chaos/perf,
+A4/A5 trust design, C5 page weight/perf, B4 external pilot/sign-off, E1–E4 operator items. Exit
 criteria are set per item when Phase 1 closes.
 
 ## 5. Verification matrix
@@ -227,13 +272,13 @@ criteria are set per item when Phase 1 closes.
 | C1 docs | doc-gate-map, hostless-copy, links, review | docs diff, gate logs |
 | D1 TZ | `npm test` under a non-UTC TZ and UTC | test logs |
 | D2 Windows browser | headless browser on 9VH/84T page | live-verify JSON + screenshot |
-| D3 rollback | hub 2.2.15→2.2.13→2.2.15 health/group/page | rollback log + snapshots |
+| D3 rollback | hub 2.2.15→2.2.14→2.2.15 health/group/page | rollback log + snapshots |
 | C4 retention | dry-run prune listing | script output, docs |
 
 ## 6. OWNER decisions and external blockers
 
 - External pilot operator + independent machine (B4) — cannot be self-supplied; the kit and internal
-  R-3 run are prepared in Phase 1.
+  R-3 run were prepared in Phase 1 and the pilot itself was not run (see `docs/PILOT.md`).
 - Operator acceptance sign-off changes — only the operator can revise the 2026-12-20 verdict.
 - Landing deploy (E1), code-signing certificate (E2), macOS support (E3), and the Phase 2
   plugin/browser-profile product decisions (A4) — prepared here, decided by the operator.

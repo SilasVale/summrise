@@ -4,50 +4,56 @@ The runbook index and the everyday commands: build it, test it, install it, upda
 machine, cut a release. Each heavier operation has its own document, listed at the end. This page
 was moved out of `README.md` so the README can stay a product front page.
 
-> **Current state — 2026-12-26 (v2.2.14 read-only desktop workbench canary released;
-> hostless cutover live; acceptance unchanged).** `v2.2.14` is the published release and live
-> canary pointer (source `1880701cb7155795e4af8eae15ee64a863bed5de`, tag `v2.2.14`, release `498361205`, source CI `51937736578`, installer
-> `51940696070`; pointer `a2eb67618c251d40bee779290eac30db09c22d99450f264cd3f0f2375ae674b3`, 605
-> bytes; rollback **2.2.13**, with 2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained;
-> `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS; see `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.14 as a
-> hostless node: `/health` answers `version: 2.2.14`, `role: node`; group `Local` 3/3 online; the
-> static `summrise-hub` binary is 2.2.14; oracle target `100.85.163.159:34337` (was
-> `100.85.163.159:32789`). Own MCP path is `http://127.0.0.1:7737/mcp/all` (standard `tools/list`
-> needs no selector; `tools/call` passes `arguments.device`), the page bridge
-> `POST /api/group/mcp`, and each device's local `/mcp`. 9VH (`C:\Program Files\Summrise`, data
-> `C:\Program Files\Summrise\data`) and 84T (`E:\Program Files\Summrise`, data
-> `E:\Program Files\Summrise\data`) run 2.2.14; data/ACL preserved and desktop relaunched; both
-> serve the 2.2.14 page (`/api/panel` 2.2.14) with `previous=2.2.13`. 84T's local broker
-> is retired (moved to vm2); the vm2 broker 8443 + relay 8444 and the oracle STUN forwarder remain
-> required (**S5.8 not met**), accepted as residual. `console.saisi.online` is static
-> release-artifacts only (`/installers/...`; `/` and `/health` return 404). **2.2.14 is the
-> read-only desktop AI workbench release:** the AI 工作台 body is one read-only observation desktop
-> (320px operations sidebar, main Run/Browser/Terminal window, live strip of up to three other
-> running tasks, execution film, Dock, 窗口总览, follow/pin, failure/disconnect/idle); the workbench
-> renders no pause/resume, approve/reject, approval cards, takeover/handback, end, cancel or retry
-> control and no screen/mouse/keyboard input. The backend Task API, policy, pause, takeover/handover
-> and end routes remain for compatibility, explicit `ask_tools` policies and rollback; the
-> supported default keeps `ask_tools` empty with browser actions allowed. `GET /api/local/tasks`
-> adds additive `failures`, `last_tool`, `active_call`; observation keeps `firstAtMs`; a task-list
-> read older than events no longer regresses activity order or C2. The landing hero and copy are
-> refreshed to the workbench (landing deploy is a separate manual dispatch). No MCP
-> protocol/tool-profile change, group-state/data-layout migration, dependency or DSH restart;
-> active tokens unchanged. Existing history rows remain readable; 2.2.13's decoder/live-Run/quiet
-> probe, 2.2.12's Activity diagnostics and token-scope visibility, 2.2.11's session-cap 128 /
-> auto-task rotation, 2.2.10's call-state labels and earlier work are carried forward. F1 fixed in
-> 2.2.4 and F4 in 2.2.5; F2 test hardening; **F3 remains open:** Setup's upgrade probe cannot copy
-> the live `chrome-profile` Cookies while the device's `chrome-headless-shell.exe` runs (`os error
-> 32`, `current.txt` untouched); upgrade with the browser engine stopped and relaunch the desktop
-> (done for 2.2.14). Acceptance for `R-1`..`R-6` was executed on 2026-12-20 and the operator signed
-> off at 19:20 CST as **accepted canary, PARTIAL / WAIVED, not a full PASS** (R-3 NOT RUN; S5.2
-> pilot and R-5 scale waived; R-1 visual/serial waived; topology and lossy rollback residuals
-> accepted); 2.2.14 is a page/observation release, not a new R-1..R-6 round. Rollout-created auto
-> tasks were ended after verification (9VH task-4c718d6e44c83388-a9fb64-1 and 84T task-fe209fc2c119e368-fd6e83-1 paused+completed; running_after=[] on both); the cleanup only targeted auto tasks started
-> at/after the rollout cutoff. Evidence:
-> `/mnt/build/lanes24/lf-evidence/2.2.14-release/EVIDENCE.md`,
-> `/mnt/build/lanes24/lf-evidence/2.2.14-release/CLOSEOUT`, and
-> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; pre-2.2.14 hub backup at
-> `/var/backups/summrise-pre-2.2.14-20261226T115911Z`. Prior release and prior-state records (2.2.13 and earlier) are in [docs/history/README.md](history/README.md).
+> **Current state — 2026-12-27 (v2.2.15 hardening canary released; hostless cutover live;
+> acceptance unchanged).** `v2.2.15` is the published release and live canary pointer (source
+> `515e8bfa118dd753785aff6ceac35a5e7a20def5`, tag `v2.2.15`, release `498685274`, source CI `51978029598`, installer
+> `51980755738`; pointer `48730d3a814941aa5f06be563e7850f910a2f78bf08fb172e3bf83e8c561eafe`, 605 bytes; rollback
+> **`2.2.14`**, with 2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS;
+> see `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.15 as a hostless node: `/health` answers
+> `version: 2.2.15`, `role: node`; group `Local` 3/3 online; the static `summrise-hub` binary is
+> 2.2.15; oracle target `100.85.163.159:36708` (was `100.85.163.159:34337`). Own MCP path is
+> `http://127.0.0.1:7737/mcp/all` (standard `tools/list` needs no selector; `tools/call` passes
+> `arguments.device`), the page bridge `POST /api/group/mcp`, and each device's local `/mcp`. 9VH
+> (`C:\Program Files\Summrise`, data `C:\Program Files\Summrise\data`) and 84T
+> (`E:\Program Files\Summrise`, data `E:\Program Files\Summrise\data`) run 2.2.15; data/ACL
+> preserved and desktop relaunched; both serve the 2.2.15 page (`/api/panel` 2.2.15) with
+> `previous=2.2.14`. 84T's local broker is retired (moved to vm2); the vm2 broker 8443
+> + relay 8444 and the oracle STUN forwarder remain required (**S5.8 not met**), accepted as
+> residual. `console.saisi.online` is static release-artifacts only (`/installers/...`; `/` and
+> `/health` return 404). **2.2.15 is the hardening release on the 2.2.14 read-only desktop AI
+> workbench:** no new workbench feature and no new page chrome. **A1:** break-glass stop/resume
+> lives outside the workbench (tray/menu and `scripts/operator-stop`; see the break-glass section
+> below); the workbench still renders no pause/approval/takeover/end/cancel/retry control and no
+> CUA. **A2:** the page declares `approval_ui=0`; with only non-approval viewers an Ask fails fast
+> with `approval_unavailable` / `no_approval_surface` (no pending row, no 60 s wait), a legacy
+> approval-capable `/events` viewer keeps the pending/allow/deny flow, and Access warns on
+> `ask_tools`/`browser_actions=ask`. **A3:** `plugins.add`/`remove`/`restart` are operator/page-only
+> (not in any AI profile, refused `-32602` on AI doors); the AI profile is 38 core + 19 full = 57
+> advertised + 7 operator-only/internal; the page/legacy catalogue stays 64 and page install still
+> works; plugins run unsandboxed code as the device user — install only trusted code. **D4:** F3 is
+> fixed — the Setup upgrade probe skips the live `chrome-profile` at the data root, so the rollout
+> no longer pre-stops the browser engine (stopping it first remains safe). **D1:** page tests pin
+> `TZ=UTC` in the test wrapper; `npm test` passes under a non-UTC system TZ and under UTC with CI's
+> command unchanged. **D2:** a headless real browser loaded the 9VH/84T local page and asserted
+> the workbench DOM and the absence of retired human-control hooks (84T PASS; 9VH
+> PASS; DOM/markers/absence/screenshot pass). **D3:** the hub rollback drill
+> (2.2.15 → `2.2.14` → 2.2.15) is recorded (`ROLLBACK_STATUS`: PASS);
+> device rollback rehearsal remains an OWNER window. **C1:** current truth is split from history
+> in `docs/history/`; **C4:** `tools/release/` holds the current-state and evidence-retention
+> helpers. No MCP protocol-version, group-state, data-layout or token-format migration; no new
+> dependency or DSH restart; older fleet tokens keep their signed snapshots. Acceptance for
+> `R-1`..`R-6` was executed on 2026-12-20 and the operator signed off at 19:20 CST as **accepted
+> canary, PARTIAL / WAIVED, not a full PASS** (R-3 NOT RUN; S5.2 pilot and R-5 scale waived; R-1
+> visual/serial waived; topology and lossy rollback residuals accepted); the
+> [2026-12-27 addendum](design/2026-12-27-acceptance-addendum.md) records the 2.2.15 closeout facts
+> and the re-scoped `R-3`/B1 entry (`R3_STATUS`: PARTIAL) without changing the signed verdict;
+> 2.2.15 is a hardening release, not a new R-1..R-6 round. Rollout-created auto tasks were ended
+> after verification (9VH task-4c718d6e44c83388-d13ce3-1 and 84T task-fe209fc2c119e368-29b735-1, task-fe209fc2c119e368-29b735-3 paused+completed; running_after=[] and leaked=[] on both; no MCP target call after cleanup); the cleanup only targeted auto tasks started at/after the
+> rollout cutoff. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.15-hardening/` (`EVIDENCE.md`, gate logs, live verification,
+> `R-3-20261227/`, rollback log), `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`;
+> pre-2.2.15 hub backup at `/var/backups/summrise-pre-2.2.15-20261226T174601Z`. Prior release and prior-state records (2.2.14 and earlier)
+> are in [docs/history/README.md](history/README.md); the 2.2.14 release record is
+> [docs/history/2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md).
 
 **Data layout (W3; current on Windows; see [`design/2026-12-20-data-layout.md`](design/2026-12-20-data-layout.md)).**
 On Windows the durable data root is now **`<install>\data`** (default
@@ -122,11 +128,11 @@ no login: the loopback listener and the same-origin gate are the local proof, an
 account is the operator boundary. `GET /session` on the local device returns the local scope plus
 `name` and `version`, with no cookie; the old hub-entry session shape is retired.
 
-**Local-first page state (2026-12-26, v2.2.14).** The local page is the one-page React app
+**Local-first page state (2026-12-27, v2.2.15).** The local page is the one-page React app
 (`src/local/` plus `localApi.ts` / `localDoor.ts` / `localRoutes.ts`) embedded in `dist/index.html`.
 The **AI 工作台** body is the 2.2.14 read-only desktop workbench (320px operations sidebar, main
 Run/Browser/Terminal window, live strip, execution film, Dock, 窗口总览, follow/pin,
-failure/disconnect/idle); it renders no pause/approval/takeover/end control and no CUA. The four
+failure/disconnect/idle); it renders no pause/approval/takeover/end control and no CUA. In 2.2.15 the page declares `approval_ui=0` on its `/events` viewer (an `ask_tools`/`browser_actions=ask` policy fails fast with `approval_unavailable`; the Access page warns; a legacy approval-capable viewer keeps the pending/allow/deny flow); break-glass stop/resume is outside the workbench (tray/menu and `scripts/operator-stop`); `plugins.add`/`remove`/`restart` are page-only and the AI full profile keeps `plugins.list`/`inspect`/`logs` (38 core + 19 full = 57 advertised + 7 operator-only/internal; page catalogue 64). The four
 rail destinations are AI 工作台, 本机, 群组 (only while joined) and 接入与策略, with 本机/群组/
 接入与策略 as inline pages; the page defaults to English with a 中/EN switch. The page's route
 table and labels live in the page source and `ARCHITECTURE.md`; `docs/PRODUCT.md` owns the page
@@ -150,11 +156,12 @@ install what CI installs first
 covers logic and the token contract.
 
 **Current local-origin gate:** `npm run gate:local` in `device/console-page/web` (7 legs in the
-2.2.14 release; CI's `console-web` job runs it after the page build). It drives the committed
+2.2.14 and 2.2.15 releases; CI's `console-web` job runs it after the page build). It drives the committed
 `dist/index.html` in real Chromium behind a gate-owned loopback fixture (or a real local-role
 device with `--device-bin`), records every request and raw MCP body, and writes screenshots plus
-`evidence.json` to `LOCAL_GATE_ROOT`. The current evidence paths are in `AGENTS.md`; the 2.2.14
-release evidence is `/mnt/build/lanes24/lf-evidence/2.2.14-release/`. The old page gates
+`evidence.json` to `LOCAL_GATE_ROOT`. The current evidence paths are in `AGENTS.md`; the 2.2.15 hardening evidence is
+`/mnt/build/lanes24/lf-evidence/2.2.15-hardening/`, the 2.2.14 release evidence is
+`/mnt/build/lanes24/lf-evidence/2.2.14-release/`. The old page gates
 (`gate:browser`, `gate:device`, `gate:destructive`, `gate:flow`, `gate:motion`) and the old
 five-surface screenshot tooling were removed in the 2026-12-17 cleanup (git history only; not
 current proof). The slice-2 gate description is historical
@@ -180,12 +187,29 @@ It refuses a translation that exists on only one side, a broken anchor, a missin
 pair under WCAG AA, and a social card that is not 1200×630. CI's `landing` job runs the same check
 and its negative suite (`node --test landing/check.test.mjs`) and `scripts/layout-gate.mjs` on the page.
 
-**Landing state (2026-12-26).** The landing hero/copy and preview capture are refreshed to the
-2.2.14 read-only workbench in the tree; landing deploy is a separate manual dispatch and was not
-run for 2.2.14, so the live site and the OG social card can lag the tree (the OG card is the
-earlier render). `node landing/check.mjs`, its negative suite and the layout gate are the landing
+**Landing state (2026-12-27, v2.2.15).** The landing hero/copy and preview capture are refreshed to the
+2.2.14 read-only workbench in the tree; E1 landing state: not deployed (OWNER; landing deploy is a separate manual dispatch; tree copy and landing gate are current; OG card is the earlier render). The live site and
+the OG social card can lag the tree (the OG card is the earlier render). `node landing/check.mjs`, its negative suite and the layout gate are the landing
 gates; the 2026-12-17 light-mark deployment (`0d46451d…`) and its verification are prior history
 ([history archive](history/2026-12-26-prior-state.md)).
+
+## Break-glass: stop and resume AI work (A1)
+
+The read-only AI 工作台 renders no pause or end control; stopping AI work is an operator action
+outside the workbench, on the local machine only (loopback; same-origin `Origin` header; no bearer
+token and no page login):
+
+- **Desktop:** tray and application-menu **Stop AI Work** / **Resume AI Work** call the local
+  operator routes and report the result; no system-wide hotkey.
+- **CLI:** `scripts/operator-stop` (`stop|resume|status --port <port>`; default `:7737` for the
+  Linux hub, `--port 18080` on a device; the authoritative port is `<data>/device.port`).
+- **Stop:** `POST /api/local/operator/stop` pauses all AI work, cancels in-flight AI calls and
+  pending approvals, and returns counts. The audit row is the existing `operator.paused` record
+  with reason `operator_stop`.
+- **Resume:** `POST /api/local/operator/pause` with `{"scope":"all","paused":false}`.
+- **Status:** `GET /api/local/operator` (read-only snapshot).
+- The workbench gains no control; the approval/pause/takeover/end backend routes remain for
+  compatibility and rollback.
 
 ## The Electron desktop host (P2)
 
@@ -301,10 +325,10 @@ A release carries the installer, the app binary and the signed release document:
 
 Since 2.0.0 the installer name includes the channel; older releases used the unqualified
 `SummriseSetup-<version>.exe`. The 2.1.0 draft/tag is held and obsolete; the published release is
-the 2.2.14 canary (`1880701c`, 22 assets; **2.2.13** mirror/assets are the rollback target, with
-2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained) and the example asset is
-`SummriseSetup-2.2.14-canary.exe`. Do not treat a version pinned here as current: release truth is
-in `RELEASE.md`. (`console.saisi.online` is only the static installers host; the public console is
+the 2.2.15 hardening canary (`515e8bfa`, 22 assets; **2.2.14**
+mirror/assets are the rollback target, with 2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained) and the example
+asset is `SummriseSetup-2.2.15-canary.exe`. Do not treat a version pinned here as current: release
+truth is in `RELEASE.md`. (`console.saisi.online` is only the static installers host; the public console is
 retired.)
 
 ```bat
@@ -1027,16 +1051,20 @@ bash scripts/deploy/test-shell-tools.sh
 
 ## Cutting a release
 
-**Current release status is [RELEASE.md](RELEASE.md).** `v2.2.14` is the published canary (tag
-`v2.2.14` = `1880701c`, release `498361205`, 22 assets, unsigned R1/D2, pointer `a2eb6761…`); the
-hub, 9VH and 84T run 2.2.14, the hostless cutover is live (vm2 `role: node`, group `Local` 3/3),
-and acceptance is signed **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN). Rollback assets are
-2.2.13 (with 2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained); the 2.1.0
-draft/tag is deleted and must not be published or deployed. No new release, tag, mirror/pointer
-move or deploy happens without the operator and the acceptance gates. Prior release records and the
-old 2.2.0 runtime notes are in
-[docs/history/2026-12-26-release-history.md](history/2026-12-26-release-history.md) and
-[docs/history/2026-12-26-prior-state.md](history/2026-12-26-prior-state.md).
+**Current release status is [RELEASE.md](RELEASE.md).** `v2.2.15` is the published hardening
+canary (tag `v2.2.15` = `515e8bfa`, release `498685274`, 22 assets, unsigned
+R1/D2, pointer `48730d3a814941aa5f06be563e7850f910a2f78bf08fb172e3bf83e8c561eafe`); the hub, 9VH and 84T run 2.2.15, the hostless cutover is live (vm2
+`role: node`, group `Local` 3/3), and acceptance is signed **accepted canary, PARTIAL / WAIVED**
+(`R-3` NOT RUN on 2026-12-20; the 2026-12-27 addendum records the re-scoped `R-3`/B1 entry
+`R3_STATUS`: PARTIAL and the hub rollback drill `ROLLBACK_STATUS`: PASS, not a
+new sign-off). Rollback assets are `2.2.14` (with 2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained);
+the 2.1.0 draft/tag is deleted and must not be published or deployed. No new release, tag,
+mirror/pointer move or deploy happens without the operator and the acceptance gates. Reusable
+release/current-state and evidence-retention helpers are in `tools/release/`; the 2.2.15 evidence
+package stays under `/mnt/build/lanes24/lf-evidence/2.2.15-hardening/`. Prior release records are in
+[docs/history/2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md) and
+[docs/history/2026-12-26-release-history.md](history/2026-12-26-release-history.md); the old 2.2.0
+runtime notes are in [docs/history/2026-12-26-prior-state.md](history/2026-12-26-prior-state.md).
 
 ## Local page access and browser gates
 
@@ -1047,7 +1075,7 @@ local `/mcp`, a fleet token for group `/mcp/all`) are AI-client credentials and 
 access or admin rights; group administration is per-device from the signed group state.
 
 `npm run gate:local` in `device/console-page/web` is the local-origin real-browser gate (7 legs in
-the 2.2.14 release); CI's `console-web` job runs it after the page build. The current gate shape,
+the 2.2.14 and 2.2.15 releases); CI's `console-web` job runs it after the page build. The current gate shape,
 evidence paths and the operator visual/a11y sign-off status (`R-6` NOT RUN) are owned by
 `AGENTS.md` and `PRODUCT.md`; the historical slice-2 page-access and gate details are in
 [docs/history/2026-12-26-prior-state.md](history/2026-12-26-prior-state.md).
@@ -1056,10 +1084,12 @@ evidence paths and the operator visual/a11y sign-off status (`R-6` NOT RUN) are 
 
 | Operation | Document |
 |---|---|
-| final UI/MCP design (contract home; D11 rewrite; shipped in the 2.2.1 canary and carried through 2.2.14), historical 2.2.1 closeout acceptance checklist | [design/2026-12-18-mcp-api.md](design/2026-12-18-mcp-api.md), [design/2026-12-19-final-ui-mcp-acceptance.md](design/2026-12-19-final-ui-mcp-acceptance.md) |
-| current state (2.2.14 release block), what landed, open defects, known limits, canary boundaries, next steps | [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) |
+| final UI/MCP design (contract home; D11 rewrite; shipped in the 2.2.1 canary and carried through 2.2.15), historical 2.2.1 closeout acceptance checklist | [design/2026-12-18-mcp-api.md](design/2026-12-18-mcp-api.md), [design/2026-12-19-final-ui-mcp-acceptance.md](design/2026-12-19-final-ui-mcp-acceptance.md) |
+| current state (2.2.15 release block), what landed, open defects, known limits, canary boundaries, next steps | [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) |
+| 2.2.15 hardening plan, acceptance addendum and external pilot kit | [design/2026-12-27-hardening-plan.md](design/2026-12-27-hardening-plan.md), [design/2026-12-27-acceptance-addendum.md](design/2026-12-27-acceptance-addendum.md), [PILOT.md](PILOT.md) |
 | the approved local-first page + group architecture; acceptance checklist | [design/2026-12-17-local-first-group-architecture.md](design/2026-12-17-local-first-group-architecture.md), [design/2026-12-17-local-first-acceptance.md](design/2026-12-17-local-first-acceptance.md) |
-| release status (2.2.14 current, rollback and acceptance boundary); prior release records | [RELEASE.md](RELEASE.md), [history/README.md](history/README.md) |
+| release status (2.2.15 current, rollback and acceptance boundary); prior release records | [RELEASE.md](RELEASE.md), [history/README.md](history/README.md) |
+| reusable release/current-state helpers and the evidence-retention rule | [../tools/release/README.md](../tools/release/README.md) |
 | MCP client contract and the door map | [CONNECT-MCP.md](CONNECT-MCP.md), [mcp-endpoint.md](mcp-endpoint.md) |
 | hostless migration/rollback/offline-anchor runbook and design-time acceptance checklist (cutover executed 2026-12-20; kept as the operator record) | [operations/hostless-migration-runbook.md](operations/hostless-migration-runbook.md), [design/2026-12-18-hostless-acceptance-checklist.md](design/2026-12-18-hostless-acceptance-checklist.md) |
 | architecture, runtime map and repository layout | [ARCHITECTURE.md](ARCHITECTURE.md), [device/README.md](../device/README.md) |
@@ -1069,6 +1099,6 @@ evidence paths and the operator visual/a11y sign-off status (`R-6` NOT RUN) are 
 | build-host maintenance | [MAINTENANCE.md](MAINTENANCE.md) |
 | versioned wire shapes | [PROTOCOL-REFERENCE.md](PROTOCOL-REFERENCE.md) |
 | the product UX rules (design rules, page shape, visual tests) | [PRODUCT.md](PRODUCT.md), [AGENTS.md](../AGENTS.md) |
-| prior release and prior-state records (2.2.13 and earlier), 2.2.0 canary runtime notes | [history/README.md](history/README.md) |
+| prior release and prior-state records (2.2.14 and earlier), 2.2.0 canary runtime notes | [history/README.md](history/README.md) |
 | old designs, release notes, 2.1.0 release procedure and M6 deploy runbooks | git history only (removed in the 2026-12-17 cleanup) |
 | the documentation index and the current-versus-record rule | [README.md](README.md) |
