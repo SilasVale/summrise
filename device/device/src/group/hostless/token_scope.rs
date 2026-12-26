@@ -1,10 +1,13 @@
 //! Fleet-token default scope and the read-only scope diagnostics shown on the Access page.
 //!
 //! A fleet token stores the tool allowlist that was current when it was minted. The default
-//! scope is every registered tool except the four internal page/control-plane tools
-//! (`operator::access::AI_INTERNAL_TOOLS`, currently 60 tools). A later release can add tools,
-//! so an old token can be missing new tools or carry internal extras; the token still works as
-//! signed, and the page reports the difference so an operator can re-mint it deliberately.
+//! scope is every registered tool except the internal/operator-only tools
+//! (`operator::access::AI_INTERNAL_TOOLS`, currently 7 tools: `txn.*`, `browser.cast` and
+//! `plugins.add`/`remove`/`restart`, leaving 57 of the 64-tool registry). A later release can add
+//! tools, so an old token can be missing new tools or carry internal extras (for example a token
+//! minted before the 2026-12-27 plugin hardening carries `plugins.add`/`remove`/`restart`); the
+//! token still works as signed, its stored tools are never rewritten, and the page reports the
+//! difference so an operator can re-mint it deliberately.
 
 use std::collections::BTreeSet;
 
@@ -97,4 +100,109 @@ pub(crate) fn token_rows(
         }));
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn token(id: &str, tools: Vec<String>) -> TokenRecord {
+        TokenRecord {
+            id: id.to_owned(),
+            name: "agent".to_owned(),
+            token_hash: "ab".repeat(32),
+            device_ids: vec!["cd".repeat(32)],
+            tools,
+            allow_destructive: true,
+            expires_at_ms: None,
+            issuer: "admin".to_owned(),
+            epoch: 1,
+        }
+    }
+
+    fn all_registry_tools() -> Vec<String> {
+        summrise_core::registry::CAPABILITIES
+            .iter()
+            .flat_map(|capability| capability.tools.iter())
+            .map(|tool| tool.name.to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn default_fleet_scope_is_the_57_tool_ai_surface_without_the_seven_internal_tools() {
+        let defaults = default_fleet_tools();
+        let registry = all_registry_tools();
+        assert_eq!(registry.len(), 64, "the built-in registry count");
+        assert_eq!(
+            defaults.len(),
+            57,
+            "the default fleet scope is 64 registry tools minus 7 internal/operator-only tools"
+        );
+        for internal in crate::operator::access::AI_INTERNAL_TOOLS {
+            assert!(
+                !defaults.iter().any(|tool| tool == internal),
+                "{internal} must not enter a new default fleet scope"
+            );
+        }
+        for kept in [
+            "task.begin",
+            "browser.click",
+            "plugins.list",
+            "plugins.inspect",
+            "plugins.logs",
+        ] {
+            assert!(
+                defaults.iter().any(|tool| tool == kept),
+                "{kept} stays in the default fleet scope"
+            );
+        }
+    }
+
+    #[test]
+    fn a_token_minted_before_the_plugin_hardening_stays_readable_and_is_scope_stale() {
+        // The old default scope: every registry tool except `txn.*` and `browser.cast`, which
+        // included the three plugin mutations now reserved for the operator page.
+        let old_scope: Vec<String> = all_registry_tools()
+            .into_iter()
+            .filter(|name| !name.starts_with("txn.") && name != "browser.cast")
+            .collect();
+        assert_eq!(old_scope.len(), 60, "the pre-hardening default scope");
+        assert!(old_scope.iter().any(|name| name == "plugins.add"));
+
+        let defaults = default_fleet_tools();
+        let rows = token_rows(&[token("old", old_scope.clone())], &[], &defaults);
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        // The stored scope is reported as signed (no format migration / silent rewrite).
+        assert_eq!(row["tools"].as_array().map(Vec::len), Some(60), "{row}");
+        assert!(row["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool == "plugins.add"));
+        assert_eq!(row["tool_count"], 60, "{row}");
+        assert_eq!(row["default_tool_count"], 57, "{row}");
+        assert_eq!(row["missing_tools"], serde_json::json!([]), "{row}");
+        let extras: Vec<&str> = row["extra_tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            extras,
+            vec!["plugins.add", "plugins.remove", "plugins.restart"],
+            "the three plugin mutations are diagnosed as extras: {row}"
+        );
+        assert_eq!(row["scope_stale"], true, "{row}");
+
+        // A token minted with the current default is neither missing nor extra.
+        let rows = token_rows(&[token("fresh", defaults.clone())], &[], &defaults);
+        let row = &rows[0];
+        assert_eq!(row["tool_count"], 57, "{row}");
+        assert_eq!(row["default_tool_count"], 57, "{row}");
+        assert_eq!(row["extra_tools"], serde_json::json!([]), "{row}");
+        assert_eq!(row["missing_tools"], serde_json::json!([]), "{row}");
+        assert_eq!(row["scope_stale"], false, "{row}");
+    }
 }

@@ -1320,7 +1320,7 @@ fn invite_and_add_ops(
 }
 
 #[tokio::test]
-async fn default_fleet_token_scope_is_the_current_60_tool_ai_surface() {
+async fn default_fleet_token_scope_is_the_current_57_tool_ai_surface() {
     let admin_key = device_key(0x46);
     let admin_id = fencebuild::device_id_of(&admin_key);
     let node = make_single("default-fleet-scope", admin_key);
@@ -1343,8 +1343,8 @@ async fn default_fleet_token_scope_is_the_current_60_tool_ai_surface() {
         .collect();
     assert_eq!(
         tools.len(),
-        60,
-        "default scope is the 60-tool AI surface: {tools:?}"
+        57,
+        "default scope is the 57-tool AI surface: {tools:?}"
     );
     assert!(
         tools.iter().any(|tool| tool == "task.begin"),
@@ -1354,7 +1354,21 @@ async fn default_fleet_token_scope_is_the_current_60_tool_ai_surface() {
         tools.iter().any(|tool| tool == "browser.click"),
         "browser.click is in the new-token default"
     );
-    for internal in ["txn.begin", "txn.commit", "txn.abort", "browser.cast"] {
+    for kept in ["plugins.list", "plugins.inspect", "plugins.logs"] {
+        assert!(
+            tools.iter().any(|tool| tool == kept),
+            "{kept} stays in the new-token default: {tools:?}"
+        );
+    }
+    for internal in [
+        "txn.begin",
+        "txn.commit",
+        "txn.abort",
+        "browser.cast",
+        "plugins.add",
+        "plugins.remove",
+        "plugins.restart",
+    ] {
         assert!(
             !tools.iter().any(|tool| tool == internal),
             "{internal} must not enter a default fleet token"

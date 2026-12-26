@@ -227,7 +227,11 @@ function spawnVitest(args) {
     const child = spawn(process.execPath, [VITEST, "run", ...args], {
       cwd: WEB,
       stdio: ["ignore", "pipe", "pipe"],
-      env: process.env
+      // The jsdom suite includes local-clock assertions (ActivityTimeline) that are written for
+      // UTC; CI runs in UTC, so a developer shell in another zone saw six false reds. Pin the
+      // child's zone here so `npm test` means the same thing everywhere, without changing what
+      // the tests assert.
+      env: { ...process.env, TZ: "UTC" }
     });
 
     let output = "";

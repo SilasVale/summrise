@@ -13,7 +13,8 @@
 //   * the HOST window (`hostWin`) is hidden at boot and loads `src/host.html`. It is the ONLY frame
 //     with `preload.js`, and it hosts the two native `WebContentsView`s: the browser an AI also
 //     drives over CDP :9333, and the harness on this machine's loopback. The `--browser`/`--harness`
-//     launch args (and a second instance carrying them) open it; the tray is minimal.
+//     launch args (and a second instance carrying them) open it; the tray is minimal plus the
+//     break-glass Stop AI Work / Resume AI Work rows.
 //
 // EVERY SHELL WINDOW USES THE PLATFORM'S NATIVE FRAME (`window-chrome.ts`): the OS draws the title
 // bar, drag region, caption buttons and resize edges, and page content begins below the caption. No
@@ -39,8 +40,9 @@ import * as http from "http";
 import { startHelperHost, HelperHost } from "./helper-host";
 import { windowChrome } from "./window-chrome";
 // THE SHORTCUT MENU (G8-A): the desktop's ten Session/Window rows as one table, consumed by the
-// application menu below and (for the four Session rows) the tray's New ▸ submenu. The Help section
-// carries About/version, diagnostics and the data folder that the tray no longer lists. Application
+// application menu below and (for the four Session rows) the tray's New ▸ submenu. The AI section
+// carries the break-glass Stop AI Work / Resume AI Work rows (hardening A1); the Help section carries
+// About/version, diagnostics and the data folder that the tray no longer lists. Application
 // accelerators only — no system-wide hotkey; see `app-menu.ts` for why and for the window zoom clamp.
 import { buildAppMenu, steppedZoom, ZOOM_STEP, type MenuAction, type SessionAction } from "./app-menu";
 // THE SESSION DEEP LINKS (G8-B): the four Session fragments, the JSON-escaped hash script and the
@@ -60,7 +62,7 @@ import {
 
 import {
   isBaseOrigin, frameUrlOk, controlOriginOk, sanitizeBrowserUrl, certBypassAllowed, agentBase,
-  setAgentPort, parseAgentPort, setDshPort, dshBase, dshOrigins, isDshUrl,
+  getAgentPort, setAgentPort, parseAgentPort, setDshPort, dshBase, dshOrigins, isDshUrl,
 } from "./summrise_url_policy";
 import {
   deviceToken, tokenCacheFresh, authorization, resolveDshPort,
@@ -177,9 +179,9 @@ function requestIntent(intent: StartupIntent): void {
 // desktop data folder, naming the local entry. This file owns only WHEN they run (the application
 // menu's Help rows) and what copying/opening does (clipboard / dialog / folder).
 import { desktopDataFolder, diagnosticsText, aboutText } from "./shell-diagnostics";
-// THE TRAY'S ROWS AND TOOLTIP ARE DATA (`tray-menu.js`): the minimal top-level rows, the New ▸
-// Session submenu and the version · Local/Group · state tooltip. This file maps each action to its
-// one effect.
+// THE TRAY'S ROWS AND TOOLTIP ARE DATA (`tray-menu.js`): the minimal top-level rows plus the
+// break-glass Stop AI Work / Resume AI Work rows, the New ▸ Session submenu and the version ·
+// Local/Group · state tooltip. This file maps each action to its one effect.
 import {
   TRAY_GROUP_LOCAL,
   TRAY_STATE_REMOVED,
@@ -341,6 +343,164 @@ function showUpdateDialog(): void {
       + "Running the setup again upgrades this install and keeps it serving.",
     buttons: ["OK"],
   });
+}
+
+// ── BREAK-GLASS AI CONTROL (hardening A1, 2026-12-27) ─────────────────────────────────────────
+// The read-only workbench renders no pause/resume control, so the tray and the application menu's
+// AI section are the desktop's outside-the-workbench control of all AI work. Both call the local
+// operator routes on this machine's loopback origin: `POST /api/local/operator/stop` pauses all AI
+// work and cancels in-flight calls and pending approvals; `POST /api/local/operator/pause
+// {scope:"all", paused:false}` resumes it. The routes are loopback + same-origin only: the request
+// carries the local `Origin` header and no bearer token (an AI token is not a substitute). Every
+// click ends in a visible dialog — success with the counts, or a failure sentence with a retry hint.
+/** The local operator routes' request timeout: a break-glass click must answer quickly or say so. */
+const OPERATOR_TIMEOUT_MS = 5000;
+
+/** One local operator route answer: `ok` only when the HTTP status is 2xx and the JSON body says
+ *  `ok:true`; every other outcome is a named failure the caller shows to the operator. */
+interface OperatorAnswer {
+  ok: boolean;
+  status: number;
+  body: Record<string, unknown> | null;
+  failure: string;
+}
+
+/** The server's `{"error":{"code","message"}}` (or `{"error":"code","message"}`) as one sentence. */
+function operatorErrorText(body: Record<string, unknown> | null): string {
+  if (!body) return "";
+  const error = body.error;
+  let code = "";
+  let message = "";
+  if (error && typeof error === "object" && !Array.isArray(error)) {
+    const record = error as Record<string, unknown>;
+    if (typeof record.code === "string") code = record.code;
+    if (typeof record.message === "string") message = record.message;
+  } else if (typeof error === "string") {
+    code = error;
+  }
+  if (!message && typeof body.message === "string") message = body.message;
+  return [code, message].filter(Boolean).join(": ");
+}
+
+/** POST one local operator route with the loopback same-origin headers. No bearer: these routes are
+ *  loopback + same-origin only and do not accept an AI token as a substitute. Never throws: a
+ *  timeout, transport error, non-2xx or malformed body comes back as a named failure. */
+async function postOperator(path: string, body: unknown): Promise<OperatorAnswer> {
+  const base = agentBase();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), OPERATOR_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+    const text = await response.text();
+    let parsed: unknown = null;
+    try { parsed = text ? JSON.parse(text) : null; } catch { /* non-JSON body */ }
+    const record = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null;
+    if (!response.ok) {
+      const detail = operatorErrorText(record);
+      return {
+        ok: false,
+        status: response.status,
+        body: record,
+        failure: `HTTP ${response.status}${detail ? ` ${detail}` : ""}`,
+      };
+    }
+    if (!record || record.ok !== true) {
+      return {
+        ok: false,
+        status: response.status,
+        body: record,
+        failure: "the local API answered without an ok result",
+      };
+    }
+    return { ok: true, status: response.status, body: record, failure: "" };
+  } catch (error) {
+    const aborted = error instanceof Error && (error.name === "AbortError" || /abort/i.test(error.message));
+    return {
+      ok: false,
+      status: 0,
+      body: null,
+      failure: aborted
+        ? `no answer within ${OPERATOR_TIMEOUT_MS / 1000} s`
+        : `could not reach ${base} (${error instanceof Error ? error.message : String(error)})`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The parent for a host dialog: the main window while it is alive and visible, else no parent (a
+ *  hidden window must not swallow the break-glass result). */
+function dialogParent(): BrowserWindow {
+  const main = win && !win.isDestroyed() && win.isVisible() ? win : undefined;
+  return main as unknown as BrowserWindow;
+}
+
+/** Show one break-glass result as a visible dialog; a tray/menu click is never a silent dead click. */
+function showOperatorResult(message: string, detail: string, error = false): void {
+  console.log(`[summrise] operator: ${message}${detail ? ` — ${detail}` : ""}`);
+  void dialog.showMessageBox(dialogParent(), {
+    type: error ? "error" : "info",
+    title: "Summrise",
+    message,
+    detail,
+    buttons: ["OK"],
+  });
+}
+
+/** The retry hint names the same loopback port this host resolved, so a custom-port install gets a
+ *  working command. */
+function operatorRetryHint(command: "stop" | "resume" | "status"): string {
+  return `Retry from the tray, or run scripts/operator-stop ${command} --port ${getAgentPort()}.`;
+}
+
+/** Stop AI Work (hardening A1): pause all AI work, cancel in-flight calls and pending approvals. */
+async function stopAiWork(): Promise<void> {
+  if (phase !== "running") return;
+  const answer = await postOperator("/api/local/operator/stop", {});
+  if (phase !== "running") return;
+  if (!answer.ok) {
+    showOperatorResult("Could not stop AI work", `${answer.failure}. ${operatorRetryHint("stop")}`, true);
+    return;
+  }
+  const body = answer.body ?? {};
+  const paused = body.operator_paused === true || body.paused === true;
+  if (!paused) {
+    showOperatorResult("Could not stop AI work", `The local API answered but AI work is not paused. ${operatorRetryHint("status")}`, true);
+    return;
+  }
+  const calls = typeof body.calls_cancelled === "number" ? body.calls_cancelled : 0;
+  const approvals = typeof body.approvals_cancelled === "number" ? body.approvals_cancelled : 0;
+  const callWord = calls === 1 ? "call" : "calls";
+  const approvalWord = approvals === 1 ? "approval" : "approvals";
+  showOperatorResult(
+    `AI work stopped — ${calls} ${callWord} cancelled`,
+    `Cancelled ${approvals} pending ${approvalWord}. New AI calls are paused until you choose Resume AI Work.`,
+  );
+}
+
+/** Resume AI Work (hardening A1): the existing `POST /api/local/operator/pause {scope:"all",
+ *  paused:false}` resume path. */
+async function resumeAiWork(): Promise<void> {
+  if (phase !== "running") return;
+  const answer = await postOperator("/api/local/operator/pause", { scope: "all", paused: false });
+  if (phase !== "running") return;
+  if (!answer.ok) {
+    showOperatorResult("Could not resume AI work", `${answer.failure}. ${operatorRetryHint("resume")}`, true);
+    return;
+  }
+  const body = answer.body ?? {};
+  if (body.operator_paused === true || body.paused === true) {
+    showOperatorResult("Could not resume AI work", `The local API answered but AI work is still paused. ${operatorRetryHint("status")}`, true);
+    return;
+  }
+  showOperatorResult("AI work resumed", "New AI calls are accepted again.");
 }
 
 /** The tripwire's snap-back target: the selected entry when it is the local entry, else the local
@@ -613,9 +773,10 @@ function deliverSessionLink(action: SessionAction): void {
   console.log(`[summrise] session link: ${fragment} -> load`);
 }
 
-/** Do what an application-menu row (or its accelerator) says (G8-A). Help rows (About/version,
- *  diagnostics, data folder) are handled first: they moved out of the tray into the application menu
- *  and never need a target window. The remaining rows target the FOCUSED shell window (the main
+/** Do what an application-menu row (or its accelerator) says (G8-A). The break-glass AI rows (Stop /
+ *  Resume AI Work) and the Help rows (About/version, diagnostics, data folder) are handled first:
+ *  they never need a target window, and the AI rows must work even while a browser-session window
+ *  is focused. The remaining rows target the FOCUSED shell window (the main
  *  window or the host window); a focused browser-session window is NEVER a shortcut target — those
  *  are AI-driven arbitrary web pages, not an operator surface, so `Ctrl+W` there must not destroy
  *  the AI's window and it must not fall back to the main window. With no shell window focused the
@@ -627,6 +788,14 @@ function deliverSessionLink(action: SessionAction): void {
  *  views' policy wasm range. */
 function dispatchMenu(action: MenuAction): void {
   if (phase !== "running") return;
+  if (action === "stop-ai") {
+    void stopAiWork();
+    return;
+  }
+  if (action === "resume-ai") {
+    void resumeAiWork();
+    return;
+  }
   if (action === "about") {
     void win?.focus();
     dialog.showMessageBox(win ?? undefined as unknown as BrowserWindow, {
@@ -1523,7 +1692,8 @@ if (gotTheLock) {
       }));
       // THE MENU'S ROWS ARE DATA (`tray-menu.js`), so the wording, order and exact action set are
       // tested without Electron. This file owns only what each action DOES. The New ▸ submenu carries
-      // the four Session rows; About/version, diagnostics and the data folder live in the application
+      // the four Session rows; the break-glass Stop AI Work / Resume AI Work rows call the local
+      // operator routes; About/version, diagnostics and the data folder live in the application
       // menu's Help section, not the tray.
       const rows = trayMenuRows();
       const trayItem = (row: TrayRow): Electron.MenuItemConstructorOptions => {
@@ -1535,6 +1705,8 @@ if (gotTheLock) {
           case "new-ssh": return { label: row.label, click: () => deliverSessionLink("new-ssh") };
           case "new-serial": return { label: row.label, click: () => deliverSessionLink("new-serial") };
           case "new-browser": return { label: row.label, click: () => deliverSessionLink("new-browser") };
+          case "stop-ai": return { label: row.label, click: () => { void stopAiWork(); } };
+          case "resume-ai": return { label: row.label, click: () => { void resumeAiWork(); } };
           case "update": return { label: row.label, click: () => showUpdateDialog() };
           case "quit": return { label: row.label, click: () => { (app as any).isQuitting = true; app.quit(); } };
           default: return { label: row.label, enabled: false };

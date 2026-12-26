@@ -506,12 +506,12 @@ function ToolsCatalogueCard({ catalogue }: { catalogue: ReturnType<typeof useToo
   };
 
   const count = catalogue.tools.length;
-  // The profile split is the product's fixed contract (38 core + 22 full-only), not a count of what
-  // loaded: the real loaded counts live on each group row, so a partial or fallback list cannot
-  // make this sentence lie about the composition.
+  // The profile split is the product's fixed contract (38 core + 19 full-only; A3 made plugin
+  // mutations page-only), not a count of what loaded: the real loaded counts live on each group
+  // row, so a partial or fallback list cannot make this sentence lie about the composition.
   const subtitle = tr(
-    "这台机器向 AI 客户端提供的工具；core 38 个默认下发，full 另加 22 个管理工具。",
-    "Tools this machine offers to AI clients; core ships 38 by default, full adds 22 management tools."
+    "这台机器向 AI 客户端提供的工具；core 38 个默认下发，full 另加 19 个管理工具。",
+    "Tools this machine offers to AI clients; core ships 38 by default, full adds 19 management tools."
   );
 
   let body: ReactNode;
@@ -654,8 +654,8 @@ function ToolsCatalogueCard({ catalogue }: { catalogue: ReturnType<typeof useToo
 
       <p className="d-machine-footnote" data-lf-tools-footnote="true">
         {tr(
-          "标签为默认策略下的典型动作：只读 / 修改 / 需确认（默认询问 terminal.write、runs.exec、files.write、files.mkdir、host.restart；浏览器动作默认允许）。core 38 个默认下发，full 另加 22 个管理工具；实际以「接入与策略」为准。",
-          "Tags are typical actions under the default policy: read-only / modify / needs approval (by default the page asks for terminal.write, runs.exec, files.write, files.mkdir and host.restart; browser actions are allowed by default). Core ships 38 by default and full adds 22 management tools; the actual policy in Access & policy applies."
+          "标签为默认策略下的典型动作：只读 / 修改 / 需确认（默认询问 terminal.write、runs.exec、files.write、files.mkdir、host.restart；浏览器动作默认允许）。core 38 个默认下发，full 另加 19 个管理工具；实际以「接入与策略」为准。",
+          "Tags are typical actions under the default policy: read-only / modify / needs approval (by default the page asks for terminal.write, runs.exec, files.write, files.mkdir and host.restart; browser actions are allowed by default). Core ships 38 by default and full adds 19 management tools; the actual policy in Access & policy applies."
         )}
       </p>
     </section>

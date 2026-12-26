@@ -3,9 +3,11 @@
 //! The final AI surface is lean (D6/Q2 B, design §5): the **core** profile is the default and the
 //! **full** profile adds management tools. The two tables below are the one authoritative split
 //! the MCP doors filter `tools/list` with and the Access page reads through
-//! `GET /api/local/clients`. `txn.*` and `browser.cast` are internal: they appear in neither
-//! profile and are never advertised to an AI client. The page's `PINNED_PROFILES` is a copy of
-//! this table for the degraded (backend-404) path; this module is the source.
+//! `GET /api/local/clients`. `txn.*`, `browser.cast` and the operator-only plugin mutations
+//! (`plugins.add`/`remove`/`restart`) are internal: they appear in neither profile and are never
+//! advertised to an AI client (the page/legacy doors still call them). The page's
+//! `PINNED_PROFILES` is a copy of this table for the degraded (backend-404) path; this module is
+//! the source.
 //!
 //! Profile choice is **per verified credential key** (`install` for the local install token,
 //! `token:<record>` for a fleet token), stored device-local in `<data>/ai-tool-profiles.json`
@@ -71,7 +73,8 @@ pub(crate) const AI_CORE_TOOLS: &[&str] = &[
     "screen.capture",
 ];
 
-/// The **full** profile: core plus these management tools (never any core tool, never `txn.*`).
+/// The **full** profile: core plus these management tools (never any core tool, never `txn.*`,
+/// `browser.cast` or an operator-only plugin mutation).
 pub(crate) const AI_FULL_TOOLS: &[&str] = &[
     "forward.add",
     "forward.remove",
@@ -81,9 +84,6 @@ pub(crate) const AI_FULL_TOOLS: &[&str] = &[
     "monitor.list",
     "monitor.probe",
     "monitor.status",
-    "plugins.add",
-    "plugins.remove",
-    "plugins.restart",
     "plugins.list",
     "plugins.inspect",
     "plugins.logs",
@@ -97,10 +97,20 @@ pub(crate) const AI_FULL_TOOLS: &[&str] = &[
     "browser.shutdown",
 ];
 
-/// Registry tools that are **never advertised to an AI client**: the internal legacy transaction
-/// machinery (still callable on legacy/page doors) and the page's continuous browser cast.
-pub(crate) const AI_INTERNAL_TOOLS: &[&str] =
-    &["browser.cast", "txn.begin", "txn.commit", "txn.abort"];
+/// Registry tools that are **never advertised to an AI client** and are refused on AI doors:
+/// the internal legacy transaction machinery and the page's continuous browser cast, plus the
+/// operator-only plugin mutations. Installing a plugin runs unsandboxed code as the device user,
+/// so `plugins.add`/`remove`/`restart` stay on the page/legacy bridge and are not part of any AI
+/// profile; `plugins.list`/`inspect`/`logs` remain in full.
+pub(crate) const AI_INTERNAL_TOOLS: &[&str] = &[
+    "browser.cast",
+    "txn.begin",
+    "txn.commit",
+    "txn.abort",
+    "plugins.add",
+    "plugins.remove",
+    "plugins.restart",
+];
 
 /// One AI credential's tools profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,7 +141,7 @@ impl AiProfile {
 /// Whether `tool` is advertised to an AI client on `profile`.
 ///
 /// `core` lists the core set; `full` lists core plus full. Everything else (including every
-/// `txn.*` and `browser.cast`) is hidden in both profiles.
+/// `txn.*`, `browser.cast` and `plugins.add`/`remove`/`restart`) is hidden in both profiles.
 pub(crate) fn profile_allows(profile: AiProfile, tool: &str) -> bool {
     match profile {
         AiProfile::Core => AI_CORE_TOOLS.contains(&tool),
@@ -669,7 +679,28 @@ mod tests {
             hidden, expected_hidden,
             "every registry tool is in exactly one of core, full or internal (never advertised)"
         );
-        for tool in ["txn.begin", "txn.commit", "txn.abort", "browser.cast"] {
+        // The profile partition is a pinned fact: 38 core + 19 full-only advertised (57), plus
+        // 7 internal/operator-only tools of the 64-tool registry.
+        assert_eq!(AI_CORE_TOOLS.len(), 38, "core profile size");
+        assert_eq!(AI_FULL_TOOLS.len(), 19, "full-only profile size");
+        assert_eq!(AI_INTERNAL_TOOLS.len(), 7, "internal/operator-only size");
+        for tool in ["plugins.list", "plugins.inspect", "plugins.logs"] {
+            assert!(
+                AI_FULL_TOOLS.contains(&tool),
+                "plugin read/management `{tool}` stays in full"
+            );
+            assert!(profile_allows(AiProfile::Full, tool), "{tool} full-allowed");
+        }
+        for tool in [
+            "txn.begin",
+            "txn.commit",
+            "txn.abort",
+            "browser.cast",
+            "plugins.add",
+            "plugins.remove",
+            "plugins.restart",
+        ] {
+            assert!(AI_INTERNAL_TOOLS.contains(&tool), "{tool} is internal");
             assert!(!AI_CORE_TOOLS.contains(&tool), "{tool} is not in core");
             assert!(!AI_FULL_TOOLS.contains(&tool), "{tool} is not in full");
             assert!(

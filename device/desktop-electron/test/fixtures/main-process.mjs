@@ -73,6 +73,7 @@ class Window extends EventEmitter {
     }
     this.id = windows.length; windows.push(this); record("window", { id: this.id, options });
     this.options = options;
+    this.visible = false;
     // Give the contents its window id so a `set-zoom-factor` record names the window it applied to.
     this.webContents.id = this.id;
   }
@@ -83,10 +84,10 @@ class Window extends EventEmitter {
     return config.loadFails ? Promise.reject(new Error("fixture load failure")) : Promise.resolve();
   }
   static getFocusedWindow() { return focusedWindow; }
-  isDestroyed() { return this.dead; } isMinimized() { return false; }
-  setTitle() {} restore() {} show() { record("show", { id: this.id }); }
+  isDestroyed() { return this.dead; } isMinimized() { return false; } isVisible() { return this.visible; }
+  setTitle() {} restore() {} show() { this.visible = true; record("show", { id: this.id }); }
   focus() { record("focus", { id: this.id }); focusedWindow = this; }
-  hide() { record("hide", { id: this.id }); if (focusedWindow === this) focusedWindow = null; }
+  hide() { this.visible = false; record("hide", { id: this.id }); if (focusedWindow === this) focusedWindow = null; }
   destroy() { this.dead = true; if (focusedWindow === this) focusedWindow = null; record("destroy", { id: this.id }); }
   // `close()` is the real window close path the menu's `close-window` row calls: it emits `close`
   // with a vetoable event; the main and host close handlers prevent it and hide to the tray, so an
@@ -144,7 +145,7 @@ const electron = { app, BrowserWindow: Window, WebContentsView: View, Tray,
     showErrorBox(title, text) { record("diagnostic", { title, text }); },
     showMessageBox(...args) {
       const options = args.find((arg) => arg && typeof arg === "object" && !("webContents" in arg)) || {};
-      record("dialog", { title: options.title, message: options.message, detail: options.detail });
+      record("dialog", { type: options.type, title: options.title, message: options.message, detail: options.detail });
       return Promise.resolve({ response: 1 });
     },
   },
@@ -201,6 +202,35 @@ globalThis.fetch = async (url, options) => {
     }
     if (config.hubThrows) throw new Error("fixture hub unreachable");
     return { ok: false, status: config.hubStatus || 503, redirected: false, text: async () => "" };
+  }
+  // Break-glass operator routes (hardening A1): the desktop's Stop/Resume AI Work rows POST here.
+  // Record the request (method, headers, body) so the suite can pin the Origin header and JSON body,
+  // and answer with config.operator's status/body (or throw/hang for the failure paths).
+  if (target.includes("/api/local/operator/")) {
+    const op = config.operator || {};
+    const route = target.endsWith("/operator/stop") ? "stop" : target.endsWith("/operator/pause") ? "pause" : "snapshot";
+    record("operator-request", {
+      url: target,
+      route,
+      method: options?.method || "GET",
+      headers: options?.headers || {},
+      body: typeof options?.body === "string" ? options.body : null,
+    });
+    if (op.throw) throw new Error(op.throw);
+    if (op.hang) {
+      return new Promise((_, reject) => {
+        const abort = () => reject(Object.assign(new Error("The operation was aborted"), { name: "AbortError" }));
+        if (options?.signal?.aborted) abort();
+        else options?.signal?.addEventListener("abort", abort, { once: true });
+      });
+    }
+    const status = op.status ?? 200;
+    const body = route === "stop"
+      ? (op.stopBody ?? { v: 1, ok: true, scope: "all", paused: true, changed: true, operator_paused: true, revision: 1, approvals_cancelled: 0, calls_cancelled: 2, at_ms: 1 })
+      : route === "pause"
+        ? (op.pauseBody ?? { v: 1, ok: true, scope: "all", paused: false, changed: true, operator_paused: false, revision: 2, approvals_cancelled: 0, at_ms: 2 })
+        : (op.snapshotBody ?? { v: 1, operator_paused: false, control: { revision: 2, operator_paused: false, paused_tasks: [] }, pending_approvals: [], in_flight: [], tasks: [], policy_revision: 1, page_present: true, page_viewers: 1, at_ms: 3 });
+    return { ok: status >= 200 && status < 300, status, redirected: false, text: async () => JSON.stringify(body) };
   }
   return { ok: true, status: 200, redirected: false, text: async () => "{}" };
 };

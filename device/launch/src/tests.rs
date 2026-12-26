@@ -723,7 +723,18 @@ fn the_probe_copy_skips_exactly_the_running_apps_files() {
     let live = tmp.path().join("data");
     fs::create_dir_all(live.join("workspace")).expect("the live data directory");
     for owned in RUNNING_APP_FILES {
-        fs::write(live.join(owned), owned).expect("the running app's file");
+        if owned == "chrome-profile" {
+            // A real browser profile is a directory; the browser engine holds mandatory locks on
+            // files inside it while it serves (F3). The probe copy must skip the whole directory.
+            fs::create_dir_all(live.join(owned).join("Default")).expect("the browser profile");
+            fs::write(
+                live.join(owned).join("Default").join("Cookies"),
+                b"cookie bytes",
+            )
+            .expect("the locked browser cookie file");
+        } else {
+            fs::write(live.join(owned), owned).expect("the running app's file");
+        }
     }
     fs::write(live.join("state.json"), b"{}").expect("the state document");
     fs::write(live.join("token"), b"the install token").expect("the token");
@@ -755,12 +766,18 @@ fn the_probe_copy_skips_exactly_the_running_apps_files() {
         probe.join("workspace").join("device.lock").is_file(),
         "an owned name deeper in the tree belongs to a workspace, not to the app"
     );
-    // The list is the one source of truth; these are the four names it must carry, read from
-    // device/device/src/lock.rs, main.rs and restarts.rs.
+    // The list is the one source of truth; these are the five names it must carry, read from
+    // device/device/src/lock.rs, main.rs, restarts.rs and the browser profile.
     assert_eq!(
         RUNNING_APP_FILES,
-        ["device.lock", "device.pid", "device.port", "restarts.jsonl"],
-        "the excluded set is exactly the files the running app owns"
+        [
+            "device.lock",
+            "device.pid",
+            "device.port",
+            "restarts.jsonl",
+            "chrome-profile"
+        ],
+        "the excluded set is exactly the entries the running processes own"
     );
 }
 

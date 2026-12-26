@@ -908,9 +908,11 @@ pub(super) async fn group_leave(State(app): State<AppState>) -> Response {
 
 /// Every static registry tool name an AI client may call: the tool scope of a fleet token minted
 /// from the page, where the operator chooses only a name and whether destructive tools are
-/// allowed. The four [`crate::operator::access::AI_INTERNAL_TOOLS`] (`txn.begin/commit/abort`
-/// and `browser.cast`) are the page/legacy machinery and are never part of a new fleet token's
-/// default scope (and are refused at call time on every AI door).
+/// allowed. The seven [`crate::operator::access::AI_INTERNAL_TOOLS`] (`txn.begin/commit/abort`,
+/// `browser.cast` and the operator-only `plugins.add/remove/restart`) are the page/legacy
+/// machinery and are never part of a new fleet token's default scope (and are refused at call
+/// time on every AI door). A token minted before this split still carries the old extras; it
+/// stays readable and is reported scope-stale by the token diagnostics.
 fn all_registry_tools() -> Vec<String> {
     summrise_core::registry::CAPABILITIES
         .iter()
@@ -2040,7 +2042,7 @@ mod tests {
         assert_eq!(
             tools.len(),
             registry_count - crate::operator::access::AI_INTERNAL_TOOLS.len(),
-            "the default fleet scope is every registry tool except the four internal tools: {create}"
+            "the default fleet scope is every registry tool except the seven internal/operator-only tools: {create}"
         );
 
         // A blank name is refused before any host call.

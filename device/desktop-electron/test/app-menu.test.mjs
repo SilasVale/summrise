@@ -1,8 +1,9 @@
 // THE SHORTCUT MENU'S TABLE AND TEMPLATE (G8-A) PLUS HELP/ABOUT.
 //
-// The application menu is the desktop's shortcut table — Session then Window — followed by Help,
-// which now carries About/version, diagnostics and the desktop data folder that the minimal tray no
-// longer lists. The Session/Window rows are the ten-row table; Help adds three rows without chords.
+// The application menu is the desktop's shortcut table — Session then Window — followed by the AI
+// break-glass section (Stop AI Work / Resume AI Work) and Help, which carries About/version,
+// diagnostics and the desktop data folder that the minimal tray no longer lists. The Session/Window
+// rows are the ten-row table; AI adds two rows and Help three, all without chords.
 // The shortcuts are NOT system-wide hotkeys: `main.ts` installs this table as an application menu and
 // hides the menu bar until Alt asks for it. This file pins the table itself (labels, chords, actions,
 // unique/parseable accelerators), the one-click-one-dispatch contract of `buildAppMenu`, the window
@@ -42,26 +43,37 @@ const HELP_ROWS = [
   { id: "logs", label: "Open Desktop Data Folder", action: "logs" },
 ];
 
-const MENU_ROWS = [...SHORTCUT_ROWS, ...HELP_ROWS];
+// The break-glass AI rows (hardening A1): deliberate clicks, no accelerator.
+const AI_ROWS = [
+  { id: "stop-ai", label: "Stop AI Work", action: "stop-ai" },
+  { id: "resume-ai", label: "Resume AI Work", action: "resume-ai" },
+];
 
-test("the menu table is Session, Window and Help: ten shortcut rows plus About/diagnostics/data folder", () => {
+const MENU_ROWS = [...SHORTCUT_ROWS, ...AI_ROWS, ...HELP_ROWS];
+
+test("the menu table is Session, Window, AI and Help: ten shortcut rows plus two AI rows and About/diagnostics/data folder", () => {
   assert.deepEqual(sections(), [
     { label: "Session", rows: SHORTCUT_ROWS.slice(0, 4) },
     { label: "Window", rows: SHORTCUT_ROWS.slice(4) },
+    { label: "AI", rows: AI_ROWS },
     { label: "Help", rows: HELP_ROWS },
-  ], "three sections: four Session rows, six Window rows and three Help rows, in display order");
-  assert.deepEqual(rows(), MENU_ROWS, "the flattened table is the thirteen rows exactly");
-  assert.equal(rows().length, 13);
+  ], "four sections: four Session rows, six Window rows, two AI rows and three Help rows, in display order");
+  assert.deepEqual(rows(), MENU_ROWS, "the flattened table is the fifteen rows exactly");
+  assert.equal(rows().length, 15);
 });
 
-test("every chord parses and no two rows share one; Help rows carry no chord", () => {
+test("every chord parses and no two rows share one; AI and Help rows carry no chord", () => {
   // Electron accelerator grammar as the table uses it: a modifier prefix plus one key; Shift/Alt may
   // stack. `CmdOrCtrl` and `Ctrl` are both legal prefixes (the Rust table uses Ctrl+W / Ctrl+R for the
   // two window-key rows).
   const chord = /^(CmdOrCtrl|Ctrl)(\+(Shift|Alt|CmdOrCtrl|Ctrl))*\+[A-Za-z0-9=\-]$/;
   for (const row of rows()) {
     if (row.accelerator === undefined) {
-      assert.equal(HELP_ROWS.some((help) => help.id === row.id), true, `${row.id} is the only kind of row without a chord`);
+      assert.equal(
+        [...AI_ROWS, ...HELP_ROWS].some((plain) => plain.id === row.id),
+        true,
+        `${row.id} is the only kind of row without a chord`,
+      );
       continue;
     }
     assert.match(row.accelerator, chord, `${row.id} carries a parseable accelerator: ${row.accelerator}`);
@@ -71,12 +83,21 @@ test("every chord parses and no two rows share one; Help rows carry no chord", (
   assert.equal(new Set(chords).size, chords.length, `no two rows may share a chord: ${chords.join(", ")}`);
 });
 
+test("the AI section is Stop AI Work then Resume AI Work, with no accelerator", () => {
+  const ai = sections().find((section) => section.label === "AI");
+  assert.ok(ai, "the application menu carries an AI section");
+  assert.deepEqual(ai.rows.map((row) => ({ id: row.id, label: row.label, action: row.action })), AI_ROWS);
+  assert.equal(ai.rows.some((row) => row.accelerator !== undefined), false, "stop/resume are deliberate clicks, not chords");
+  assert.equal(rows().some((row) => row.id === "stop-ai" && row.accelerator !== undefined), false);
+  assert.equal(rows().some((row) => row.id === "resume-ai" && row.accelerator !== undefined), false);
+});
+
 test("each row's click dispatches its own action exactly once", () => {
   for (const section of sections()) {
     for (const row of section.rows) {
       const dispatched = [];
       const template = buildAppMenu((action) => dispatched.push(action));
-      assert.deepEqual(template.map((s) => s.label), ["Session", "Window", "Help"], "the template installs the three sections, no Electron default menu");
+      assert.deepEqual(template.map((s) => s.label), ["Session", "Window", "AI", "Help"], "the template installs the four sections, no Electron default menu");
       const submenu = template.find((s) => s.label === section.label).submenu;
       const item = submenu.find((candidate) => candidate.label === row.label);
       assert.ok(item, `${row.label} is a row of the ${section.label} submenu`);
@@ -90,7 +111,7 @@ test("each row's click dispatches its own action exactly once", () => {
       assert.deepEqual(dispatched, [row.action], `${row.label} dispatches ${row.action} exactly once`);
     }
   }
-  // One full pass: all thirteen rows dispatch their own action, in table order, once each.
+  // One full pass: all fifteen rows dispatch their own action, in table order, once each.
   const all = [];
   for (const section of buildAppMenu((action) => all.push(action))) {
     for (const item of section.submenu) item.click();

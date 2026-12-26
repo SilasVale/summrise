@@ -49,6 +49,8 @@ mod finish;
 mod invoke;
 mod media;
 mod operator;
+mod operator_stop;
+mod operator_surface;
 mod refusal;
 mod registry;
 mod server;

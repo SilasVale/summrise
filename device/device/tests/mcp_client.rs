@@ -415,8 +415,8 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
         clients["profiles"]["full"]["tools"]
             .as_array()
             .map(Vec::len),
-        Some(22),
-        "the full profile table has its 22 management tools: {clients}"
+        Some(19),
+        "the full profile table has its 19 full-only tools: {clients}"
     );
     let install = clients["clients"]
         .as_array()
@@ -465,21 +465,36 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
         .await
         .expect("full tools/list answers through the real client");
     let full_names: Vec<&str> = full.iter().map(|tool| tool.name.as_ref()).collect();
+    let operator_only = ["plugins.add", "plugins.remove", "plugins.restart"];
     let expected_full: Vec<&str> = summrise_core::registry::CAPABILITIES
         .iter()
         .flat_map(|capability| capability.tools)
         .map(|tool| tool.name)
-        .filter(|name| !name.starts_with("txn.") && *name != "browser.cast")
+        .filter(|name| {
+            !name.starts_with("txn.") && *name != "browser.cast" && !operator_only.contains(name)
+        })
         .collect();
     assert_eq!(
         full_names, expected_full,
-        "full profile is the registry minus txn.* and browser.cast"
+        "full profile is the registry minus txn.*, browser.cast and the operator-only plugin mutations"
     );
-    assert_eq!(full_names.len(), 60, "full profile tool count");
+    assert_eq!(full_names.len(), 57, "full profile tool count");
     assert!(
         full_names.contains(&"forward.add") && full_names.contains(&"browser.shutdown"),
         "full adds management: {full_names:?}"
     );
+    assert!(
+        full_names.contains(&"plugins.list")
+            && full_names.contains(&"plugins.inspect")
+            && full_names.contains(&"plugins.logs"),
+        "full keeps the plugin read/log tools: {full_names:?}"
+    );
+    for hidden in operator_only {
+        assert!(
+            !full_names.contains(&hidden),
+            "the full profile never advertises the operator-only {hidden}: {full_names:?}"
+        );
+    }
     let (status, text) = set_profile("core").await;
     assert_eq!(
         status, 200,

@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Break-glass control for this machine's Summrise AI work.
+
+Talks only to the local loopback operator API (no token, no cookie, no page):
+
+  stop    POST /api/local/operator/stop
+          pause all AI work, cancel in-flight AI calls and pending approvals
+  resume  POST /api/local/operator/pause {"scope":"all","paused":false}
+          resume AI work
+  status  GET  /api/local/operator
+          read the operator snapshot (read-only)
+
+The local API requires a loopback Host and, for POST, the local Origin header
+(http://127.0.0.1:<port>). Default port 7737 (the Linux hub); pass --port 18080 on a device.
+
+Exit codes: 0 success; 1 the API answered with an error or an unexpected body; 2 the API was
+unreachable or timed out (argparse usage errors also exit 2).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import socket
+import sys
+import urllib.error
+import urllib.request
+from typing import Optional, Tuple
+
+DEFAULT_PORT = 7737
+DEFAULT_TIMEOUT = 10.0
+
+
+class CliError(Exception):
+    """One operator-facing failure with the exit code it maps to."""
+
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def base_url(port: int) -> str:
+    return f"http://127.0.0.1:{port}"
+
+
+def call(
+    port: int,
+    method: str,
+    path: str,
+    body: Optional[dict] = None,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> Tuple[int, str]:
+    """Send one loopback request with the local Origin header; return (status, body text).
+
+    HTTP error statuses are returned (the caller formats them); transport failures and timeouts
+    raise CliError(2) with the URL and a hint.
+    """
+    url = base_url(port) + path
+    data = None if body is None else json.dumps(body, separators=(",", ":")).encode("utf-8")
+    headers = {"Accept": "application/json", "Origin": base_url(port)}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as error:
+        return error.code, error.read().decode("utf-8", "replace")
+    except (TimeoutError, socket.timeout):
+        raise CliError(2, f"the local Summrise API at {url} did not answer within {timeout:g} s")
+    except urllib.error.URLError as error:
+        if isinstance(error.reason, (TimeoutError, socket.timeout)):
+            raise CliError(2, f"the local Summrise API at {url} did not answer within {timeout:g} s")
+        raise CliError(
+            2,
+            f"cannot reach the local Summrise API at {url}: {error.reason}. "
+            f"Is the device running on port {port}?",
+        )
+    except OSError as error:
+        raise CliError(
+            2,
+            f"cannot reach the local Summrise API at {url}: {error}. "
+            f"Is the device running on port {port}?",
+        )
+
+
+def parse_body(raw: str) -> Optional[dict]:
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def error_text(status: int, raw: str) -> str:
+    """The server's `{"error":{"code","message"}}` (or `{"error":"code","message"}`) as one line."""
+    body = parse_body(raw)
+    code = ""
+    message = ""
+    if body is not None:
+        error = body.get("error")
+        if isinstance(error, dict):
+            code = str(error.get("code") or "")
+            message = str(error.get("message") or "")
+        elif isinstance(error, str):
+            code = error
+        if not message:
+            message = str(body.get("message") or "")
+    if not code and not message:
+        message = " ".join(raw.split())[:200] or "no response body"
+    text = f"HTTP {status}"
+    if code:
+        text += f" {code}"
+    if message:
+        text += f": {message}"
+    return text
+
+
+def require_ok(status: int, raw: str, action: str) -> dict:
+    body = parse_body(raw)
+    if not (200 <= status < 300):
+        raise CliError(1, f"{action} failed: {error_text(status, raw)}")
+    if body is None:
+        raise CliError(1, f"{action} failed: the local API answered HTTP {status} without a JSON object")
+    if body.get("ok") is not True:
+        raise CliError(1, f"{action} failed: the local API answered HTTP {status} without an ok result")
+    return body
+
+
+def require_snapshot(status: int, raw: str) -> dict:
+    body = parse_body(raw)
+    if not (200 <= status < 300):
+        raise CliError(1, f"status failed: {error_text(status, raw)}")
+    if body is None:
+        raise CliError(1, f"status failed: the local API answered HTTP {status} without a JSON object")
+    return body
+
+
+def command_stop(port: int, timeout: float, reason: Optional[str]) -> dict:
+    body = {} if reason is None else {"reason": reason}
+    status, raw = call(port, "POST", "/api/local/operator/stop", body, timeout)
+    result = require_ok(status, raw, "stop")
+    paused = result.get("operator_paused", result.get("paused"))
+    if paused is not True:
+        raise CliError(1, "stop failed: the local API answered but AI work is not paused")
+    return result
+
+
+def command_resume(port: int, timeout: float, reason: Optional[str]) -> dict:
+    body = {"scope": "all", "paused": False}
+    if reason is not None:
+        body["reason"] = reason
+    status, raw = call(port, "POST", "/api/local/operator/pause", body, timeout)
+    result = require_ok(status, raw, "resume")
+    paused = result.get("operator_paused", result.get("paused"))
+    if paused is True:
+        raise CliError(1, "resume failed: the local API answered but AI work is still paused")
+    return result
+
+
+def command_status(port: int, timeout: float) -> dict:
+    status, raw = call(port, "GET", "/api/local/operator", None, timeout)
+    return require_snapshot(status, raw)
+
+
+def plural(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def state_facts(body: dict) -> str:
+    paused = body.get("operator_paused", body.get("paused"))
+    revision = body.get("revision")
+    facts = []
+    if isinstance(paused, bool):
+        facts.append(f"operator_paused={'true' if paused else 'false'}")
+    if isinstance(revision, int):
+        facts.append(f"revision={revision}")
+    return f" ({', '.join(facts)})" if facts else ""
+
+
+def summary_stop(body: dict) -> str:
+    calls = body.get("calls_cancelled")
+    approvals = body.get("approvals_cancelled")
+    calls = calls if isinstance(calls, int) else 0
+    approvals = approvals if isinstance(approvals, int) else 0
+    return (
+        f"AI work stopped — {plural(calls, 'call')} cancelled, "
+        f"{plural(approvals, 'approval')} cancelled{state_facts(body)}"
+    )
+
+
+def summary_resume(body: dict) -> str:
+    return f"AI work resumed{state_facts(body)}"
+
+
+def summary_status(body: dict) -> str:
+    paused = body.get("operator_paused")
+    control = body.get("control") if isinstance(body.get("control"), dict) else {}
+    revision = control.get("revision", body.get("revision"))
+    in_flight = body.get("in_flight")
+    pending = body.get("pending_approvals")
+    tasks = body.get("tasks")
+
+    def count(value: object) -> str:
+        return str(len(value)) if isinstance(value, list) else "?"
+
+    state = "paused" if paused is True else "running" if paused is False else "unknown"
+    facts = [
+        f"operator_paused={'true' if paused is True else 'false' if paused is False else 'unknown'}",
+        f"in_flight={count(in_flight)}",
+        f"pending_approvals={count(pending)}",
+        f"tasks={count(tasks)}",
+    ]
+    if isinstance(revision, int):
+        facts.append(f"revision={revision}")
+    return f"AI work is {state} ({', '.join(facts)})"
+
+
+def main(argv: Optional[list] = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="operator-stop",
+        description="Stop, resume or inspect all AI work on this machine through the local Summrise operator API.",
+        epilog=(
+            "Default port 7737 (the Linux hub); pass --port 18080 on a device. "
+            "No token, cookie or page is used."
+        ),
+    )
+    parser.add_argument(
+        "command",
+        choices=["stop", "resume", "status"],
+        help="stop all AI work, resume it, or read the operator snapshot",
+    )
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"local device port (default: {DEFAULT_PORT})")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT,
+        help=f"request timeout in seconds (default: {DEFAULT_TIMEOUT:g})",
+    )
+    parser.add_argument("--reason", default=None, help="optional audit reason for stop/resume")
+    parser.add_argument("--json", action="store_true", help="print the API's JSON response instead of a summary")
+    args = parser.parse_args(argv)
+    if not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
+    if args.timeout <= 0:
+        parser.error("--timeout must be positive")
+    try:
+        if args.command == "stop":
+            result = command_stop(args.port, args.timeout, args.reason)
+            summary = summary_stop(result)
+        elif args.command == "resume":
+            result = command_resume(args.port, args.timeout, args.reason)
+            summary = summary_resume(result)
+        else:
+            result = command_status(args.port, args.timeout)
+            summary = summary_status(result)
+    except CliError as error:
+        print(f"error: {error.message}", file=sys.stderr)
+        return error.code
+    if args.json:
+        print(json.dumps(result, separators=(",", ":"), ensure_ascii=False))
+    else:
+        print(summary)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

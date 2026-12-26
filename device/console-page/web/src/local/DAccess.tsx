@@ -145,6 +145,15 @@ function sameDraft(a: PolicyDraft | null, b: PolicyDraft | null): boolean {
   return a.browserActions === b.browserActions && [...a.askTools].sort().join(",") === [...b.askTools].sort().join(",");
 }
 
+/**
+ * Whether a policy scope needs an approval surface: a non-empty `ask_tools`, or browser actions
+ * that are not `allow` (`ask` and `inherit` can both ask). The 2.2.14+ workbench renders no
+ * approval card, so the Access page warns about such a scope instead of letting it look normal.
+ */
+function needsApprovalSurface(askTools: readonly string[], browserActions: AiBrowserPolicy): boolean {
+  return askTools.length > 0 || browserActions !== "allow";
+}
+
 function approvalStateWord(state: string, tr: Tr): string {
   switch (state) {
     case "allowed_once":
@@ -277,7 +286,7 @@ export function DAccess(props: DAccessProps) {
       {
         value: "ask" as AiBrowserPolicy,
         label: tr("每次确认", "Ask each time"),
-        hint: tr("每个浏览器动作都进入等待确认", "Every browser action awaits approval")
+        hint: tr("每个浏览器动作都需要确认；本页面无确认入口时会快速失败", "Every browser action requires approval; fails fast when this page has no approval card")
       },
       {
         value: "inherit" as AiBrowserPolicy,
@@ -626,6 +635,18 @@ export function DAccess(props: DAccessProps) {
   };
 
   const extraAskTools = draft === null ? [] : draft.askTools.filter((tool) => !(DEFAULT_ASK_TOOLS as readonly string[]).includes(tool));
+
+  // A2: this build's workbench exposes no approval card and declares `approval_ui=0` on its
+  // `/events` connection. Warn while the default policy, the current scope's saved policy, or the
+  // edited draft still asks (non-empty ask_tools or browser actions other than allow): such calls
+  // fail fast with `approval_unavailable` instead of waiting for a decision this UI cannot render.
+  const approvalSurfaceRisk = useMemo(() => {
+    if (policy === null) return false;
+    if (needsApprovalSurface(policy.default.askTools, policy.default.browserActions)) return true;
+    const savedCurrent = effectiveDraft(policy, scope, overrideOn);
+    if (needsApprovalSurface(savedCurrent.askTools, savedCurrent.browserActions)) return true;
+    return draft !== null && needsApprovalSurface(draft.askTools, draft.browserActions);
+  }, [policy, scope, overrideOn, draft, effectiveDraft]);
 
   /** Tools the add-tool picker may offer: non-read-only, known, and not already shown as a chip. */
   const askCandidates = useMemo(() => {
@@ -1294,7 +1315,7 @@ export function DAccess(props: DAccessProps) {
                 <p>
                   {which === "core"
                     ? tr("默认下发给 AI 客户端的工作工具：任务、浏览器、终端、运行、文件、记忆、状态与屏幕。", "Work tools sent to AI clients by default: tasks, browser, terminal, runs, files, memory, state and screen.")
-                    : tr("在核心之上增加管理工具：转发、监控、插件、进程、日志、重启与关闭浏览器。", "Adds management tools on top of core: forwards, monitors, plugins, processes, logs, restart and closing the browser.")}
+                    : tr("在核心之上增加管理工具：转发、监控、插件读取/检查/日志、进程、日志、重启与关闭浏览器。", "Adds management tools on top of core: forwards, monitors, plugin read/inspect/logs, processes, logs, restart and closing the browser.")}
                 </p>
                 <div className="d-tool-chips">
                   {tools.slice(0, which === "core" ? 14 : 10).map((tool) => (
@@ -1309,6 +1330,12 @@ export function DAccess(props: DAccessProps) {
             {tr(
               "core 为默认工具集；full 按凭据开启，增加管理与诊断工具。切换档案会在下一次工具列表读取时生效，AI 无法自行更改。",
               "core is the default tools profile; full is enabled per credential and adds management and diagnostic tools. A profile switch takes effect on the next tools/list read; AI cannot change it itself."
+            )}
+          </p>
+          <p className="d-muted d-profile-note" data-lf-profile-plugin-note="true">
+            {tr(
+              "插件安装、移除与重启仅在本机页面（本机 · 工具）可用；完整 full 令牌也不能通过 MCP 安装插件。插件以设备用户身份运行未沙箱代码（服务以 SYSTEM 运行时即 SYSTEM），只安装可信代码。",
+              "Plugin install, remove and restart are available only on this local page (Machine · Tools); a full token cannot install plugins over MCP. Plugins run unsandboxed code as the device user (SYSTEM when the service runs as SYSTEM) — install only trusted code."
             )}
           </p>
           <p className="d-muted d-profile-note" data-lf-profile-txn-note="true">
@@ -1330,8 +1357,8 @@ export function DAccess(props: DAccessProps) {
               <h3 id="da-policy">{tr("确认策略", "Confirmation policy")}</h3>
               <p className="d-access-desc">
                 {tr(
-                  "哪些调用需要你在本机页面允许一次；策略修改立即生效。",
-                  "Which calls need your one-time approval on this machine's local page; policy changes take effect immediately."
+                  "哪些调用需要确认；策略修改立即生效。",
+                  "Which calls need confirmation; policy changes take effect immediately."
                 )}
               </p>
               <p className="d-access-subdesc">
@@ -1370,6 +1397,24 @@ export function DAccess(props: DAccessProps) {
               <div className="d-access-warn" role="status" data-lf-policy-fallback="true">
                 <b>{tr("策略文件损坏或不可读，已回退为默认策略。", "The policy file is corrupt or unreadable; fell back to the default policy.")}</b>
                 {tr(" 回退只会多问，不会少问；保存任意修改后会用有效内容重写策略文件。", " The fallback can only ask more, never less; saving any change rewrites the policy file with valid content.")}
+              </div>
+            )}
+            {approvalSurfaceRisk && (
+              <div className="d-access-warn" role="status" data-lf-policy-approval-unavailable="true">
+                <b>{tr("本界面的 AI 工作台没有逐次确认入口。", "This build's AI workbench has no approval card.")}</b>
+                {tr(" 默认或当前范围只要仍有需要确认的规则（", " While the default or current scope still has confirmation rules (")}
+                <code>ask_tools</code>
+                {tr(" 非空，或 ", " non-empty, or ")}
+                <code>browser_actions</code>
+                {tr(" 不是 ", " is not ")}
+                <code>allow</code>
+                {tr("），命中的调用会立即以 ", "), matching calls fail immediately with ")}
+                <code>approval_unavailable</code>
+                {tr(" 失败，不会等待或留下待确认项。请清空 ", " instead of waiting or leaving a pending item. Clear ")}
+                <code>ask_tools</code>
+                {tr("，并把浏览器动作设为 ", " and set browser actions to ")}
+                <code>allow</code>
+                {tr("；策略编辑器保留以兼容旧版本与 API。", "; the policy editor stays for compatibility with older versions and the API.")}
               </div>
             )}
             {policyConflict !== null && (
@@ -1466,8 +1511,8 @@ export function DAccess(props: DAccessProps) {
                     <b>{tr("调用前必须询问", "Ask before running")}</b>
                     <span className="d-muted">
                       {tr(
-                        "只读工具不会列入；这些工具的下一次调用会在此机器上等待确认。",
-                        "Read-only tools are never listed; the next call to these tools waits for confirmation on this machine."
+                        "只读工具不会列入；这些工具的下一次调用需要确认，本页面无确认入口时会快速失败。",
+                        "Read-only tools are never listed; the next call to these tools requires confirmation and fails fast when this page has no approval card."
                       )}
                     </span>
                   </div>
@@ -1534,8 +1579,8 @@ export function DAccess(props: DAccessProps) {
                     <b>{tr("浏览器动作", "Browser actions")}</b>
                     <span className="d-muted">
                       {tr(
-                        "允许：浏览器动作直接执行（推荐）；每次确认：每个页面动作都等待批准。",
-                        "Allow: browser actions run directly (recommended); Ask each time: every page action waits for approval."
+                        "允许：浏览器动作直接执行（推荐）；每次确认：每个页面动作需要确认，本页面无确认入口时会快速失败。",
+                        "Allow: browser actions run directly (recommended); Ask each time: every page action requires approval and fails fast when this page has no approval card."
                       )}
                     </span>
                   </div>
@@ -1774,8 +1819,8 @@ export function DAccess(props: DAccessProps) {
                         ? tr(`预计 ${remaining}s 后过期`, `Expires in about ${remaining}s`)
                         : tr("无倒计时", "No countdown")}
                       {tr(
-                        " · 2.2.14 的 AI 工作台不提供逐次确认入口；请将确认策略设为自动化默认（ask_tools 为空），需要确认的调用会等待至超时。",
-                        " · The 2.2.14 AI workbench offers no per-call confirmation; keep the confirmation policy at the automation default (empty ask_tools) — a call that asks waits until it times out."
+                        " · 2.2.14 的 AI 工作台不提供逐次确认入口；本页面连接声明 approval_ui=0，需要确认的调用会立即以 approval_unavailable 失败，不会等待或留下待确认项（旧版页面或 API 驱动的确认除外）。",
+                        " · The 2.2.14 AI workbench offers no per-call confirmation; this page's connection declares approval_ui=0, so a call that asks fails immediately with approval_unavailable instead of waiting or leaving a pending item (legacy pages or API-driven decisions remain)."
                       )}
                     </div>
                   </div>

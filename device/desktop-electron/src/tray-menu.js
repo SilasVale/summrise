@@ -2,9 +2,12 @@
 // THE TRAY'S ROWS AND TOOLTIP AS DATA, so their wording, order and action set can be tested without
 // launching Electron. `main.ts` maps each `action` to the one thing that row does.
 //
-// MINIMAL TRAY (local-first architecture, 2026-12-17 §7): the top-level rows are exactly
+// MINIMAL TRAY + BREAK-GLASS (local-first architecture, 2026-12-17 §7; hardening A1, 2026-12-27):
+// the top-level rows are exactly
 //   Open Summrise · New ▸ (New Terminal, New SSH Connection…, New Serial Connection…, New Browser
-//   Session…) · Check for updates… · Quit Summrise
+//   Session…) · Stop AI Work · Resume AI Work · Check for updates… · Quit Summrise
+// The two break-glass rows call the local operator routes (stop all AI work / resume it) and are
+// the only AI controls outside the read-only workbench; they carry no system-wide hotkey.
 // The tray icon's click and the Open Summrise row focus the local-page window; the four Session rows
 // are the desktop's shortcut table (the same ids/labels `src/app-menu.ts` installs) and each delivers
 // one session deep link to the main window.
@@ -53,6 +56,9 @@ function trayMenuRows() {
         { label: "New Browser Session\u2026", action: "new-browser" },
       ],
     },
+    { type: "separator" },
+    { label: "Stop AI Work", action: "stop-ai" },
+    { label: "Resume AI Work", action: "resume-ai" },
     { type: "separator" },
     { label: "Check for updates\u2026", action: "update" },
     { type: "separator" },

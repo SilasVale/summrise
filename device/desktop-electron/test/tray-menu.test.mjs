@@ -16,17 +16,17 @@ const { sections } = require("../src/app-menu.js");
 
 const topRows = (rows) => rows.filter((row) => row.type !== "separator");
 
-test("the tray is minimal: Open Summrise, New ▸, Check for updates…, Quit Summrise", () => {
+test("the tray is minimal plus break-glass: Open Summrise, New ▸, Stop/Resume AI Work, Check for updates…, Quit Summrise", () => {
   const rows = trayMenuRows();
   assert.deepEqual(
     topRows(rows).map((row) => row.label),
-    ["Open Summrise", "New", "Check for updates\u2026", "Quit Summrise"],
-    "top-level rows exactly: Open Summrise · New ▸ · Check for updates… · Quit Summrise",
+    ["Open Summrise", "New", "Stop AI Work", "Resume AI Work", "Check for updates\u2026", "Quit Summrise"],
+    "top-level rows exactly: Open Summrise · New ▸ · Stop AI Work · Resume AI Work · Check for updates… · Quit Summrise",
   );
   assert.deepEqual(
     topRows(rows).map((row) => row.action ?? "submenu"),
-    ["open", "submenu", "update", "quit"],
-    "the top-level actions are focus-the-window, the New submenu, the update dialog and quit",
+    ["open", "submenu", "stop-ai", "resume-ai", "update", "quit"],
+    "the top-level actions are focus-the-window, the New submenu, the two break-glass AI actions, the update dialog and quit",
   );
   const submenu = rows.find((row) => row.label === "New").submenu;
   assert.deepEqual(
@@ -40,6 +40,27 @@ test("the tray is minimal: Open Summrise, New ▸, Check for updates…, Quit Su
     sections().find((section) => section.label === "Session").rows.map((row) => ({ label: row.label, action: row.action })),
     "the tray's New ▸ submenu is the same four Session rows the application menu installs",
   );
+});
+
+test("the break-glass section sits between New and Check for updates: Stop AI Work then Resume AI Work", () => {
+  const rows = trayMenuRows();
+  assert.deepEqual(
+    rows.map((row) => row.label ?? "---"),
+    [
+      "Open Summrise", "---", "New", "---",
+      "Stop AI Work", "Resume AI Work", "---",
+      "Check for updates\u2026", "---", "Quit Summrise",
+    ],
+    "the break-glass rows are one section between New ▸ and Check for updates…, with separators around it",
+  );
+  const stop = rows.find((row) => row.action === "stop-ai");
+  const resume = rows.find((row) => row.action === "resume-ai");
+  assert.equal(stop.label, "Stop AI Work");
+  assert.equal(resume.label, "Resume AI Work");
+  assert.ok(rows.indexOf(stop) < rows.indexOf(resume), "Stop AI Work is above Resume AI Work");
+  assert.ok(rows.indexOf(resume) < rows.findIndex((row) => row.action === "update"), "both sit before Check for updates…");
+  assert.ok(rows.indexOf(resume) < rows.findIndex((row) => row.action === "quit"), "both sit before Quit Summrise");
+  assert.equal(rows.some((row) => row.enabled === false), false, "the break-glass rows are enabled");
 });
 
 test("every old tray row is gone, not merely hidden", () => {
@@ -59,9 +80,9 @@ test("every old tray row is gone, not merely hidden", () => {
   assert.equal(rows.some((row) => row.enabled === false), false, "no disabled status/version rows remain");
 });
 
-test("the actions the desktop host must implement are exactly the tray's seven", () => {
+test("the actions the desktop host must implement are exactly the tray's nine", () => {
   const actions = trayMenuRows().flatMap((row) => (row.submenu || [row]).map((r) => r.action)).filter(Boolean);
-  assert.deepEqual(actions, ["open", "new-pty", "new-ssh", "new-serial", "new-browser", "update", "quit"]);
+  assert.deepEqual(actions, ["open", "new-pty", "new-ssh", "new-serial", "new-browser", "stop-ai", "resume-ai", "update", "quit"]);
 });
 
 test("the tooltip carries Summrise version · Local/Group · state", () => {

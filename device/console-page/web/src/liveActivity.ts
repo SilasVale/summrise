@@ -390,9 +390,16 @@ export type EventSourceLike = {
 
 export type EventSourceFactory = (url: string) => EventSourceLike;
 
-/** The route the console serves. */
+/**
+ * The route the console serves.
+ *
+ * The page has no approval card, so it declares that on its one `/events` connection:
+ * `approval_ui=0`. The backend treats an absent flag as approval-capable for legacy pages and
+ * API-driven tests; this page's explicit `0` makes an ask-policy call fail fast with
+ * `approval_unavailable` instead of parking a pending approval nobody here can decide.
+ */
 export function liveActivityPath(): string {
-  return "/events";
+  return "/events?approval_ui=0";
 }
 
 /** `EventSource` where the page has one; jsdom has none, which is why the caller can fall back. */

@@ -155,7 +155,21 @@ impl OperatorState {
         audit: Arc<Audit>,
         bus: Option<Arc<summrise_bus::Bus>>,
     ) -> presence::PageViewerGuard {
-        presence::PageViewerGuard::new(Arc::clone(self), audit, bus)
+        self.enter_page_viewer_with(audit, bus, true)
+    }
+
+    /// Register one active local `/events` SSE viewer with its approval capability (`false` for
+    /// the 2.2.14+ read-only workbench, which has no approval card; `true` for a legacy
+    /// approval-capable page or API/test caller). The guard's drop decrements the matching count;
+    /// when the last approval-capable connection closes, pending approvals are cancelled
+    /// (`page_closed`) and their transitions are audited and published.
+    pub(crate) fn enter_page_viewer_with(
+        self: &Arc<Self>,
+        audit: Arc<Audit>,
+        bus: Option<Arc<summrise_bus::Bus>>,
+        approval_capable: bool,
+    ) -> presence::PageViewerGuard {
+        presence::PageViewerGuard::new(Arc::clone(self), audit, bus, approval_capable)
     }
 
     pub(crate) fn device_id(&self) -> &str {

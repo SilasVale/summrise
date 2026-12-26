@@ -397,6 +397,114 @@ describe("DAccess: confirmation policy editor with revision CAS", () => {
   });
 });
 
+describe("DAccess: confirmation policy warning for the approval-less workbench", () => {
+  const warning = () => document.querySelector("[data-lf-policy-approval-unavailable]");
+
+  it("warns when the default ask_tools list is non-empty, and keeps the editor usable", async () => {
+    const { fetchFn } = mockFetch(baseRoutes());
+    renderAccess({ fetchFn });
+    await waitFor(() => expect(warning()).toBeTruthy());
+    const text = warning()!.textContent ?? "";
+    for (const needle of [
+      "本界面的 AI 工作台没有逐次确认入口",
+      "ask_tools",
+      "browser_actions",
+      "allow",
+      "approval_unavailable",
+      "不会等待或留下待确认项",
+      "策略编辑器保留以兼容旧版本与 API"
+    ]) {
+      expect(text, needle).toContain(needle);
+    }
+    // The editor stays functional for compatibility: changing the draft still enables Save.
+    fireEvent.click(document.querySelector('[data-lf-policy-tool="host.restart"] input')!);
+    expect((document.querySelector("[data-lf-policy-save]") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("warns for browser actions other than allow (ask and inherit) with an empty ask_tools list", async () => {
+    for (const browserActions of ["ask", "inherit"] as const) {
+      const routes: Route[] = [
+        {
+          method: "GET",
+          match: "/api/local/approvals/policy",
+          ...policyOk(
+            200,
+            policyDoc({
+              default: { ask_tools: [], browser_actions: browserActions },
+              clients: { "token:tok1": { ask_tools: [], browser_actions: "allow", label: "laptop-agent" } }
+            })
+          )
+        },
+        ...baseRoutes().filter((route) => !(route.method === "GET" && route.match === "/api/local/approvals/policy"))
+      ];
+      const { fetchFn } = mockFetch(routes);
+      renderAccess({ fetchFn });
+      await waitFor(() => expect(warning()).toBeTruthy());
+      expect(warning()!.textContent ?? "").toContain("approval_unavailable");
+      cleanup();
+    }
+  });
+
+  it("stays quiet for the supported default and warns for the current edited or overridden scope", async () => {
+    const routes: Route[] = [
+      {
+        method: "GET",
+        match: "/api/local/approvals/policy",
+        ...policyOk(
+          200,
+          policyDoc({
+            default: { ask_tools: [], browser_actions: "allow" },
+            clients: { "token:tok1": { ask_tools: [], browser_actions: "ask", label: "laptop-agent" } }
+          })
+        )
+      },
+      ...baseRoutes().filter((route) => !(route.method === "GET" && route.match === "/api/local/approvals/policy"))
+    ];
+    const { fetchFn } = mockFetch(routes);
+    renderAccess({ fetchFn });
+    await waitFor(() => expect(document.querySelector('[data-lf-policy-tool="terminal.write"] input')).toBeTruthy());
+    expect(warning()).toBeNull();
+
+    // Editing the default scope into a risky draft warns immediately and clears when reverted.
+    fireEvent.click(document.querySelector('[data-lf-policy-tool="terminal.write"] input')!);
+    await waitFor(() => expect(warning()).toBeTruthy());
+    fireEvent.click(document.querySelector('[data-lf-policy-tool="terminal.write"] input')!);
+    await waitFor(() => expect(warning()).toBeNull());
+
+    // The current scope's saved override asks even though the default is safe.
+    fireEvent.click(document.querySelector('[data-lf-policy-scope="token:tok1"]')!);
+    await waitFor(() => expect(warning()).toBeTruthy());
+    expect(warning()!.textContent ?? "").toContain("approval_unavailable");
+
+    // Switching back to the safe default hides it again.
+    fireEvent.click(document.querySelector('[data-lf-policy-scope="default"]')!);
+    await waitFor(() => expect(warning()).toBeNull());
+  });
+
+  it("renders the warning in English with the technical nouns preserved", async () => {
+    resetLocaleForTest("en");
+    try {
+      const { fetchFn } = mockFetch(baseRoutes());
+      renderAccess({ fetchFn });
+      await waitFor(() => expect(warning()).toBeTruthy());
+      const text = warning()!.textContent ?? "";
+      for (const needle of [
+        "no approval card",
+        "fail immediately with approval_unavailable",
+        "ask_tools",
+        "browser_actions",
+        "allow",
+        "compatibility"
+      ]) {
+        expect(text, needle).toContain(needle);
+      }
+      expect(text).not.toMatch(/[\u4e00-\u9fff]/);
+    } finally {
+      resetLocaleForTest("zh");
+    }
+  });
+});
+
 describe("DAccess: pending approvals and history", () => {
   it("shows pending approvals from event state, recent decisions from the bounded read, and merges without clobbering events", async () => {
     const pending = [approval({ approvalId: "apr_live" })];
@@ -918,13 +1026,13 @@ describe("DAccess: token tool-scope visibility", () => {
   it("shows the tool count and warns about a stale scope with missing and extra tools", async () => {
     const scopedDoc = {
       ...tokenDoc,
-      default_tool_count: 60,
+      default_tool_count: 57,
       tokens: [
         {
           ...tokenDoc.tokens[0],
           tools: ["files.read", "txn.begin"],
-          tool_count: 57,
-          default_tool_count: 60,
+          tool_count: 54,
+          default_tool_count: 57,
           missing_tools: ["task.begin", "browser.click"],
           extra_tools: ["txn.begin"],
           scope_stale: true
@@ -940,7 +1048,7 @@ describe("DAccess: token tool-scope visibility", () => {
     const { fetchFn } = mockFetch(routes);
     renderAccess({ fetchFn });
     await waitFor(() => expect(document.querySelector('[data-lf-token-row="tok1"]')).toBeTruthy());
-    expect(document.querySelector("[data-lf-token-scope]")?.textContent).toContain("57 / 60");
+    expect(document.querySelector("[data-lf-token-scope]")?.textContent).toContain("54 / 57");
     const warning = document.querySelector('[data-lf-token-scope-warning="tok1"]');
     expect(warning?.textContent).toContain("缺少 2 个工具");
     expect(warning?.textContent).toContain("task.begin");

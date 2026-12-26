@@ -31,8 +31,18 @@ class FakeSource implements EventSourceLike {
 const line = (ts: number, sentence: string) => ({ ts_ms: ts, kind: "mcp", status: 200, ok: true, sentence });
 
 describe("the live activity stream", () => {
-  it("opens the console's route", () => {
-    expect(liveActivityPath()).toBe("/events");
+  it("opens the console's route and declares that this page has no approval surface", () => {
+    // A2: the page renders no approval card, so its one viewer connection declares approval_ui=0;
+    // an ask-policy call then fails fast with approval_unavailable instead of parking.
+    expect(liveActivityPath()).toBe("/events?approval_ui=0");
+    const opened: string[] = [];
+    const handlers = { snapshot: vi.fn(), activity: vi.fn(), lagged: vi.fn(), error: vi.fn() };
+    const feed = openLiveActivity(handlers, (url) => {
+      opened.push(url);
+      return new FakeSource(url);
+    });
+    expect(opened).toEqual(["/events?approval_ui=0"]);
+    feed?.close();
   });
 
   it("replaces the list with each snapshot", () => {

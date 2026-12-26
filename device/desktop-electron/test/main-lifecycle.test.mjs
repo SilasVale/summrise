@@ -406,8 +406,8 @@ test("the shortcut menu is installed once and every row reaches its dispatch", a
   const installed = f.events.filter(e => e.kind === "application-menu");
   assert.equal(installed.length, 1, "the application menu is installed exactly once");
   const template = installed[0].template;
-  assert.deepEqual(template.map(section => section.label), ["Session", "Window", "Help"], "the installed menu is the shortcut table plus Help");
-  assert.equal(template.reduce((n, section) => n + section.submenu.length, 0), 13, "all ten shortcut rows plus three Help rows are installed");
+  assert.deepEqual(template.map(section => section.label), ["Session", "Window", "AI", "Help"], "the installed menu is the shortcut table plus AI and Help");
+  assert.equal(template.reduce((n, section) => n + section.submenu.length, 0), 15, "all ten shortcut rows plus two AI rows and three Help rows are installed");
   const main = windowOptions(f, "Summrise");
   assert.ok(main, "the main window is created");
   await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "http://127.0.0.1:7737/"));
@@ -812,10 +812,10 @@ test("tray_is_minimal_uses_the_new_icon_and_carries_version_Local_state_in_its_t
   assert.match(String(main.options.icon), /icon\.png$/, "the main window icon is icon.png");
   const host = windowOptions(f, "Summrise Browser");
   assert.match(String(host.options.icon), /icon\.png$/, "the host window icon is icon.png");
-  // Tray rows: Open Summrise · New ▸ · Check for updates… · Quit Summrise (nothing else).
+  // Tray rows: Open Summrise · New ▸ · Stop AI Work · Resume AI Work · Check for updates… · Quit Summrise.
   const menu = f.events.filter(e => e.kind === "tray-menu").at(-1).menu;
   const top = menu.filter(row => row.type !== "separator");
-  assert.deepEqual(top.map(row => row.label), ["Open Summrise", "New", "Check for updates\u2026", "Quit Summrise"]);
+  assert.deepEqual(top.map(row => row.label), ["Open Summrise", "New", "Stop AI Work", "Resume AI Work", "Check for updates\u2026", "Quit Summrise"]);
   assert.deepEqual(top.find(row => row.label === "New").submenu.map(row => row.label),
     ["New Terminal", "New SSH Connection\u2026", "New Serial Connection\u2026", "New Browser Session\u2026"]);
   // The tooltip carries version · Local · state; the old status row is gone from the menu.
@@ -843,6 +843,118 @@ test("tray_is_minimal_uses_the_new_icon_and_carries_version_Local_state_in_its_t
   assert.equal(f.events.some(e => e.kind === "external"), false, "the tray never opens the system browser");
   f.send("quit");
   await f.until(es => es.some(e => e.kind === "allowed-exit"));
+});
+
+// ── BREAK-GLASS AI CONTROL (hardening A1) ───────────────────────────────────────────────────────
+// The read-only workbench renders no pause/resume control. The tray and the application menu's AI
+// section call the local operator routes on this machine's loopback origin: Stop AI Work POSTs
+// /api/local/operator/stop, Resume AI Work POSTs /api/local/operator/pause {scope:"all",paused:false}.
+// Both carry the local Origin header and no bearer, and every click ends in a visible dialog.
+test("break-glass tray and menu rows stop and resume AI work through the local operator routes", async t => {
+  const f = await start(t, {
+    operator: {
+      stopBody: { v: 1, ok: true, scope: "all", paused: true, changed: true, operator_paused: true, revision: 3, approvals_cancelled: 1, calls_cancelled: 2, at_ms: 10 },
+      pauseBody: { v: 1, ok: true, scope: "all", paused: false, changed: true, operator_paused: false, revision: 4, approvals_cancelled: 0, at_ms: 11 },
+    },
+  });
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray-menu"));
+  const operatorRequests = () => f.events.filter(e => e.kind === "operator-request");
+  const dialogs = () => f.events.filter(e => e.kind === "dialog");
+
+  // Tray: Stop AI Work.
+  f.send("tray-click", { label: "Stop AI Work" });
+  await f.until(es => es.some(e => e.kind === "operator-request" && e.route === "stop"));
+  await f.until(es => es.some(e => e.kind === "dialog"));
+  const stop = operatorRequests().find(e => e.route === "stop");
+  assert.equal(stop.url, "http://127.0.0.1:7737/api/local/operator/stop");
+  assert.equal(stop.method, "POST");
+  assert.equal(stop.headers.origin, "http://127.0.0.1:7737", "the local Origin header passes the same-origin gate");
+  assert.equal(stop.headers["content-type"], "application/json");
+  assert.equal(stop.headers.authorization, undefined, "the operator route needs no bearer token");
+  assert.equal(stop.body, "{}");
+  const stopped = dialogs().at(-1);
+  assert.equal(stopped.type, "info");
+  assert.equal(stopped.message, "AI work stopped — 2 calls cancelled");
+  assert.match(stopped.detail, /Cancelled 1 pending approval\./);
+  assert.match(stopped.detail, /Resume AI Work/);
+
+  // Application menu: Resume AI Work.
+  f.send("menu-click", { id: "resume-ai" });
+  await f.until(es => es.some(e => e.kind === "operator-request" && e.route === "pause"));
+  await f.until(es => es.filter(e => e.kind === "dialog").length >= 2);
+  const resume = operatorRequests().find(e => e.route === "pause");
+  assert.equal(resume.url, "http://127.0.0.1:7737/api/local/operator/pause");
+  assert.equal(resume.method, "POST");
+  assert.equal(resume.headers.origin, "http://127.0.0.1:7737");
+  assert.equal(resume.headers["content-type"], "application/json");
+  assert.equal(resume.headers.authorization, undefined);
+  assert.equal(resume.body, JSON.stringify({ scope: "all", paused: false }));
+  const resumed = dialogs().at(-1);
+  assert.equal(resumed.type, "info");
+  assert.equal(resumed.message, "AI work resumed");
+
+  // Application menu: Stop AI Work; tray: Resume AI Work.
+  f.send("menu-click", { id: "stop-ai" });
+  await f.until(es => es.filter(e => e.kind === "operator-request" && e.route === "stop").length >= 2);
+  await f.until(es => es.filter(e => e.kind === "dialog").length >= 3);
+  assert.equal(dialogs().at(-1).message, "AI work stopped — 2 calls cancelled");
+  f.send("tray-click", { label: "Resume AI Work" });
+  await f.until(es => es.filter(e => e.kind === "operator-request" && e.route === "pause").length >= 2);
+  await f.until(es => es.filter(e => e.kind === "dialog").length >= 4);
+  assert.equal(dialogs().at(-1).message, "AI work resumed");
+  assert.equal(operatorRequests().length, 4, "two stops and two resumes, one request per click");
+
+  f.send("quit");
+  await f.until(es => es.some(e => e.kind === "allowed-exit"));
+});
+
+test("break-glass HTTP failure is a visible error dialog with a retry hint", async t => {
+  const f = await start(t, {
+    operator: {
+      status: 503,
+      stopBody: { error: { code: "audit_unavailable", message: "the audit log is not writable" } },
+    },
+  });
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray-menu"));
+  f.send("tray-click", { label: "Stop AI Work" });
+  await f.until(es => es.some(e => e.kind === "dialog"));
+  const failed = f.events.filter(e => e.kind === "dialog").at(-1);
+  assert.equal(failed.type, "error");
+  assert.equal(failed.message, "Could not stop AI work");
+  assert.match(failed.detail, /HTTP 503 audit_unavailable: the audit log is not writable/);
+  assert.match(failed.detail, /Retry from the tray, or run scripts\/operator-stop stop --port 7737\./);
+  f.send("quit");
+  await f.until(es => es.some(e => e.kind === "allowed-exit"));
+});
+
+test("break-glass transport failure and timeout are visible error dialogs", async t => {
+  const unreachable = await start(t, { operator: { throw: "connect ECONNREFUSED 127.0.0.1:7737" } });
+  unreachable.send("ready");
+  await unreachable.until(es => es.some(e => e.kind === "tray-menu"));
+  unreachable.send("tray-click", { label: "Resume AI Work" });
+  await unreachable.until(es => es.some(e => e.kind === "dialog"));
+  const down = unreachable.events.filter(e => e.kind === "dialog").at(-1);
+  assert.equal(down.type, "error");
+  assert.equal(down.message, "Could not resume AI work");
+  assert.match(down.detail, /could not reach http:\/\/127\.0\.0\.1:7737/);
+  assert.match(down.detail, /Retry from the tray, or run scripts\/operator-stop resume --port 7737\./);
+  unreachable.send("quit");
+  await unreachable.until(es => es.some(e => e.kind === "allowed-exit"));
+
+  const hung = await start(t, { operator: { hang: true } });
+  hung.send("ready");
+  await hung.until(es => es.some(e => e.kind === "tray-menu"));
+  hung.send("tray-click", { label: "Stop AI Work" });
+  await hung.until(es => es.some(e => e.kind === "dialog"));
+  const timeout = hung.events.filter(e => e.kind === "dialog").at(-1);
+  assert.equal(timeout.type, "error");
+  assert.equal(timeout.message, "Could not stop AI work");
+  assert.match(timeout.detail, /no answer within 5 s/);
+  assert.match(timeout.detail, /Retry from the tray/);
+  hung.send("quit");
+  await hung.until(es => es.some(e => e.kind === "allowed-exit"));
 });
 
 test("the_desktop_runtime_carries_no_public_console_origin_or_hub_entry_precedence", () => {

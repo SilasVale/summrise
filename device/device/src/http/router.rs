@@ -253,6 +253,8 @@ pub(super) fn router_with_browser(
         // actions. All are loopback + same-origin local-page routes; no group route mirrors them.
         .route("/api/local/operator", get(operator::operator_snapshot))
         .route("/api/local/operator/pause", post(operator::operator_pause))
+        // Break-glass stop: pause all AI work, cancel pending approvals and every in-flight call.
+        .route("/api/local/operator/stop", post(operator::operator_stop))
         .route(
             "/api/local/operator/calls/:trace/cancel",
             post(operator::operator_cancel_call),

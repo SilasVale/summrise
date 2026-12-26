@@ -12,11 +12,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::{now_ms, wait_healthy, Config, Version, CANDIDATE_HEALTH_TIMEOUT};
 
-/// The files under `<data>` that the **running app owns**, which a candidate probe must not copy.
+/// The entries under `<data>` that a **running process owns**, which a candidate probe must not
+/// copy.
 ///
 /// The probe gives a candidate a private copy of the data directory so it can start on a scratch
-/// port without touching the live tree. Four entries must stay behind, because they describe or
-/// belong to the process that is still serving — copying them either cannot work or would make the
+/// port without touching the live tree. Five entries must stay behind, because they describe or
+/// belong to a process that is still serving — copying them either cannot work or would make the
 /// candidate believe it inherited the live app's identity:
 ///
 /// - `device.lock` — `device/device/src/lock.rs` (`LOCK_FILE`). The serving app opens it and holds
@@ -27,7 +28,6 @@ use crate::{now_ms, wait_healthy, Config, Version, CANDIDATE_HEALTH_TIMEOUT};
 /// - `device.pid` — `device/device/src/lock.rs` (`PID_FILE`). It names the process holding the lock.
 ///   A copy would claim the live app's pid for a candidate that is a different process, so a refusal
 ///   or a diagnostic would name the wrong one. The candidate writes its own when it takes its lock.
-/// - `device.port` — `device/device/src/main.rs` writes it after binding. It is the one source the
 /// - `device.port` — `device/device/src/main.rs` writes it after binding. It is the discovery file
 ///   the tray and browser helper read to find the **live** app's port; the candidate binds a scratch
 ///   port and writes its own, so a copy would be a stale fact about another process (and the
@@ -35,12 +35,23 @@ use crate::{now_ms, wait_healthy, Config, Version, CANDIDATE_HEALTH_TIMEOUT};
 /// - `restarts.jsonl` — `device/device/src/restarts.rs` (`FILE`). It is the serving app's boot
 ///   journal, rewritten at every boot. Copying it would give the candidate boot records from another
 ///   process (with the live app's pids and versions); the candidate starts with its own journal.
+/// - `chrome-profile` — the running browser engine's profile directory (`device/device/src/
+///   capabilities/browser.rs`; `chrome-headless-shell.exe` holds Windows mandatory locks on files
+///   such as `Default/Cookies` while it serves). Copying it fails an upgrade with `os error 32`
+///   even though a candidate probe only needs to answer health; the candidate creates its own
+///   profile lazily and never uses the live profile during the probe. Skipping the whole directory
+///   also keeps a multi-hundred-megabyte profile out of the temporary copy.
 ///
 /// Only entries at the root of `<data>` are skipped: the same names deeper in the tree belong to a
-/// plugin or a workspace, not to the app. The list is the one place these four names are spelled;
+/// plugin or a workspace, not to the app. The list is the one place these five names are spelled;
 /// the probe copy and its tests both read it.
-pub const RUNNING_APP_FILES: [&str; 4] =
-    ["device.lock", "device.pid", "device.port", "restarts.jsonl"];
+pub const RUNNING_APP_FILES: [&str; 5] = [
+    "device.lock",
+    "device.pid",
+    "device.port",
+    "restarts.jsonl",
+    "chrome-profile",
+];
 
 /// Whether `name` is a data-directory entry owned by the running app ([`RUNNING_APP_FILES`]).
 pub fn is_running_app_file(name: &std::ffi::OsStr) -> bool {

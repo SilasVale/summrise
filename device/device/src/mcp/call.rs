@@ -135,10 +135,10 @@ impl DeviceServer {
         // (`Caller::Owner`) and the token-holding `/mcp/all` target (`Caller::Console`/`Direct`
         // with a fleet token). The local page (`Caller::Panel`) and every legacy/grant/principal
         // door keep the raw capability answers; the page's Screen/Browser/Files parsers are
-        // unchanged. The internal legacy transaction machinery and `browser.cast` are refused to
-        // AI callers here — before any transaction/task/audit side effect — even though no AI
-        // profile advertises them (profiles filter `tools/list`, this enforces the never-callable
-        // part of the contract).
+        // unchanged. The internal/operator-only tools (`txn.*`, `browser.cast` and the
+        // operator-only `plugins.add`/`remove`/`restart`) are refused to AI callers here — before
+        // any transaction/task/audit side effect — even though no AI profile advertises them
+        // (profiles filter `tools/list`, this enforces the never-callable part of the contract).
         let ai_key = self.ai_client_key(caller);
         let ai_door = ai_key.is_some();
         // The stateful `/mcp` door (`Caller::Owner`) is checked at its protocol entry

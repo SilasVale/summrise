@@ -206,13 +206,27 @@ async fn a_console_token_must_name_the_plugin_tool_and_an_unknown_plugin_tool_is
         .any(|line| { line["event"] == "end" && line["error_kind"] == "unknown_tool" }));
 }
 #[tokio::test]
-async fn plugins_add_list_inspect_logs_and_remove_are_the_same_tools_over_the_endpoint() {
+async fn page_plugin_install_list_restart_logs_and_remove_are_the_same_tools_over_the_endpoint() {
     let (server, _config, dir) = console_server("mcp-plugins-tools");
     let launcher = crate::plugins::test_support::ScriptedLauncher::hello();
     let host = crate::plugins::test_support::host(&dir, Arc::clone(&launcher));
     let server = server.with_plugins(Arc::new(host));
     let source = crate::plugins::test_support::plugin_dir(&dir, "hello");
-    let txn = fixture_txn(&server);
+    // The page bridge (`/api/local/mcp`) is `Caller::Panel`: it opens its own work transaction and
+    // keeps the operator-only plugin mutations that no AI profile advertises.
+    let txn = server
+        .txns()
+        .begin(
+            summrise_core::Holder::panel(),
+            "page plugin management",
+            None,
+            None,
+            crate::http::now_ms(),
+        )
+        .expect("the page opens a work transaction")
+        .id()
+        .as_str()
+        .to_owned();
 
     let call = |id: u64, name: &'static str, arguments: Value| {
         json!({
@@ -231,7 +245,7 @@ async fn plugins_add_list_inspect_logs_and_remove_are_the_same_tools_over_the_en
                 "plugins.inspect",
                 json!({ "path": source.display().to_string() }),
             ),
-            Caller::Owner,
+            Caller::Panel,
         )
         .await;
     assert_eq!(reply["result"]["isError"], false, "{reply}");
@@ -251,7 +265,7 @@ async fn plugins_add_list_inspect_logs_and_remove_are_the_same_tools_over_the_en
                 "plugins.add",
                 json!({ "path": source.display().to_string(), "txn": txn }),
             ),
-            Caller::Owner,
+            Caller::Panel,
         )
         .await;
     assert_eq!(reply["result"]["isError"], false, "{reply}");
@@ -261,20 +275,35 @@ async fn plugins_add_list_inspect_logs_and_remove_are_the_same_tools_over_the_en
     assert_eq!(added["plugin"]["state"], "running");
 
     let reply = server
-        .handle(&call(22, "plugins.list", json!({})), Caller::Owner)
+        .handle(&call(22, "plugins.list", json!({})), Caller::Panel)
         .await;
     let listed: Value = serde_json::from_str(text_of(&reply)).expect("JSON");
     assert_eq!(listed[0]["namespace"], "hello");
     assert_eq!(listed[0]["tools"], 1);
 
+    // Restart stops and starts it again; the page keeps this operator-only mutation.
     let reply = server
         .handle(
             &call(
                 23,
+                "plugins.restart",
+                json!({ "namespace": "hello", "txn": txn }),
+            ),
+            Caller::Panel,
+        )
+        .await;
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let restarted: Value = serde_json::from_str(text_of(&reply)).expect("JSON");
+    assert_eq!(restarted["plugin"]["state"], "running", "{restarted}");
+
+    let reply = server
+        .handle(
+            &call(
+                24,
                 "plugins.logs",
                 json!({ "namespace": "hello", "lines": 10, "txn": txn }),
             ),
-            Caller::Owner,
+            Caller::Panel,
         )
         .await;
     let logged: Value = serde_json::from_str(text_of(&reply)).expect("JSON");
@@ -284,11 +313,11 @@ async fn plugins_add_list_inspect_logs_and_remove_are_the_same_tools_over_the_en
     let reply = server
         .handle(
             &call(
-                24,
+                25,
                 "plugins.remove",
                 json!({ "namespace": "hello", "txn": txn }),
             ),
-            Caller::Owner,
+            Caller::Panel,
         )
         .await;
     let removed: Value = serde_json::from_str(text_of(&reply)).expect("JSON");
@@ -302,11 +331,11 @@ async fn plugins_add_list_inspect_logs_and_remove_are_the_same_tools_over_the_en
     let reply = server
         .handle(
             &call(
-                25,
+                26,
                 "plugins.remove",
                 json!({ "namespace": "hello", "txn": txn }),
             ),
-            Caller::Owner,
+            Caller::Panel,
         )
         .await;
     assert_eq!(reply["result"]["isError"], true, "{reply}");
@@ -314,6 +343,178 @@ async fn plugins_add_list_inspect_logs_and_remove_are_the_same_tools_over_the_en
     assert_eq!(error["code"], "PLUGIN_NOT_FOUND");
     assert_eq!(error["action"], "plugins.list");
 }
+
+/// A3: plugin mutation is operator-only. Even a credential on the **full** profile cannot call
+/// `plugins.add`, `plugins.remove` or `plugins.restart` over an AI door: the fleet token is
+/// refused at the call gate with `-32602` before dispatch, the plugin host is untouched (nothing
+/// started, recorded or persisted), and the page bridge still installs, restarts and removes the
+/// plugin through the same tools.
+#[tokio::test]
+async fn full_ai_token_plugin_mutations_are_refused_without_side_effects_while_the_page_still_installs(
+) {
+    let (server, config, dir) = console_server("mcp-plugin-ai-refusal");
+    let launcher = crate::plugins::test_support::ScriptedLauncher::hello();
+    let host = crate::plugins::test_support::host(&dir, Arc::clone(&launcher));
+    let server = server.with_plugins(Arc::new(host));
+    let source = crate::plugins::test_support::plugin_dir(&dir, "hello");
+    let path = source.display().to_string();
+
+    // Put the fleet token's verified credential on the full profile: the richest AI surface.
+    let planned = server
+        .operator()
+        .access
+        .profiles
+        .plan_set("token:tok-ai", crate::operator::access::AiProfile::Full)
+        .expect("plan full");
+    server
+        .operator()
+        .access
+        .profiles
+        .commit(planned, 1_000)
+        .expect("commit full");
+    let caller_id = "ab".repeat(32);
+    let composite = format!("token:tok-ai:{caller_id}");
+    let scopes = vec!["*".to_owned()];
+    let ai = Caller::Console {
+        token_id: &composite,
+        scopes: &scopes,
+        allow_destructive: true,
+        arrival: Arrival::Mesh,
+        trace: None,
+    };
+
+    // The full AI profile keeps the plugin read/log tools and never advertises the mutations.
+    let listed = server
+        .handle(
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+            ai,
+        )
+        .await;
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("tools/list answers: {listed}"))
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("a name"))
+        .collect();
+    assert_eq!(
+        names.len(),
+        57,
+        "the full AI profile is 57 tools: {names:?}"
+    );
+    for kept in ["plugins.list", "plugins.inspect", "plugins.logs"] {
+        assert!(names.contains(&kept), "full keeps {kept}: {names:?}");
+    }
+    for hidden in ["plugins.add", "plugins.remove", "plugins.restart"] {
+        assert!(
+            !names.contains(&hidden),
+            "the full profile never advertises {hidden}: {names:?}"
+        );
+    }
+
+    for (name, arguments) in [
+        ("plugins.add", json!({ "path": path })),
+        ("plugins.remove", json!({ "namespace": "hello" })),
+        ("plugins.restart", json!({ "namespace": "hello" })),
+    ] {
+        let refused = call_as(&server, ai, name, arguments).await;
+        assert_eq!(
+            refused["error"]["code"], -32602,
+            "{name} is refused as invalid params at the AI door: {refused}"
+        );
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with(&format!(
+                    "{name}: this internal tool is not available to AI clients"
+                )),
+            "{refused}"
+        );
+        assert_eq!(
+            launcher.launches.load(Ordering::SeqCst),
+            0,
+            "{name} started nothing"
+        );
+        assert!(
+            server.plugins.list().await.is_empty(),
+            "{name} recorded no plugin"
+        );
+        assert!(
+            !config.data.join("plugins.json").exists(),
+            "{name} wrote no plugin registry"
+        );
+    }
+
+    // The local page's own door (`POST /api/local/mcp` = Caller::Panel) still performs all three
+    // operator-only mutations: install, restart and remove.
+    let txn = server
+        .txns()
+        .begin(
+            summrise_core::Holder::panel(),
+            "page plugin install",
+            None,
+            None,
+            crate::http::now_ms(),
+        )
+        .expect("the page opens a work transaction")
+        .id()
+        .as_str()
+        .to_owned();
+    let page_call = |id: u64, name: &'static str, arguments: Value| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        })
+    };
+
+    let added = server
+        .handle(
+            &page_call(2, "plugins.add", json!({ "path": path, "txn": txn })),
+            Caller::Panel,
+        )
+        .await;
+    assert_eq!(added["result"]["isError"], false, "{added}");
+    let added: Value = serde_json::from_str(text_of(&added)).expect("JSON");
+    assert_eq!(added["plugin"]["namespace"], "hello", "{added}");
+    assert_eq!(added["plugin"]["state"], "running", "{added}");
+    assert_eq!(launcher.launches.load(Ordering::SeqCst), 1);
+    assert_eq!(server.plugins.list().await.len(), 1);
+
+    let restarted = server
+        .handle(
+            &page_call(
+                3,
+                "plugins.restart",
+                json!({ "namespace": "hello", "txn": txn }),
+            ),
+            Caller::Panel,
+        )
+        .await;
+    assert_eq!(restarted["result"]["isError"], false, "{restarted}");
+    let restarted: Value = serde_json::from_str(text_of(&restarted)).expect("JSON");
+    assert_eq!(restarted["plugin"]["state"], "running", "{restarted}");
+
+    let removed = server
+        .handle(
+            &page_call(
+                4,
+                "plugins.remove",
+                json!({ "namespace": "hello", "txn": txn }),
+            ),
+            Caller::Panel,
+        )
+        .await;
+    assert_eq!(removed["result"]["isError"], false, "{removed}");
+    let removed: Value = serde_json::from_str(text_of(&removed)).expect("JSON");
+    assert_eq!(removed["plugin"]["state"], "stopped", "{removed}");
+    assert!(
+        server.plugins.list().await.is_empty(),
+        "the page removed the plugin record"
+    );
+}
+
 #[tokio::test]
 async fn the_server_loads_the_plugin_registry_from_config_data() {
     let (_server, config, dir) = console_server("mcp-plugin-registry-load");

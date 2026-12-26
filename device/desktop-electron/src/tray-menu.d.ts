@@ -1,6 +1,6 @@
 // The typed twin of `tray-menu.js` (hand-written CJS): the minimal tray's rows (Open Summrise ·
-// New ▸ session rows · Check for updates… · Quit Summrise) and the version · Local/Group · state
-// tooltip, so `main.ts` maps a tested table without Electron.
+// New ▸ session rows · Stop AI Work · Resume AI Work · Check for updates… · Quit Summrise) and the
+// version · Local/Group · state tooltip, so `main.ts` maps a tested table without Electron.
 export const TRAY_GROUP_LOCAL: string;
 export const TRAY_STATE_REMOVED: string;
 

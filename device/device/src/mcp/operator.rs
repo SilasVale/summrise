@@ -16,7 +16,7 @@ use super::{CallFailure, Caller, DeviceServer, TxnResolution};
 use crate::capabilities::terminal::SessionId;
 use crate::operator::approval::{
     self, ApprovalSpec, ApprovalState, ApprovalSubject, REASON_HANDED_OVER,
-    REASON_OPERATOR_CANCELLED, REASON_PAGE_CLOSED, REASON_TASK_ENDED,
+    REASON_OPERATOR_CANCELLED, REASON_TASK_ENDED,
 };
 use crate::operator::events::{self, EmittedRow};
 use crate::operator::inflight::InFlightSummary;
@@ -236,7 +236,7 @@ impl DeviceServer {
     }
 
     /// Write the audit/journal rows for approval transitions (expiry, cancellation, decision).
-    async fn emit_approval_changes(
+    pub(super) async fn emit_approval_changes(
         &self,
         changes: &[approval::ApprovalChange],
         now_ms: i64,
@@ -250,13 +250,13 @@ impl DeviceServer {
     }
 
     /// Write one operator audit row + journal event; answers whether the audit row is on disk.
-    async fn emit_operator(&self, row: EmittedRow, now_ms: i64) -> bool {
+    pub(super) async fn emit_operator(&self, row: EmittedRow, now_ms: i64) -> bool {
         events::emit(self.audit.as_ref(), self.bus.as_deref(), row, now_ms).await
     }
 
     /// Build one refusal pair (audit ask/deny + `call.denied` event) for a call refused by the
     /// pause or approval gate. `decision` is `"deny"` for pause, `"ask"` for approval outcomes.
-    async fn refuse_gate(
+    pub(super) async fn refuse_gate(
         &self,
         audit: &CallAudit<'_>,
         resolution: &TxnResolution,
@@ -488,7 +488,10 @@ impl DeviceServer {
 
     /// The approval/policy gate. A call whose authorization did not deny it either passes
     /// (`Allow`) or waits for one page decision (`Ask`). `Deny` is never reached here: the
-    /// authorization gate already refused it. Page calls are exempt.
+    /// authorization gate already refused it. Page calls are exempt. An Ask needs an
+    /// approval-capable `/events` viewer: no viewer refuses `approval_unavailable`/`page_absent`;
+    /// only no-approval viewers (the 2.2.14+ read-only workbench, `approval_ui=0`) refuse
+    /// `approval_unavailable`/`no_approval_surface` without creating a pending approval or waiting.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn policy_gate(
         &self,
@@ -536,6 +539,14 @@ impl DeviceServer {
                     json!({ "retryable": true, "retry_after_ms": 1000, "approval_required": false }),
                 )
                 .await);
+        }
+        // Approval capability: a connected no-approval workbench viewer (`approval_ui=0`) cannot
+        // decide an Ask; fail fast instead of parking a call nobody can answer until its TTL.
+        if let Some(refusal) = self
+            .no_approval_surface_refusal(audit, resolution, subject.clone())
+            .await
+        {
+            return Err(refusal);
         }
         let now_ms = crate::http::now_ms();
         let Some(expires_at_ms) = approval::ttl_expires_at(now_ms, call_deadline_ms) else {
@@ -637,27 +648,13 @@ impl DeviceServer {
                 )
                 .await);
         }
-        // Re-check presence after insert: a page that closed between the first check and the
-        // insert leaves a pending nobody can decide; cancel it immediately (no side effect).
-        if !self.operator.presence.is_present() {
-            let _ = self.operator.approvals.cancel(
-                &handle.approval_id,
-                REASON_PAGE_CLOSED,
-                crate::http::now_ms(),
-            );
-            self.operator.calls.clear_approval(audit.trace);
-            return Err(self
-                .refuse_gate(
-                    audit,
-                    resolution,
-                    subject,
-                    "ask",
-                    "approval_unavailable",
-                    "the local page closed before it could decide this call; nothing ran",
-                    "page_absent",
-                    json!({ "retryable": true, "retry_after_ms": 1000, "approval_required": false }),
-                )
-                .await);
+        // Re-check presence and capability after insert: a page that closed (or the last capable
+        // page closing while a no-approval viewer stays) cancels the pending before it can park.
+        if let Some(refusal) = self
+            .post_insert_surface_refusal(audit, resolution, subject.clone(), &handle.approval_id)
+            .await
+        {
+            return Err(refusal);
         }
         let outcome = self.wait_for_approval(audit, &mut handle, control).await;
         self.operator.calls.clear_approval(audit.trace);
@@ -2020,7 +2017,7 @@ fn in_flight_json(call: &InFlightSummary) -> Value {
     })
 }
 
-fn audit_unavailable_error() -> OperatorError {
+pub(super) fn audit_unavailable_error() -> OperatorError {
     OperatorError::new(
         503,
         "audit_unavailable",

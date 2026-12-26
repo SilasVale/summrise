@@ -383,6 +383,23 @@ pub(super) async fn operator_pause(
     }
 }
 
+/// `POST /api/local/operator/stop`: break-glass stop — pause all AI work, cancel every pending
+/// approval and every in-flight call, answer the counts, and stay idempotent. Resuming remains
+/// `POST /api/local/operator/pause {scope:"all", paused:false}`. Loopback + same-origin (the local
+/// browser gate on the route plus the loopback re-check here); no group or AI route mirrors it.
+pub(super) async fn operator_stop(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Response {
+    if let Some(refusal) = loopback_only(peer) {
+        return refusal;
+    }
+    match app.server.operator_stop().await {
+        Ok(value) => json_response(StatusCode::OK, value),
+        Err(error) => operator_error(error),
+    }
+}
+
 /// `POST /api/local/operator/calls/:trace/cancel`.
 pub(super) async fn operator_cancel_call(
     State(app): State<AppState>,

@@ -34,11 +34,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("useLocalFeed: one /events stream for lines and AI state", () => {
+describe("useLocalFeed: one /events?approval_ui=0 stream for lines and AI state", () => {
   it("opens exactly one EventSource and reduces task/call/approval frames from the same connection", () => {
     const { result } = renderHook(() => useLocalFeed(true));
     expect(FakeSource.instances).toHaveLength(1);
-    expect(FakeSource.instances[0]!.url).toBe("/events");
+    // A2: the page has no approval card, so its one stream declares approval_ui=0.
+    expect(FakeSource.instances[0]!.url).toBe("/events?approval_ui=0");
     const source = FakeSource.instances[0]!;
 
     act(() => {
@@ -90,6 +91,6 @@ describe("useLocalFeed: one /events stream for lines and AI state", () => {
       result.current.retry();
     });
     expect(FakeSource.instances).toHaveLength(2);
-    expect(FakeSource.instances[1]!.url).toBe("/events");
+    expect(FakeSource.instances[1]!.url).toBe("/events?approval_ui=0");
   });
 });

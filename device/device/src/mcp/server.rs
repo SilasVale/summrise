@@ -164,7 +164,9 @@ impl DeviceServer {
 
     /// The catalogue for one caller: registry tools filtered by that credential's AI profile
     /// (`core` default / `full`), then plugin tools (which are not in the pinned profile tables
-    /// and stay advertised). Non-AI/legacy doors keep the whole registry.
+    /// and stay advertised). Internal/operator-only built-ins (`txn.*`, `browser.cast`,
+    /// `plugins.add`/`remove`/`restart`) are in neither profile and never advertised to AI; the
+    /// page/legacy doors keep the whole registry.
     pub(crate) fn advertised_tools_for(&self, caller: Caller<'_>) -> Vec<Tool> {
         let mut tools = self.advertised_tools();
         if let Some(key) = self.ai_client_key(caller) {

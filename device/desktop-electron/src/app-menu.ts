@@ -6,10 +6,17 @@
 // each row performs — because the operator already knows those chords. The old wasm `appMenuJson`
 // command ids are NOT revived: these row ids are this table's ids.
 //
+// BREAK-GLASS AI ROWS (hardening A1, 2026-12-27): the AI section carries Stop AI Work / Resume AI
+// Work, the desktop's outside-the-workbench control of all AI work. They call the local operator
+// routes (`POST /api/local/operator/stop` and `POST /api/local/operator/pause {scope:"all",
+// paused:false}`) and carry no accelerator: stopping AI work is a deliberate click, not a chord
+// that can be pressed by accident. The read-only workbench renders no pause/resume control.
+//
 // HELP/ABOUT (local-first architecture, 2026-12-17 §7): the tray is minimal (Open Summrise · New ▸ ·
-// Check for updates… · Quit Summrise). About/version, diagnostics and the desktop data folder live
-// here in the application menu's Help section instead of as tray rows. The version is in the About
-// dialog; diagnostics copies the desktop facts; the data folder is opened, never written by this host.
+// Stop AI Work · Resume AI Work · Check for updates… · Quit Summrise). About/version, diagnostics
+// and the desktop data folder live here in the application menu's Help section instead of as tray
+// rows. The version is in the About dialog; diagnostics copies the desktop facts; the data folder
+// is opened, never written by this host.
 //
 // THE SHORTCUTS ARE APPLICATION ACCELERATORS, NOT SYSTEM-WIDE HOTKEYS. `main.ts` installs these as
 // `Menu.setApplicationMenu(Menu.buildFromTemplate(...))`, and each window hides the menu bar until
@@ -28,9 +35,14 @@ export type SessionAction = "new-pty" | "new-ssh" | "new-serial" | "new-browser"
 /** The Help rows moved out of the tray: About (with the version), diagnostics copy, data folder. */
 export type HelpAction = "about" | "diagnostics" | "logs";
 
+/** The break-glass AI rows (hardening A1): stop all AI work / resume it through the local operator
+ *  routes. No accelerator: these are deliberate clicks, not chords. */
+export type AiAction = "stop-ai" | "resume-ai";
+
 /** Every action a menu row performs. One row → one action; `dispatchMenu` is exhaustive over this. */
 export type MenuAction =
   | SessionAction
+  | AiAction
   | "close-window"
   | "reload"
   | "zoom-in"
@@ -84,6 +96,13 @@ const SECTIONS: readonly MenuSection[] = [
     ],
   },
   {
+    label: "AI",
+    rows: [
+      { id: "stop-ai", label: "Stop AI Work", action: "stop-ai" },
+      { id: "resume-ai", label: "Resume AI Work", action: "resume-ai" },
+    ],
+  },
+  {
     label: "Help",
     rows: [
       { id: "about", label: "About Summrise", action: "about" },
@@ -93,7 +112,7 @@ const SECTIONS: readonly MenuSection[] = [
   },
 ];
 
-/** The three sections, Session then Window then Help, in display order. */
+/** The four sections, Session then Window then AI then Help, in display order. */
 export function sections(): readonly MenuSection[] {
   return SECTIONS;
 }
@@ -112,9 +131,10 @@ export function steppedZoom(current: number, delta: number): number {
   return Math.min(Math.max(next, ZOOM_MIN), ZOOM_MAX);
 }
 
-/** The Electron menu template: the three sections as submenus whose rows dispatch their action once.
+/** The Electron menu template: the four sections as submenus whose rows dispatch their action once.
  *  `click` calls `dispatch(action)` with no arguments, so the caller owns what each action DOES (and
- *  `test/app-menu.test.mjs` can click every row without Electron). Help rows carry no accelerator. */
+ *  `test/app-menu.test.mjs` can click every row without Electron). AI and Help rows carry no
+ *  accelerator. */
 export function buildAppMenu(dispatch: (action: MenuAction) => void): MenuItemConstructorOptions[] {
   return SECTIONS.map((section) => ({
     label: section.label,

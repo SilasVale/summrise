@@ -92,9 +92,10 @@ impl ServerHandler for DeviceServer {
         let name = request.name.as_ref().to_owned();
         let arguments = request.arguments.unwrap_or_default();
         self.note_install_activity(self.session_client(), crate::http::now_ms());
-        // H2: the stateful `/mcp` door is the install-token AI door. Internal legacy machinery
-        // (`txn.*`, `browser.cast`) is never advertised here and is refused before any call,
-        // task, transaction or audit side effect. Raw/page/legacy doors keep the whole registry.
+        // H2: the stateful `/mcp` door is the install-token AI door. Internal/operator-only
+        // tools (`txn.*`, `browser.cast`, `plugins.add/remove/restart`) are never advertised here
+        // and are refused before any call, task, transaction or audit side effect. Raw/page/legacy
+        // doors keep the whole registry (the page still installs/stops plugins).
         let canonical = self.resolve_tool_name(&name);
         if crate::operator::access::AI_INTERNAL_TOOLS.contains(&canonical) {
             return Err(McpError::invalid_params(

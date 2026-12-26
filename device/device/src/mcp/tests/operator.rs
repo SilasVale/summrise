@@ -735,6 +735,93 @@ fn post_body(value: Value) -> String {
     value.to_string()
 }
 
+/// Wait until `GET /api/local/operator` reports the requested `page_present` value.
+async fn wait_page_present(base: &str, present: bool) {
+    for _ in 0..300 {
+        let (_, snapshot) = http_get(&format!("{base}/api/local/operator")).await;
+        if snapshot["page_present"] == json!(present) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("page_present never became {present}");
+}
+
+/// Wait until `GET /api/local/operator` reports exactly `viewers` open `/events` connections.
+async fn wait_page_viewers(base: &str, viewers: u64) {
+    for _ in 0..300 {
+        let (_, snapshot) = http_get(&format!("{base}/api/local/operator")).await;
+        if snapshot["page_viewers"] == json!(viewers) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("page_viewers never became {viewers}");
+}
+
+/// Wait until at least `count` pending approvals are listed on `GET /api/local/approvals`.
+async fn wait_http_pending(base: &str, count: usize) {
+    for _ in 0..400 {
+        let (status, list) = http_get(&format!("{base}/api/local/approvals")).await;
+        assert_eq!(status, 200, "{list}");
+        if list["pending"]
+            .as_array()
+            .is_some_and(|pending| pending.len() >= count)
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("expected {count} pending approvals");
+}
+
+/// Wait until at least `count` calls are listed in `GET /api/local/operator` `in_flight`.
+async fn wait_http_in_flight(base: &str, count: usize) {
+    for _ in 0..400 {
+        let (_, snapshot) = http_get(&format!("{base}/api/local/operator")).await;
+        if snapshot["in_flight"]
+            .as_array()
+            .is_some_and(|calls| calls.len() >= count)
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("expected {count} in-flight calls");
+}
+
+/// Wait until `GET /api/local/operator` lists an in-flight call for `tool`.
+async fn wait_http_in_flight_tool(base: &str, tool: &str) {
+    for _ in 0..400 {
+        let (_, snapshot) = http_get(&format!("{base}/api/local/operator")).await;
+        if snapshot["in_flight"]
+            .as_array()
+            .is_some_and(|calls| calls.iter().any(|call| call["tool"] == tool))
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("no in-flight call with tool `{tool}` appeared");
+}
+
+fn count_audit_event(config: &crate::config::Config, event: &str) -> usize {
+    audit_lines_of(config)
+        .iter()
+        .filter(|line| line["event"] == event)
+        .count()
+}
+
+async fn post_stop(base: &str, origin: &str) -> (u16, Value) {
+    // The CLI (`scripts/operator-stop`) posts a JSON object (`{}` or `{"reason":...}`).
+    http_post(
+        &format!("{base}/api/local/operator/stop"),
+        &[("origin", origin)],
+        "{}",
+    )
+    .await
+}
+
 #[tokio::test]
 async fn http_operator_routes_guard_security_policy_pause_sse_presence_and_decision() {
     let device = start("op-http-routes").await;
@@ -2134,4 +2221,649 @@ async fn operator_cancel_wakes_page_terminal_read_long_poll_and_end_succeeds() {
         end_started.elapsed() < std::time::Duration::from_secs(2),
         "operator end does not wait on a cancelled long poll: {ended}"
     );
+}
+
+// ── A2: approval capability of `/events` viewers (no silent park) ───────────────────────────
+
+#[tokio::test]
+async fn approval_gate_fails_fast_when_only_no_approval_viewers_are_present() {
+    let (server, config, _dir) = approval_server("op-no-approval-surface");
+    ask_for_runs_and_file_writes(&server);
+    let audit = server.audit.clone();
+
+    // The 2.2.14+ read-only workbench connects without an approval card: present, not capable.
+    let workbench = server
+        .operator()
+        .enter_page_viewer_with(audit.clone(), None, false);
+    assert!(server.operator().presence.is_present());
+    assert!(!server.operator().presence.approval_capable());
+
+    // An Ask fails fast with the named refusal: no pending approval, no requested row, no wait.
+    let started = std::time::Instant::now();
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        raw_tool(
+            &server,
+            1,
+            "files.write",
+            json!({ "path": "no-surface.txt", "content": "x" }),
+            None,
+            Caller::Owner,
+        ),
+    )
+    .await
+    .expect("the no-approval surface refuses immediately instead of parking");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "the refusal took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(code_of(&reply), "approval_unavailable", "{reply}");
+    let facts = &reply["result"]["structuredContent"];
+    assert_eq!(facts["cause"], "no_approval_surface", "{reply}");
+    assert_eq!(facts["retryable"], false, "{reply}");
+    assert_eq!(facts["approval_required"], false, "{reply}");
+    let message = facts["message"].as_str().unwrap_or("");
+    assert!(
+        message.contains("no approval card") && message.contains("ask_tools"),
+        "the refusal names the missing approval card and the policy to clear: {message}"
+    );
+    assert_eq!(
+        server.operator().approvals.pending_count(),
+        0,
+        "no pending approval is created"
+    );
+    assert!(!config.files_root.join("no-surface.txt").exists());
+    assert_eq!(
+        count_audit_event(&config, "approval.requested"),
+        0,
+        "no approval.requested row is audited"
+    );
+    assert_eq!(
+        server.operator().calls.count(),
+        0,
+        "the refused call left no in-flight entry"
+    );
+
+    // A legacy approval-capable viewer alongside the workbench restores the pending flow.
+    let legacy = server.operator().enter_page_viewer(audit.clone(), None);
+    assert!(server.operator().presence.approval_capable());
+    let server2 = server.clone();
+    let call = tokio::spawn(async move {
+        raw_tool(
+            &server2,
+            2,
+            "files.write",
+            json!({ "path": "legacy-with-workbench.txt", "content": "ok" }),
+            None,
+            Caller::Owner,
+        )
+        .await
+    });
+    wait_pending(&server, 1).await;
+    let pending = server.operator().approvals.list(None)["pending"][0].clone();
+    let approval_id = pending["approval_id"]
+        .as_str()
+        .expect("approval id")
+        .to_owned();
+    let claimed = server
+        .operator()
+        .approvals
+        .claim_decision(&approval_id, Decision::AllowOnce, now_ms())
+        .expect("decision accepted");
+    server
+        .operator()
+        .approvals
+        .finish_decision(&claimed, now_ms())
+        .expect("decision committed");
+    let reply = call.await.expect("call task joined");
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    assert!(config.files_root.join("legacy-with-workbench.txt").exists());
+    drop(legacy);
+    assert!(!server.operator().presence.approval_capable());
+
+    // A pending approval cannot be decided once the last approval-capable viewer closes, even
+    // though the workbench viewer keeps the page present: it cancels `page_closed` promptly.
+    let legacy = server.operator().enter_page_viewer(audit.clone(), None);
+    let server2 = server.clone();
+    let call = tokio::spawn(async move {
+        raw_tool(
+            &server2,
+            3,
+            "files.write",
+            json!({ "path": "pending-legacy-close.txt", "content": "x" }),
+            None,
+            Caller::Owner,
+        )
+        .await
+    });
+    wait_pending(&server, 1).await;
+    wait_audit_event(&config, "approval.requested", 2).await;
+    tokio::task::yield_now().await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    drop(legacy);
+    assert!(
+        server.operator().presence.is_present(),
+        "the no-approval workbench viewer is still present"
+    );
+    assert!(!server.operator().presence.approval_capable());
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(5), call)
+        .await
+        .expect("the pending cancels when the last capable viewer closes")
+        .expect("call task joined");
+    assert_eq!(code_of(&reply), "approval_cancelled", "{reply}");
+    assert_eq!(
+        reply["result"]["structuredContent"]["cause"], "page_closed",
+        "{reply}"
+    );
+    assert!(!config.files_root.join("pending-legacy-close.txt").exists());
+
+    // With only the no-approval workbench viewer remaining, the next Ask fails fast again.
+    let reply = raw_tool(
+        &server,
+        4,
+        "files.write",
+        json!({ "path": "after-legacy.txt", "content": "x" }),
+        None,
+        Caller::Owner,
+    )
+    .await;
+    assert_eq!(code_of(&reply), "approval_unavailable", "{reply}");
+    assert_eq!(
+        reply["result"]["structuredContent"]["cause"], "no_approval_surface",
+        "{reply}"
+    );
+    assert_eq!(server.operator().approvals.pending_count(), 0);
+    assert!(!config.files_root.join("after-legacy.txt").exists());
+    drop(workbench);
+    assert!(!server.operator().presence.is_present());
+}
+
+#[tokio::test]
+async fn events_approval_ui_zero_is_present_but_not_approval_capable_and_legacy_stays_capable() {
+    let device = start("op-events-approval-ui").await;
+    let base = device_base(&device);
+    let origin = device_origin(&device);
+
+    // Ask policy for files.write only (reads and runs.exec stay allowed).
+    let (status, updated) = http_post(
+        &format!("{base}/api/local/approvals/policy"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "ask_tools": ["files.write"], "expected_revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 200, "policy update accepted: {updated}");
+    assert_eq!(updated["revision"], 2);
+
+    // 1. Legacy `/events` (no approval_ui flag) is approval-capable: an Ask parks and allow_once
+    //    runs the exact call once.
+    let legacy = reqwest::Client::new()
+        .get(format!("{base}/events"))
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .expect("legacy events stream opens");
+    wait_page_present(&base, true).await;
+    let mut client = Client::authorized(&device);
+    client.initialize().await;
+    let call = tokio::spawn(async move {
+        client
+            .call_raw(
+                "files.write",
+                json!({ "path": "legacy.txt", "content": "legacy" }),
+            )
+            .await
+    });
+    wait_http_pending(&base, 1).await;
+    let (_, list) = http_get(&format!("{base}/api/local/approvals")).await;
+    let approval_id = list["pending"][0]["approval_id"]
+        .as_str()
+        .expect("approval id")
+        .to_owned();
+    let (status, decided) = http_post(
+        &format!("{base}/api/local/approvals/{approval_id}/decision"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "decision": "allow_once" })),
+    )
+    .await;
+    assert_eq!(status, 200, "legacy page decision accepted: {decided}");
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(5), call)
+        .await
+        .expect("the legacy approved call finished")
+        .expect("call task joined");
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    assert!(device.config.files_root.join("legacy.txt").exists());
+
+    // 2. The 2.2.14+ workbench connects with `approval_ui=0`. Alongside the legacy viewer the
+    //    Ask still parks: any approval-capable viewer preserves the flow.
+    let workbench = reqwest::Client::new()
+        .get(format!("{base}/events?approval_ui=0"))
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .expect("workbench events stream opens");
+    wait_page_viewers(&base, 2).await;
+    let mut client = Client::authorized(&device);
+    client.initialize().await;
+    let call = tokio::spawn(async move {
+        client
+            .call_raw(
+                "files.write",
+                json!({ "path": "both.txt", "content": "both" }),
+            )
+            .await
+    });
+    wait_http_pending(&base, 1).await;
+    let (_, list) = http_get(&format!("{base}/api/local/approvals")).await;
+    let approval_id = list["pending"][0]["approval_id"]
+        .as_str()
+        .expect("approval id")
+        .to_owned();
+    let (status, _decided) = http_post(
+        &format!("{base}/api/local/approvals/{approval_id}/decision"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "decision": "allow_once" })),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(5), call)
+        .await
+        .expect("the call with a capable viewer finished")
+        .expect("call task joined");
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    assert!(device.config.files_root.join("both.txt").exists());
+
+    // 3. Closing the legacy viewer while a pending approval waits cancels it `page_closed`
+    //    promptly even though the no-approval workbench keeps the page present.
+    let mut client = Client::authorized(&device);
+    client.initialize().await;
+    let call = tokio::spawn(async move {
+        client
+            .call_raw(
+                "files.write",
+                json!({ "path": "pending-legacy-close.txt", "content": "x" }),
+            )
+            .await
+    });
+    wait_http_pending(&base, 1).await;
+    wait_audit_event(&device.config, "approval.requested", 3).await;
+    tokio::task::yield_now().await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    drop(legacy);
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(5), call)
+        .await
+        .expect("the pending cancels when the last capable viewer closes")
+        .expect("call task joined");
+    assert_eq!(code_of(&reply), "approval_cancelled", "{reply}");
+    assert_eq!(
+        reply["result"]["structuredContent"]["cause"], "page_closed",
+        "{reply}"
+    );
+    assert!(!device
+        .config
+        .files_root
+        .join("pending-legacy-close.txt")
+        .exists());
+    // Steps 1 and 2 each audited an `allowed_once` decision; this cancellation is the third row.
+    let decided_rows = wait_audit_event(&device.config, "approval.decided", 3).await;
+    assert_eq!(decided_rows[2]["state"], "cancelled");
+    assert_eq!(decided_rows[2]["reason"], "page_closed");
+
+    // 4. Only the no-approval workbench viewer remains: present, not approval-capable. An Ask
+    //    fails fast with `approval_unavailable`/`no_approval_surface`, zero pending rows and no
+    //    `approval.requested`/`approval.decided` row — it does not park until the TTL.
+    wait_page_present(&base, true).await;
+    wait_page_viewers(&base, 1).await;
+    let requested_before = count_audit_event(&device.config, "approval.requested");
+    assert_eq!(requested_before, 3);
+    let decided_before = count_audit_event(&device.config, "approval.decided");
+    assert_eq!(decided_before, 3);
+    let mut client = Client::authorized(&device);
+    client.initialize().await;
+    let started = std::time::Instant::now();
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        client.call_raw(
+            "files.write",
+            json!({ "path": "fast-refusal.txt", "content": "x" }),
+        ),
+    )
+    .await
+    .expect("the no-approval workbench refuses immediately instead of parking");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "fast refusal took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(code_of(&reply), "approval_unavailable", "{reply}");
+    let facts = &reply["result"]["structuredContent"];
+    assert_eq!(facts["cause"], "no_approval_surface", "{reply}");
+    assert_eq!(facts["retryable"], false, "{reply}");
+    assert_eq!(facts["approval_required"], false, "{reply}");
+    let message = facts["message"].as_str().unwrap_or("");
+    assert!(
+        message.contains("no approval card")
+            && message.contains("ask_tools")
+            && message.contains("browser_actions=ask"),
+        "the refusal names the missing approval card and the policy to clear: {message}"
+    );
+    assert_eq!(
+        count_audit_event(&device.config, "approval.requested"),
+        requested_before,
+        "no approval.requested row is audited"
+    );
+    assert_eq!(
+        count_audit_event(&device.config, "approval.decided"),
+        decided_before,
+        "no approval transition row is audited"
+    );
+    let (_, approvals) = http_get(&format!("{base}/api/local/approvals")).await;
+    assert_eq!(
+        approvals["pending"].as_array().map(Vec::len),
+        Some(0),
+        "no pending approval is created: {approvals}"
+    );
+    assert!(!device.config.files_root.join("fast-refusal.txt").exists());
+
+    // 5. Closing the workbench clears presence; a fresh `approval_ui=0` viewer alone still
+    //    fails fast (the behavior does not depend on any legacy viewer having existed).
+    drop(workbench);
+    wait_page_present(&base, false).await;
+    let workbench2 = reqwest::Client::new()
+        .get(format!("{base}/events?approval_ui=0"))
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .expect("a fresh workbench events stream opens");
+    wait_page_present(&base, true).await;
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        client.call_raw(
+            "files.write",
+            json!({ "path": "fresh-workbench.txt", "content": "x" }),
+        ),
+    )
+    .await
+    .expect("a fresh no-approval viewer refuses immediately");
+    assert_eq!(code_of(&reply), "approval_unavailable", "{reply}");
+    assert_eq!(
+        reply["result"]["structuredContent"]["cause"], "no_approval_surface",
+        "{reply}"
+    );
+    drop(workbench2);
+}
+
+// ── A1: break-glass stop ─────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn operator_stop_pauses_cancels_pending_calls_is_idempotent_guards_route_and_resumes() {
+    let device = start("op-stop").await;
+    let base = device_base(&device);
+    let origin = device_origin(&device);
+
+    // Ask policy for files.write only, so two AI calls can park as pending approvals.
+    let (status, updated) = http_post(
+        &format!("{base}/api/local/approvals/policy"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "ask_tools": ["files.write"], "expected_revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 200, "policy update accepted: {updated}");
+
+    // A legacy approval-capable viewer lets the asks park.
+    let legacy = reqwest::Client::new()
+        .get(format!("{base}/events"))
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .expect("legacy events stream opens");
+    wait_page_present(&base, true).await;
+
+    let mut first = Client::authorized(&device);
+    first.initialize().await;
+    let call_a = tokio::spawn(async move {
+        first
+            .call_raw(
+                "files.write",
+                json!({ "path": "stop-a.txt", "content": "a" }),
+            )
+            .await
+    });
+    let mut second = Client::authorized(&device);
+    second.initialize().await;
+    let call_b = tokio::spawn(async move {
+        second
+            .call_raw(
+                "files.write",
+                json!({ "path": "stop-b.txt", "content": "b" }),
+            )
+            .await
+    });
+    wait_http_pending(&base, 2).await;
+    wait_http_in_flight(&base, 2).await;
+
+    // Route security: the state-changing stop requires the exact local Origin and same-origin
+    // fetch metadata; refusals happen before any state change (nothing paused, cancelled, audited).
+    for (headers, label) in [
+        (Vec::new(), "no Origin"),
+        (vec![("origin", "http://evil.example")], "foreign Origin"),
+        (
+            vec![("sec-fetch-site", "cross-site")],
+            "cross-site fetch metadata",
+        ),
+    ] {
+        let (status, refused) =
+            http_post(&format!("{base}/api/local/operator/stop"), &headers, "").await;
+        assert_eq!(status, 403, "{label} stop refused: {refused}");
+    }
+    let (_, snapshot) = http_get(&format!("{base}/api/local/operator")).await;
+    assert_eq!(
+        snapshot["operator_paused"], false,
+        "a refused stop changes nothing: {snapshot}"
+    );
+    assert_eq!(snapshot["in_flight"].as_array().map(Vec::len), Some(2));
+
+    // One stop: pause all, cancel both pending approvals and both in-flight calls, report counts.
+    let started = std::time::Instant::now();
+    let (status, stopped) = post_stop(&base, origin.as_str()).await;
+    assert_eq!(status, 200, "stop answers 200: {stopped}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "stop answers promptly: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(stopped["v"], 1, "{stopped}");
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    assert_eq!(stopped["scope"], "all", "{stopped}");
+    assert_eq!(stopped["paused"], true, "{stopped}");
+    assert_eq!(stopped["changed"], true, "{stopped}");
+    assert_eq!(stopped["operator_paused"], true, "{stopped}");
+    assert!(
+        stopped["revision"]
+            .as_u64()
+            .is_some_and(|revision| revision >= 1),
+        "{stopped}"
+    );
+    assert_eq!(stopped["approvals_cancelled"], 2, "{stopped}");
+    assert_eq!(stopped["calls_cancelled"], 2, "{stopped}");
+    assert!(
+        stopped["at_ms"].as_i64().is_some_and(|at| at > 0),
+        "{stopped}"
+    );
+
+    // Both calls wake promptly and refuse as cancelled; neither file is written.
+    for (label, call) in [("a", call_a), ("b", call_b)] {
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), call)
+            .await
+            .unwrap_or_else(|_| panic!("call {label} was woken by the stop"))
+            .unwrap_or_else(|_| panic!("call {label} joined"));
+        assert_eq!(
+            code_of(&reply),
+            "approval_cancelled",
+            "call {label}: {reply}"
+        );
+        assert!(!device
+            .config
+            .files_root
+            .join(format!("stop-{label}.txt"))
+            .exists());
+    }
+    let (_, approvals) = http_get(&format!("{base}/api/local/approvals")).await;
+    assert_eq!(
+        approvals["pending"].as_array().map(Vec::len),
+        Some(0),
+        "{approvals}"
+    );
+    let (status, snapshot) = http_get(&format!("{base}/api/local/operator")).await;
+    assert_eq!(status, 200, "{snapshot}");
+    assert_eq!(snapshot["operator_paused"], true, "{snapshot}");
+    assert_eq!(snapshot["page_present"], true, "{snapshot}");
+    assert!(
+        snapshot["in_flight"]
+            .as_array()
+            .is_some_and(|calls| calls.is_empty()),
+        "no in-flight call is left: {snapshot}"
+    );
+
+    // New AI work is refused `operator_paused` until the operator resumes.
+    let mut client = Client::authorized(&device);
+    client.initialize().await;
+    let refused = client.call_raw("files.list", json!({ "path": "." })).await;
+    assert_eq!(code_of(&refused), "operator_paused", "{refused}");
+
+    // A second stop is idempotent: already paused → changed:false, same revision, no new cancels.
+    let (status, again) = post_stop(&base, origin.as_str()).await;
+    assert_eq!(status, 200, "second stop answers 200: {again}");
+    assert_eq!(again["changed"], false, "{again}");
+    assert_eq!(again["paused"], true, "{again}");
+    assert_eq!(again["operator_paused"], true, "{again}");
+    assert_eq!(again["revision"], stopped["revision"], "{again}");
+    assert_eq!(again["approvals_cancelled"], 0, "{again}");
+    assert_eq!(again["calls_cancelled"], 0, "{again}");
+
+    // Resume remains the pause route; AI work resumes.
+    let (status, resumed) = http_post(
+        &format!("{base}/api/local/operator/pause"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "scope": "all", "paused": false })),
+    )
+    .await;
+    assert_eq!(status, 200, "resume answers: {resumed}");
+    assert_eq!(resumed["operator_paused"], false, "{resumed}");
+    let resumed_call = client.call_raw("files.list", json!({ "path": "." })).await;
+    assert_eq!(resumed_call["result"]["isError"], false, "{resumed_call}");
+
+    // Audit: the stop reuses the existing `operator.paused` row (reason `operator_stop`); the
+    // resume is `operator.resumed`; both cancelled approvals are `approval.decided` rows.
+    let paused_rows = wait_audit_event(&device.config, "operator.paused", 1).await;
+    assert_eq!(paused_rows[0]["scope"], "local", "{}", paused_rows[0]);
+    assert_eq!(
+        paused_rows[0]["reason"], "operator_stop",
+        "{}",
+        paused_rows[0]
+    );
+    assert_eq!(paused_rows[0]["paused"], true, "{}", paused_rows[0]);
+    assert_eq!(
+        paused_rows[0]["operator_paused"], true,
+        "{}",
+        paused_rows[0]
+    );
+    assert_eq!(
+        wait_audit_event(&device.config, "operator.resumed", 1)
+            .await
+            .len(),
+        1
+    );
+    let decided_rows = wait_audit_event(&device.config, "approval.decided", 2).await;
+    assert!(
+        decided_rows.iter().all(|row| row["state"] == "cancelled"),
+        "both pending approvals were cancelled: {decided_rows:?}"
+    );
+    drop(legacy);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn operator_stop_while_already_paused_still_cancels_in_flight_calls() {
+    let device = start("op-stop-already-paused").await;
+    let base = device_base(&device);
+    let origin = device_origin(&device);
+
+    // A long-running allowed call (the fixture's relaxed policy does not ask for runs.exec).
+    let mut client = Client::authorized(&device);
+    client.initialize().await;
+    let call = tokio::spawn(async move {
+        client
+            .call_raw(
+                "runs.exec",
+                json!({
+                    "command": "sh",
+                    "args": ["-c", "sleep 30"],
+                    "timeout_ms": 30_000
+                }),
+            )
+            .await
+    });
+    wait_http_in_flight_tool(&base, "runs.exec").await;
+
+    // Pause all through the existing pause route: in-flight calls finish by default, so the long
+    // call stays in flight while the device is already paused.
+    let (status, paused) = http_post(
+        &format!("{base}/api/local/operator/pause"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "scope": "all", "paused": true, "reason": "before stop" })),
+    )
+    .await;
+    assert_eq!(status, 200, "pause answers: {paused}");
+    assert_eq!(paused["operator_paused"], true, "{paused}");
+    let (_, snapshot) = http_get(&format!("{base}/api/local/operator")).await;
+    assert!(
+        snapshot["in_flight"]
+            .as_array()
+            .is_some_and(|calls| calls.iter().any(|call| call["tool"] == "runs.exec")),
+        "the paused device still has the long call in flight: {snapshot}"
+    );
+
+    // Stop while already paused: changed:false, but the in-flight call is still cancelled.
+    let stopped_at = std::time::Instant::now();
+    let (status, stopped) = post_stop(&base, origin.as_str()).await;
+    assert_eq!(status, 200, "stop answers 200: {stopped}");
+    assert!(
+        stopped_at.elapsed() < std::time::Duration::from_secs(2),
+        "stop answers promptly: {:?}",
+        stopped_at.elapsed()
+    );
+    assert_eq!(stopped["changed"], false, "already paused: {stopped}");
+    assert_eq!(stopped["paused"], true, "{stopped}");
+    assert_eq!(stopped["operator_paused"], true, "{stopped}");
+    assert_eq!(stopped["calls_cancelled"], 1, "{stopped}");
+    assert_eq!(stopped["approvals_cancelled"], 0, "{stopped}");
+
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(5), call)
+        .await
+        .expect("the in-flight runs.exec call stops instead of sleeping 30 s")
+        .expect("call task joined");
+    assert_eq!(reply["result"]["isError"], true, "cancelled run: {reply}");
+    assert_eq!(code_of(&reply), "cancelled", "{reply}");
+    assert_eq!(
+        reply["result"]["structuredContent"]["cause"], "caller_cancelled",
+        "{reply}"
+    );
+    assert_eq!(
+        reply["result"]["structuredContent"]["cancelled"], true,
+        "{reply}"
+    );
+    let mut drained = false;
+    for _ in 0..100 {
+        let (_, snapshot) = http_get(&format!("{base}/api/local/operator")).await;
+        if snapshot["in_flight"]
+            .as_array()
+            .is_some_and(|calls| calls.is_empty())
+        {
+            drained = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(drained, "the cancelled call left the in-flight table");
 }

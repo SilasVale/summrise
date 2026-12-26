@@ -365,7 +365,8 @@ class FakeSource {
   }
 }
 
-const eventsSource = () => FakeSource.instances.find((source) => source.url.endsWith("/events"));
+// A2: the workbench's one viewer stream declares that this page has no approval card.
+const eventsSource = () => FakeSource.instances.find((source) => source.url === "/events?approval_ui=0");
 const observeSources = () => FakeSource.instances.filter((source) => source.url.includes("/api/local/observe"));
 const observeSourceFor = (taskId: string) => observeSources().find((source) => source.url.includes(`task=${encodeURIComponent(taskId)}`));
 const textOf = (selector: string) => document.querySelector(selector)?.textContent ?? "";

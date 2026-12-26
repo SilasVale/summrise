@@ -270,7 +270,8 @@ function clientsDoc(state) {
     v: 1,
     profiles: {
       core: { tools: ['task.begin', 'task.update', 'task.end', 'task.status', 'task.list', 'browser.open', 'browser.navigate', 'browser.eval', 'browser.click', 'browser.type', 'browser.screenshot', 'browser.close', 'browser.list', 'terminal.create', 'terminal.write', 'terminal.read', 'terminal.resize', 'terminal.close', 'terminal.list', 'terminal.screen', 'terminal.goal', 'runs.exec', 'runs.status', 'runs.list', 'runs.get', 'files.read', 'files.write', 'files.mkdir', 'files.list', 'memory.append', 'memory.update', 'memory.delete', 'memory.search', 'memory.list', 'memory.export', 'state.get', 'host.facts', 'screen.capture', 'txn.begin'] },
-      full: { tools: ['forward.add', 'forward.remove', 'forward.list', 'monitor.add', 'monitor.remove', 'monitor.list', 'monitor.probe', 'monitor.status', 'plugins.add', 'plugins.remove', 'plugins.restart', 'plugins.list', 'plugins.inspect', 'plugins.logs', 'system.process_list', 'system.process_kill', 'system.net_test', 'journal.get', 'journal.read', 'journal.day', 'host.restart', 'browser.shutdown', 'txn.begin'] }
+      // A3 (2.2.15): plugins.add/remove/restart are operator/page-only; the AI full profile has 19.
+      full: { tools: ['forward.add', 'forward.remove', 'forward.list', 'monitor.add', 'monitor.remove', 'monitor.list', 'monitor.probe', 'monitor.status', 'plugins.list', 'plugins.inspect', 'plugins.logs', 'system.process_list', 'system.process_kill', 'system.net_test', 'journal.get', 'journal.read', 'journal.day', 'host.restart', 'browser.shutdown', 'txn.begin'] }
     },
     clients: state.clients
   };
@@ -1527,6 +1528,7 @@ async function runLocalLeg(browser, html, evidenceDir) {
     await waitFor(() => page.locator('[data-lf-stage]').isVisible(), { label: 'workbench after Access Back' });
     await page.waitForTimeout(250);
     assertEqual(await count(state, 'GET', '/events'), 1, 'one /events stream on the local leg');
+    assertEqual(state.requests.find((r) => r.path === '/events')?.search, '?approval_ui=0', 'the page declares no approval surface on its /events viewer (A2)');
     assertEqual(await count(state, 'GET', '/api/local/observe'), 0, 'no observation stream without a task');
     assert(external.length === 0, `no external requests: ${external.join(',')}`);
     assert(state.cookies.length === 0, `no cookies set: ${state.cookies.join(',')}`);
@@ -2430,6 +2432,11 @@ async function runAccessLeg(browser, html, evidenceDir) {
     await page.screenshot({ path: path.join(evidenceDir, 'access-1600x896.png') });
     await page.locator('[data-lf-access-section="policy"]').scrollIntoViewIfNeeded();
     await page.waitForTimeout(200);
+    // A2: the fixture default has non-empty ask_tools; the page has no approval card, so the
+    // Access page must warn that such calls fail fast with approval_unavailable.
+    assertEqual(await page.locator('[data-lf-policy-approval-unavailable]').count(), 1, 'Access warns that this workbench cannot decide ask-policy calls');
+    const approvalWarning = await page.locator('[data-lf-policy-approval-unavailable]').innerText();
+    assert(approvalWarning.includes('approval_unavailable'), 'Access warning names approval_unavailable');
     await page.screenshot({ path: path.join(evidenceDir, 'access-policy-1600x896.png') });
     await page.locator('[data-lf-access-section="tokens"]').scrollIntoViewIfNeeded();
     await page.waitForTimeout(200);

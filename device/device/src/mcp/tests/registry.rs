@@ -486,8 +486,11 @@ async fn the_tool_list_is_exactly_the_registrys_tools() {
     assert!(
         names.iter().all(|name| !name.starts_with("txn.")
             && *name != "browser.cast"
-            && *name != "browser.shutdown"),
-        "internal txn.*, browser.cast and full-only management never appear in core: {names:?}"
+            && *name != "browser.shutdown"
+            && *name != "plugins.add"
+            && *name != "plugins.remove"
+            && *name != "plugins.restart"),
+        "internal txn.*, browser.cast, operator-only plugin mutations and full-only management never appear in core: {names:?}"
     );
     for tool in tools {
         let name = tool["name"].as_str().expect("a tool name");
@@ -585,7 +588,7 @@ async fn the_install_profile_is_opt_in_full_through_access_and_never_advertises_
             .as_array()
             .unwrap()
             .len(),
-        22
+        19
     );
     let install = clients["clients"]
         .as_array()
@@ -626,12 +629,14 @@ async fn the_install_profile_is_opt_in_full_through_access_and_never_advertises_
     let message = message_json(client.request("tools/list", json!({})).await).await;
     let full = tool_names_of(&message);
     assert_eq!(full, expected_profile_tools(AiProfile::Full));
-    assert_eq!(full.len(), 60, "core 38 + full 22");
+    assert_eq!(full.len(), 57, "core 38 + full 19");
     for expected in [
         "forward.add",
         "forward.remove",
         "forward.list",
         "monitor.add",
+        "plugins.list",
+        "plugins.inspect",
         "plugins.logs",
         "system.net_test",
         "journal.day",
@@ -643,12 +648,55 @@ async fn the_install_profile_is_opt_in_full_through_access_and_never_advertises_
             "full advertises {expected}: {full:?}"
         );
     }
-    for hidden in ["txn.begin", "txn.commit", "txn.abort", "browser.cast"] {
+    for hidden in [
+        "txn.begin",
+        "txn.commit",
+        "txn.abort",
+        "browser.cast",
+        "plugins.add",
+        "plugins.remove",
+        "plugins.restart",
+    ] {
         assert!(
             !full.iter().any(|name| name == hidden),
-            "{hidden} is never advertised"
+            "{hidden} is never advertised to an AI client"
         );
     }
+    // A3: a full-profile install token is still an AI door. All three operator-only plugin
+    // mutations are refused at the protocol entry (`-32602`), before any audit or plugin effect.
+    let events = device.config.data.join("events.jsonl");
+    let audit_before = fs::read_to_string(&events).unwrap_or_default();
+    let plugin_path = device
+        .config
+        .data
+        .join("plugin-candidate")
+        .display()
+        .to_string();
+    for (name, arguments) in [
+        ("plugins.add", json!({ "path": plugin_path })),
+        ("plugins.remove", json!({ "namespace": "hello" })),
+        ("plugins.restart", json!({ "namespace": "hello" })),
+    ] {
+        let refused = client.call_raw(name, arguments).await;
+        assert_eq!(
+            refused["error"]["code"], -32602,
+            "{name} is refused on the full-profile AI door: {refused}"
+        );
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with(&format!(
+                    "{name}: this internal tool is not available to AI clients"
+                )),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(&events).unwrap_or_default(),
+        audit_before,
+        "refused plugin mutations wrote no call audit rows"
+    );
     // The change is reflected in the Access read and persisted for the install credential.
     let (_, clients) = access_get(&base, "/api/local/clients").await;
     let install = clients["clients"]
@@ -713,11 +761,18 @@ async fn fleet_caller_tools_list_uses_the_token_profile_and_legacy_doors_keep_th
     let reply = server.handle(&request, fleet).await;
     let full = tool_names_of(&reply);
     assert_eq!(full, expected_profile_tools(AiProfile::Full));
-    assert_eq!(full.len(), 60);
+    assert_eq!(full.len(), 57);
     assert!(full.iter().any(|name| name == "forward.add"));
     assert!(full.iter().any(|name| name == "browser.shutdown"));
+    assert!(full.iter().any(|name| name == "plugins.list"));
     assert!(!full.iter().any(|name| name.starts_with("txn.")));
     assert!(!full.iter().any(|name| name == "browser.cast"));
+    for operator_only in ["plugins.add", "plugins.remove", "plugins.restart"] {
+        assert!(
+            !full.iter().any(|name| name == operator_only),
+            "the full profile never advertises the operator-only {operator_only}"
+        );
+    }
 
     // Another token record is isolated: its profile stays core.
     let other_composite = format!("token:tok-other:{caller_id}");
@@ -745,6 +800,12 @@ async fn fleet_caller_tools_list_uses_the_token_profile_and_legacy_doors_keep_th
     );
     assert!(page.iter().any(|name| name == "txn.begin"));
     assert!(page.iter().any(|name| name == "browser.cast"));
+    for operator_only in ["plugins.add", "plugins.remove", "plugins.restart"] {
+        assert!(
+            page.iter().any(|name| name == operator_only),
+            "the page bridge keeps the operator-only {operator_only} it installs plugins with"
+        );
+    }
     let legacy = Caller::Console {
         token_id: "legacy-tok",
         scopes: &scopes,

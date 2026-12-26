@@ -828,8 +828,9 @@ async fn a_running_plugins_tools_are_advertised_after_the_built_ins_and_route_a_
     let (server, config, _dir, launcher, _source) = server_with_plugin("mcp-plugin-route").await;
 
     // The owner direct handle is the install credential; the full profile is what exposes the
-    // plugin-management built-ins this test inspects (`plugins.add` etc.). Plugin tools
-    // themselves are advertised after every built-in regardless of profile.
+    // plugin management built-ins this test inspects (`plugins.list`/`inspect`/`logs`). Plugin
+    // tools themselves are advertised after every built-in regardless of profile. The
+    // operator-only mutations (`plugins.add`/`remove`/`restart`) are not in any AI profile.
     let planned = server
         .operator()
         .access
@@ -856,14 +857,28 @@ async fn a_running_plugins_tools_are_advertised_after_the_built_ins_and_route_a_
         .map(|tool| tool["name"].as_str().expect("a name"))
         .collect();
     // Every advertised built-in: the full profile is core plus management, i.e. the registry
-    // minus the internal `txn.*` and `browser.cast`.
+    // minus the seven internal/operator-only tools (`txn.*`, `browser.cast`,
+    // `plugins.add`/`remove`/`restart`).
     let builtin_count =
         crate::operator::access::AI_CORE_TOOLS.len() + crate::operator::access::AI_FULL_TOOLS.len();
+    assert_eq!(builtin_count, 57, "core 38 + full 19");
     assert_eq!(
         names.len(),
         builtin_count + 1,
         "the catalogue is the full-profile built-ins plus the running plugin's tools"
     );
+    for operator_only in ["plugins.add", "plugins.remove", "plugins.restart"] {
+        assert!(
+            !names.contains(&operator_only),
+            "the full profile does not advertise the operator-only {operator_only}: {names:?}"
+        );
+    }
+    for kept in ["plugins.list", "plugins.inspect", "plugins.logs"] {
+        assert!(
+            names.contains(&kept),
+            "the full profile keeps {kept}: {names:?}"
+        );
+    }
     assert_eq!(
         names[builtin_count], "hello.greet",
         "plugin tools follow the built-ins: {names:?}"
@@ -889,15 +904,22 @@ async fn a_running_plugins_tools_are_advertised_after_the_built_ins_and_route_a_
             .clone()
     };
     assert_eq!(schema("plugins.inspect")["required"], json!(["path"]));
+    assert_eq!(schema("plugins.logs")["required"], json!(["namespace"]));
+    assert_eq!(schema("plugins.list")["properties"], json!({}));
+    // The page catalogue still carries the mutation schemas (`plugins.add` names the directory,
+    // `remove`/`restart` name the namespace); only the AI profile hides them.
     assert_eq!(
-        schema("plugins.add")["required"],
+        input_schema(summrise_core::registry::tool("plugins.add").expect("declared"))["required"],
         json!(["path"]),
         "adding names the directory"
     );
-    for name in ["plugins.remove", "plugins.restart", "plugins.logs"] {
-        assert_eq!(schema(name)["required"], json!(["namespace"]), "{name}");
+    for name in ["plugins.remove", "plugins.restart"] {
+        assert_eq!(
+            input_schema(summrise_core::registry::tool(name).expect("declared"))["required"],
+            json!(["namespace"]),
+            "{name}"
+        );
     }
-    assert_eq!(schema("plugins.list")["properties"], json!({}));
 
     let reply = server
         .handle(
