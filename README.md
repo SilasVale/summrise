@@ -93,28 +93,30 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 ::    A group's /mcp/all takes a fleet token and an explicit machine list.
 ```
 
-**Where it stands (2026-12-25).** The **hostless cutover was executed** on 2026-12-20: vm2 runs
+**Where it stands (2026-12-26).** The **hostless cutover was executed** on 2026-12-20: vm2 runs
 the hostless hub (`role: node`), group `Local` has 3/3 machines online (hub, `DESKTOP-84T3LIN`,
 `DESKTOP-9VH92BJ`), the own `/mcp/all` fleet door returns the 38-tool core profile per machine and
 the page-to-member hop `/api/group/mcp` works; rollback material remains under
-`/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`. **2.2.13 is the published canary**
-(`v2.2.13`, source `main` `32320d608efe067eb1c7a6ec4b79b5b9c7b0b223`, release `496540554`): an AI-call/desktop
-coordination follow-up from the live check of recent calls. `runs.exec` stdout/stderr is now decoded
-with the Windows console code page, so PowerShell/`cmd` output in Chinese no longer turns into
-replacement characters or mismatched glyphs; history previews, replay, `runs.status` and the Run
-window share that decoding. A running `runs.exec` is attributed to its task when accepted and its
-captured output is published to the live-run store while it runs, so the desktop Run window and
-`runs.status` follow the tail before the call answers. A modern MCP client's `server/discover`
-protocol-era probe is answered `-32601` without an Activity refusal row. No MCP protocol/tool-profile
+`/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`. **2.2.14 is the published canary**
+(`v2.2.14`, source `main` `1880701c`, release `498361205`): the operator-approved read-only desktop AI
+workbench replaces the AI-ops + draggable-window stage. The AI 工作台 is one observation desktop —
+a 320px operations sidebar, a main Run/Browser/Terminal window, a live strip of up to three other
+running tasks, an execution film, a task Dock, 窗口总览, follow/pin, and honest failure, disconnect
+and idle states. The workbench renders no pause/resume, approve/reject, approval cards,
+takeover/handback, end, cancel or retry control and no screen/mouse/keyboard input; the operator
+observes and switches views, local tools stay operator-driven, and the AI executes automatically.
+The backend Task API, approval policy, pause/takeover/end routes remain for compatibility and
+rollback; the supported default keeps `ask_tools` empty with browser actions allowed.
+`GET /api/local/tasks` adds `failures`, `last_tool` and `active_call`; no MCP protocol/tool-profile
 change, group-state/data-layout migration, new dependency or DSH restart; existing tokens are
-unchanged. It carries 2.2.12's Activity diagnostics/token-scope work, 2.2.11's session-cap and
-automatic-task rotation, 2.2.10's call-state labels, 2.2.9's Run-window/AI-ops feed, 2.2.8's
-page-design completion and earlier page fixes. vm2 runs 2.2.13 `role: node`, oracle target
-`100.85.163.159:49412` → `100.85.163.159:32789`, group 3/3; 9VH/84T run 2.2.13 with
-`<install>\data` preserved and `previous=2.2.12`. Canary acceptance for `R-1`..`R-6` remains
-**accepted as canary, PARTIAL / WAIVED** (`R-3` NOT RUN; waivers in
-`/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); 2.2.13 is not a new acceptance
-round. Earlier records (`docs/design/2026-12-19-final-ui-mcp-acceptance.md`,
+unchanged. It carries 2.2.13's output decoding, live Run follow and quiet `server/discover` probe,
+2.2.12's Activity diagnostics/token-scope work, 2.2.11's session-cap and automatic-task rotation,
+2.2.10's call-state labels, 2.2.9's Run-window feed, 2.2.8's page-design completion and earlier
+page fixes. vm2 runs 2.2.14 `role: node`, oracle target `100.85.163.159:32789` → `100.85.163.159:34337`, group 3/3; 9VH/84T run
+2.2.14 with `<install>\data` preserved and `previous=2.2.13`. Canary acceptance for `R-1`..`R-6`
+remains **accepted as canary, PARTIAL / WAIVED** (`R-3` NOT RUN; waivers in
+`/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); 2.2.14 is a page/observation
+release, not a new acceptance round. Earlier records (`docs/design/2026-12-19-final-ui-mcp-acceptance.md`,
 `docs/design/2026-12-20-next-step-plan.md`, `docs/design/2026-12-20-data-layout.md`) remain as
 history where they differ. See [Release](docs/RELEASE.md),
 [Operations](docs/OPERATIONS.md) and [Quick start](docs/QUICKSTART.md).

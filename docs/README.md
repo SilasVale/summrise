@@ -5,7 +5,27 @@ removed the old public-console, hub-entry, 2.1.0 and autonomous-loop records fro
 they remain in **git history** only. When a sentence in an old commit or an external note disagrees
 with these documents, these documents win.
 
-> **2026-12-25 current state (v2.2.13).** `v2.2.13` is the published AI-call/desktop
+> **2026-12-26 current state (v2.2.14).** `v2.2.14` is the published desktop AI workbench
+> release and live canary pointer: source `main` `1880701cb7155795e4af8eae15ee64a863bed5de`, tag `v2.2.14`, release
+> `498361205`, source CI `51937736578` (attempt 1, all five jobs success, 10:56:44–11:21:59Z, run completed 11:22:10Z), installer `51940696070` (attempt 1, both jobs success, Linux hub/broker/relay and Windows installer 11:23:42–11:56:36Z, 22 assets in the draft release bundle); pointer
+> `a2eb67618c251d40bee779290eac30db09c22d99450f264cd3f0f2375ae674b3` (605 bytes; previous `99b24d509751a7d4271cc0161dfa70a3bcfc3ba5dbe843a748cf68d8304e6d3f`; rollback **2.2.13**, with 2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
+> also retained; `verify-release` **67 PASS / 0 FAIL, VERDICT=PASS**). The AI 工作台 is now a read-only desktop workbench
+> (320px operations sidebar, main Run/Browser/Terminal window, live strip of up to three other
+> running tasks, execution film, Dock, 窗口总览, follow/pin, failure/disconnect/idle); it renders no
+> pause/resume, approve/reject, approval cards, takeover/handback, end, cancel or retry control and
+> no screen/mouse/keyboard input. The Task API, policy, pause/takeover/end routes remain for
+> compatibility and rollback; the supported default keeps `ask_tools` empty with browser actions
+> allowed. `GET /api/local/tasks` adds `failures`, `last_tool`, `active_call`; no MCP
+> protocol/tool-profile change, group-state/data-layout migration, dependency or DSH restart;
+> active tokens unchanged. The landing hero/copy are refreshed to the workbench (landing deploy
+> remains a separate manual dispatch). Hub on 2.2.14 `role: node`, group `Local` 3/3; 9VH/84T on
+> 2.2.14 with `<install>\data` preserved and `previous=2.2.13`. Acceptance remains **accepted
+> canary, PARTIAL / WAIVED** (R-3 NOT RUN). Design record:
+> [design/2026-12-26-desktop-workbench.md](design/2026-12-26-desktop-workbench.md); evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.14-release/` (`EVIDENCE.md`, `CLOSEOUT`, `gate-full/`).
+> 2.2.13 and earlier records remain as history.
+
+> **Prior state (2026-12-25, v2.2.13).** `v2.2.13` is the published AI-call/desktop
 > coordination release and live canary pointer: source `main` `32320d608efe067eb1c7a6ec4b79b5b9c7b0b223`, tag `v2.2.13`,
 > release `496540554`, source CI `51643461454` (attempt 2, all five jobs success), installer
 > `51650371113` (attempt 1, both jobs success; 22 assets); pointer `99b24d509751a7d4271cc0161dfa70a3bcfc3ba5dbe843a748cf68d8304e6d3f` (605

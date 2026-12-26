@@ -1,7 +1,25 @@
 # Connecting an AI client
 
-> **2026-12-25 update (current canary `v2.2.13`; rollback `2.2.12`; `2.2.11`, `2.2.10`, `2.2.9`,
-> `2.2.8`, `2.2.7`, `2.2.6` and `2.2.5` also retained).** The hostless cutover was executed on
+> **2026-12-26 update (current canary `v2.2.14`; rollback `v2.2.13`, with 2.2.12, 2.2.11, 2.2.10,
+> 2.2.9, 2.2.8, 2.2.7, 2.2.6 and 2.2.5 also retained).** `v2.2.14` is the read-only desktop AI
+> workbench release: the local page's AI 工作台 is now a read-only observation desktop (320px
+> operations sidebar, main Run/Browser/Terminal window, live strip of up to three other running
+> tasks, execution film, Dock, 窗口总览, follow/pin, failure/disconnect/idle); it renders no
+> pause/resume, approve/reject, approval cards, takeover/handback, end, cancel or retry control and
+> no screen/mouse/keyboard input. **The MCP contract in this document is unchanged:** the Task
+> API, approval policy, pause, takeover/handover, handback and end routes remain for compatibility,
+> explicit `ask_tools` policies and rollback, and the supported default keeps `ask_tools` empty
+> with browser actions allowed (routine calls run without a per-call confirmation; a policy that
+> lists `ask_tools` parks a call until timeout because the page has no approval card).
+> `GET /api/local/tasks` adds additive local-page-only `failures`, `last_tool` and `active_call`;
+> `task.list` and MCP summaries are unchanged; no protocol/tool-profile change, group-state/data
+> layout migration, dependency or DSH restart; active tokens unchanged. Hub on 2.2.14 `role: node`,
+> group `Local` 3/3; 9VH/84T on 2.2.14 with `<install>\data` preserved and `previous=2.2.13`.
+> Evidence: `/mnt/build/lanes24/lf-evidence/2.2.14-release/`; page design
+> `docs/design/2026-12-26-desktop-workbench.md`.
+
+> **Prior update (2026-12-25, current canary `v2.2.13`; rollback `2.2.12`; `2.2.11`, `2.2.10`,
+> `2.2.9`, `2.2.8`, `2.2.7`, `2.2.6` and `2.2.5` also retained).** The hostless cutover was executed on
 > 2026-12-20 and the own fleet door is the hostless hub's `http://127.0.0.1:7737/mcp/all` (a fleet
 > token names an explicit machine list). **2.2.13 is an AI-call/desktop coordination follow-up:**
 > captured `runs.exec` output is decoded with the active Windows console output code page (CP936

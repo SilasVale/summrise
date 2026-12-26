@@ -21,9 +21,34 @@ tree; git history only). The build/run map is
 the rules that are not reliably discoverable from the tree, plus one-line pointers to the files that
 now own the rest.
 
+**CURRENT STATE (2026-12-26, after the v2.2.14 read-only desktop AI workbench release).**
+`v2.2.14` is the published release and live canary pointer (source `main` `1880701cb7155795e4af8eae15ee64a863bed5de`, tag `v2.2.14`,
+release `498361205`, source CI `51937736578` (attempt 1, all five jobs success, 10:56:44–11:21:59Z, run completed 11:22:10Z), installer `51940696070` (attempt 1, both jobs success, Linux hub/broker/relay and Windows installer 11:23:42–11:56:36Z, 22 assets in the draft release bundle); pointer `a2eb67618c251d40bee779290eac30db09c22d99450f264cd3f0f2375ae674b3`,
+rollback **2.2.13** with 2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained;
+`verify-release` 67 PASS / 0 FAIL, VERDICT=PASS). **The AI 工作台 is now one read-only desktop workbench** (operator-approved
+A/B/C boards; record: `docs/design/2026-12-26-desktop-workbench.md`): a 320px operations sidebar, a
+main Run/Browser/Terminal window, an up-to-three-card live strip of other running tasks with bounded
+client-side observe tails, an execution film, a task Dock, 窗口总览, follow/pin, and honest
+failure/disconnect/idle states. **The workbench renders no pause/resume, approve/reject, approval
+cards, takeover/handback, end, cancel or retry control and no screen/mouse/keyboard input (no CUA);
+`Esc` restores follow, never pauses.** The backend Task API, approval policy, pause,
+takeover/handover, handback and end routes remain for API compatibility, explicit `ask_tools`
+policies and rollback; the supported default keeps `ask_tools` empty with browser actions allowed
+(a policy that lists `ask_tools` parks a call until timeout because the page has no approval card).
+`GET /api/local/tasks` adds additive local-only `failures`, `last_tool`, `active_call`; MCP
+`task.list`/summaries are unchanged; a task-list read older than events no longer regresses
+activity order or the C2 extras. The public landing hero/copy are refreshed to the workbench
+(landing deploy is a separate manual dispatch). **No MCP protocol/tool-profile change,
+group-state/data-layout migration, new dependency or DSH restart**; active tokens unchanged. Hub
+on 2.2.14 `role: node`, oracle target `100.85.163.159:32789` → `100.85.163.159:34337`, group `Local` 3/3; 9VH/84T on 2.2.14 with
+`<install>\data` preserved, desktop 5 and `previous=2.2.13`; cleanup 9VH task-4c718d6e44c83388-a9fb64-1 and 84T task-fe209fc2c119e368-fd6e83-1 paused+completed; running_after=[] on both; pre-2.2.14 hub
+backup `/var/backups/summrise-pre-2.2.14-20261226T115911Z`. Acceptance remains as signed on 2026-12-20: **accepted as canary, PARTIAL / WAIVED**
+(R-3 NOT RUN); 2.2.14 is a page/observation release, not a new R-1..R-6 round. Known residuals
+are in `docs/RELEASE.md`, the status doc and the 2.2.14 evidence. The 2.2.13 state below is prior
+history.
+
 **READ THE CURRENT STATUS FIRST.** [docs/design/2026-12-17-local-first-status.md](docs/design/2026-12-17-local-first-status.md)
-is the living handoff. Current state (2026-12-25, after the v2.2.13 AI-call/desktop
-coordination release): the hostless group base (`5ef77ce9`) was cut over on 2026-12-20 (vm2 is a
+is the living handoff. Prior state (2026-12-25, v2.2.13): the hostless group base (`5ef77ce9`) was cut over on 2026-12-20 (vm2 is a
 hostless hub, role `node`; group `Local` 3/3 online), and **`v2.2.13` is the published release and
 live canary pointer** (source `main` `32320d608efe067eb1c7a6ec4b79b5b9c7b0b223`, tag `v2.2.13`, release `496540554`,
 source CI `51643461454`, installer `51650371113`; pointer `99b24d509751a7d4271cc0161dfa70a3bcfc3ba5dbe843a748cf68d8304e6d3f`, rollback
@@ -198,6 +223,15 @@ rejects the dark tile and the legacy sunrise/terracotta palette. It runs in CI's
 - `node scripts/layout-gate.mjs <pages-dir> <width…>` — CI runs it on `landing/public`
   (390, 768, 1280); a page that scrolls sideways fails. The rendered device panel that used to be
   its second subject retired with Panel S4.
+
+**2.2.14 PAGE AMENDMENT:** the AI 工作台 body is the read-only desktop workbench
+(`docs/design/2026-12-26-desktop-workbench.md`): a 320px read-only operations sidebar, a main
+Run/Browser/Terminal window, a live strip of up to three other running tasks, an execution film, a
+task Dock, 窗口总览 and idle local tools. The workbench renders no pause/approval/takeover/end/
+cancel/retry control and no CUA; the backend routes remain for compatibility and rollback. The
+four rail destinations and the 本机/群组/接入与策略 inline pages below stand. Where the paragraph
+below describes the AI-ops approval/pause/takeover cards, a draggable window stage, Mission
+Control, or the old topbar pause/approval/group/Local chips, that is the pre-2.2.14 page.
 
 **THE PAGE'S SHAPE IS ONE LOCAL PAGE — LABELLED RAIL + INLINE PAGES + AI-OPS WORKSPACE (NAVIGATION REDESIGN, 2026-12-21; FEATURE `95336984`; PAGE DESIGN COMPLETED IN v2.2.8, 2026-12-22).** One left rail, one page, one topbar; no page-like overlays. The rail has four labelled destinations: **AI 工作台**, **本机**, **群组** (only while joined) and **接入与策略**. It is 68px at desktop, icon-only 56/48/44 at ≤1000/≤860/≤620; the brand and machine selector live in the topbar, not the rail; there is no `…` menu, gear, Mission Control entry or shortcut hint. **本机** is an inline page with **工具** (real tool catalogue with search/count, plugins with inspect/logs, editable memory through `memory.*` with confirmation) and **机器** (status/update/network/recent-operations cards, update check with the 5 s settle rule, app restart, host facts with data dir/page URL, protected processes and confirmed kill) tabs; **群组** is an inline page with **总览/机器/活动** tabs rendered by `DGroupPages` over the real read-only group reads (invite link only from raw code+hints; `/api/group/audit` currently carries direct-MCP call rows only, so 群组/接入 activity buckets can be empty); **接入与策略** is an inline page, always available (`#access`; `#fleet/access` redirects) and reuses `DAccess` in page mode; a remote group machine's 本机 page is a read-only notice. **AI 工作台** keeps the **AI-ops sidebar (320px)** — a workspace pane, not a destination: tasks, plan/steps, Call action cards (a flat feed lists newest first and follows the top; a plan keeps planned step order and lists unplanned calls newest-first), approval cards (`允许一次` / `拒绝`), pause, `接手操作`, handback/end, recent tasks and AI clients — and the **display stage** with Browser/Terminal/Run windows, window strip, Dock, Mission Control and follow; Terminal/Screen/Files/Runs are its windows and local tools. The local-tools drawer is a right-side 900px drawer; only it, Mission Control, approvals/end dialogs, menus and the group panel remain overlays. The topbar carries the machine breadcrumb, the Task chip (`任务 / <title>`), pending chip (`等待确认 N`), status, live chip (`AI 正在操作` / `AI 已暂停` / `AI 已断开` / `只读观察`), pause (`暂停`/`恢复`), the group chip and the avatar menu. There is no second navigation rail, no mobile bottom bar and no separate Ops tree. The page is the **Option D AI-operations workbench** (English default with a 中/EN switch; Chinese chrome keeps technical nouns): coherent chrome with technical nouns preserved (`Browser`, `Terminal`, `Files`, `Runs`, `Local`, `Group`, tool names); white ground `#ffffff`; **ink `#121214`/`#121318` is the functional accent**; orange `#e8590c` is brand and confirmation only (`等待确认`, `允许一次` `#c2410c` white text, pending badge); small semantic colours only with text labels; no blue functional accent, no blue-purple stage; neutral silver/white glass stage; monochrome Dock; no dark mode. Observation windows are labelled `只读观察 · 终端会话 #1` / `浏览器会话` and have no editable cursor/input; after takeover the handed-over window is interactive (`你已接手`). No-task state: `当前没有 AI 任务` + recent tasks + `查看接入方式`; the Dock opens local Terminal/Screen/Files/Runs. Onboarding is one card with three choices — `Use this machine only`, `Create a group`, `Join a group`; while local there is no 群组 rail entry, and joining later is via the account menu's `群组面板` and onboarding. There is no sign-in page, no operator token input or session cookie, no public console origin, no second navigation rail, no mobile bottom bar and no separate Ops tree. The navigation design record (routes, page scope, deviations: editable memory, remote read-only notice, real-data-only machine cards, audit source limits) is `docs/design/2026-12-21-navigation-redesign.md`; the 2.2.8 page-design completion's evidence is `/mnt/build/lanes24/lf-evidence/page-design-optimization-20261222/` (its EVIDENCE.md and AUDIT.md plus `gate-full/`); the exact widths and breakpoints live in `device/console-page/web/src/local/local.css`, `d.css`, `dNavPages.css`, `dMachinePages.css` and the components under `device/console-page/web/src/local/` (the retained legacy hub-mode/legacy styling lives in `device/console-page/web/src/app.css` and `device/console-page/web/src/Rail.tsx`) — do not restate the numbers here; re-read the local files before relying on this paragraph. Exactly one `aria-current="page"` marks the active rail destination (the workbench's window strip is a tablist and never uses it); `gate:local` asserts this strictly.
 

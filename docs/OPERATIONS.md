@@ -4,8 +4,52 @@ The runbook index and the everyday commands: build it, test it, install it, upda
 machine, cut a release. Each heavier operation has its own document, listed at the end. This page
 was moved out of `README.md` so the README can stay a product front page.
 
-> **Current state — 2026-12-25 (v2.2.13 AI-call/desktop coordination canary released;
-> hostless cutover live; acceptance unchanged).** `v2.2.13` is the published release and live
+> **Current state — 2026-12-26 (v2.2.14 read-only desktop workbench canary released;
+> hostless cutover live; acceptance unchanged).** `v2.2.14` is the published release and live
+> canary pointer (source `1880701cb7155795e4af8eae15ee64a863bed5de`, tag `v2.2.14`, release `498361205`, source CI `51937736578`, installer
+> `51940696070`; pointer `a2eb67618c251d40bee779290eac30db09c22d99450f264cd3f0f2375ae674b3`, 605
+> bytes; rollback **2.2.13**, with 2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained;
+> `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS; see `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.14 as a
+> hostless node: `/health` answers `version: 2.2.14`, `role: node`; group `Local` 3/3 online; the
+> static `summrise-hub` binary is 2.2.14; oracle target `100.85.163.159:34337` (was
+> `100.85.163.159:32789`). Own MCP path is `http://127.0.0.1:7737/mcp/all` (standard `tools/list`
+> needs no selector; `tools/call` passes `arguments.device`), the page bridge
+> `POST /api/group/mcp`, and each device's local `/mcp`. 9VH (`C:\Program Files\Summrise`, data
+> `C:\Program Files\Summrise\data`) and 84T (`E:\Program Files\Summrise`, data
+> `E:\Program Files\Summrise\data`) run 2.2.14; data/ACL preserved and desktop relaunched; both
+> serve the 2.2.14 page (`/api/panel` 2.2.14) with `previous=2.2.13`. 84T's local broker
+> is retired (moved to vm2); the vm2 broker 8443 + relay 8444 and the oracle STUN forwarder remain
+> required (**S5.8 not met**), accepted as residual. `console.saisi.online` is static
+> release-artifacts only (`/installers/...`; `/` and `/health` return 404). **2.2.14 is the
+> read-only desktop AI workbench release:** the AI 工作台 body is one read-only observation desktop
+> (320px operations sidebar, main Run/Browser/Terminal window, live strip of up to three other
+> running tasks, execution film, Dock, 窗口总览, follow/pin, failure/disconnect/idle); the workbench
+> renders no pause/resume, approve/reject, approval cards, takeover/handback, end, cancel or retry
+> control and no screen/mouse/keyboard input. The backend Task API, policy, pause, takeover/handover
+> and end routes remain for compatibility, explicit `ask_tools` policies and rollback; the
+> supported default keeps `ask_tools` empty with browser actions allowed. `GET /api/local/tasks`
+> adds additive `failures`, `last_tool`, `active_call`; observation keeps `firstAtMs`; a task-list
+> read older than events no longer regresses activity order or C2. The landing hero and copy are
+> refreshed to the workbench (landing deploy is a separate manual dispatch). No MCP
+> protocol/tool-profile change, group-state/data-layout migration, dependency or DSH restart;
+> active tokens unchanged. Existing history rows remain readable; 2.2.13's decoder/live-Run/quiet
+> probe, 2.2.12's Activity diagnostics and token-scope visibility, 2.2.11's session-cap 128 /
+> auto-task rotation, 2.2.10's call-state labels and earlier work are carried forward. F1 fixed in
+> 2.2.4 and F4 in 2.2.5; F2 test hardening; **F3 remains open:** Setup's upgrade probe cannot copy
+> the live `chrome-profile` Cookies while the device's `chrome-headless-shell.exe` runs (`os error
+> 32`, `current.txt` untouched); upgrade with the browser engine stopped and relaunch the desktop
+> (done for 2.2.14). Acceptance for `R-1`..`R-6` was executed on 2026-12-20 and the operator signed
+> off at 19:20 CST as **accepted canary, PARTIAL / WAIVED, not a full PASS** (R-3 NOT RUN; S5.2
+> pilot and R-5 scale waived; R-1 visual/serial waived; topology and lossy rollback residuals
+> accepted); 2.2.14 is a page/observation release, not a new R-1..R-6 round. Rollout-created auto
+> tasks were ended after verification (9VH task-4c718d6e44c83388-a9fb64-1 and 84T task-fe209fc2c119e368-fd6e83-1 paused+completed; running_after=[] on both); the cleanup only targeted auto tasks started
+> at/after the rollout cutoff. Evidence:
+> `/mnt/build/lanes24/lf-evidence/2.2.14-release/EVIDENCE.md`,
+> `/mnt/build/lanes24/lf-evidence/2.2.14-release/CLOSEOUT`, and
+> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; pre-2.2.14 hub backup at
+> `/var/backups/summrise-pre-2.2.14-20261226T115911Z`. Sections below dated earlier describe prior records and remain as history.
+
+> **Prior state — 2026-12-25 (v2.2.13 AI-call/desktop coordination canary; retained as history).** `v2.2.13` is the published release and live
 > canary pointer (source `32320d608efe067eb1c7a6ec4b79b5b9c7b0b223`, tag `v2.2.13`, release `496540554`, source CI
 > `51643461454`, installer `51650371113`; pointer `99b24d509751a7d4271cc0161dfa70a3bcfc3ba5dbe843a748cf68d8304e6d3f`, 605
 > bytes; rollback **2.2.12**, with 2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained;

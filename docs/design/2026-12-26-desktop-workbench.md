@@ -159,6 +159,16 @@ are under `/mnt/build/lanes24/lf-evidence/2.2.14-implementation/gate/` and
 
 ## Known limits and follow-ups
 
+- **Deliberate differences from the mockups** (the boards are the visual reference; the page
+  composes with real product data): A's `最近调用` lists the three most recent settled calls
+  (the fixture yields `files.read`, `files.read`, `files.write`), not the mockup's hand-picked
+  `list/read/write`; a browser-only live-strip task shows `等待最新输出` instead of a fabricated
+  browser line (C1b skips image sessions); the Run title uses the task title
+  (`运行 #5 — 修复 checkout 布局`) rather than the mockup's action label; failure history includes
+  the failed current run (`历史运行 5 条`); `首行输出` is measured from the first observed frame,
+  so a fixture that only sends a late frame shows that later latency (the gate fixture sends the
+  first frame 0.4 s after start); and the sidebar omits the task timer in A/B (the Run header owns
+  it) while failure/disconnect rows show it.
 - C1a (backend per-task tail push) is not implemented; the client-side C1b is bounded, not free.
   A reconnect starts from fresh frames (no replay); the strip can briefly show `等待最新输出`.
 - A policy with explicit `ask_tools` still parks for approval at the API level, but the workbench

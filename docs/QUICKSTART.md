@@ -6,7 +6,15 @@ long forms are [`CONNECT-MCP.md`](CONNECT-MCP.md) (client contract, Task API, to
 [`PLUGINS.md`](PLUGINS.md) (plugin contract). The product statement is [`PRODUCT.md`](PRODUCT.md);
 the final design is [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md).
 
-> **2026-12-20 update (hostless cutover executed; next candidate in tree).** The hostless cutover
+> **2026-12-26 update (current canary `v2.2.14`).** The local page's AI 工作台 is the read-only
+> desktop workbench: the AI runs automatically and the operator observes (main stage, live strip,
+> execution film, Dock, honest failure/disconnect/idle states); there is no pause, approval,
+> takeover, end or retry control in the workbench. The MCP contract in this document is unchanged
+> (`ask_tools` defaults to empty; a client-supplied plan still drives `task.begin` →
+> calls → `task.end`); the 2026-12-20 note below is retained history. See
+> `docs/design/2026-12-26-desktop-workbench.md` and `docs/RELEASE.md`.
+
+> **Prior update (2026-12-20, hostless cutover executed; next candidate in tree; retained as history).** The hostless cutover
 > ran on 2026-12-20: the hub is a hostless node (`role: node`), group `Local` has 3/3 machines
 > online, and `/mcp/all` / `POST /api/group/mcp` are the working own paths (no public aggregator).
 > The next candidate in this tree makes routine MCP calls **automatic by default** (`ask_tools`

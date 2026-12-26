@@ -1,6 +1,30 @@
 # Local-first page and self-hosted group: current status and handoff
 
-> **2026-12-25 AI-call/desktop coordination release (v2.2.13, current).** `v2.2.13` is
+> **2026-12-26 desktop AI workbench release (v2.2.14, current).** `v2.2.14` is published and the
+> live canary pointer: source `main` `1880701cb7155795e4af8eae15ee64a863bed5de`, tag `v2.2.14`, release
+> `498361205` (prerelease, 22 assets, unsigned R1/D2), source CI `51937736578` (attempt 1, all five jobs success, 10:56:44–11:21:59Z, run completed 11:22:10Z), installer
+> `51940696070` (attempt 1, both jobs success, Linux hub/broker/relay and Windows installer 11:23:42–11:56:36Z, 22 assets in the draft release bundle); mirror `/installers/releases/v2.2.14/canary/`; pointer
+> `a2eb67618c251d40bee779290eac30db09c22d99450f264cd3f0f2375ae674b3` (605 bytes; previous `99b24d509751a7d4271cc0161dfa70a3bcfc3ba5dbe843a748cf68d8304e6d3f`; rollback **2.2.13**, with 2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
+> retained; `verify-release` **67 PASS / 0 FAIL, VERDICT=PASS**). **What ships:** the operator-approved read-only desktop
+> AI workbench (A multi-task / B single-task / C failure–disconnect–idle); the workbench renders no
+> pause/resume, approve/reject, approval cards, takeover/handback, end, cancel or retry control and
+> no screen/mouse/keyboard input; the operator observes, switches views and opens local tools while
+> the AI executes automatically. `GET /api/local/tasks` adds `failures`, `last_tool` and
+> `active_call` (local-page-only, additive); a task-list read older than events no longer regresses
+> activity order or C2. See `docs/design/2026-12-26-desktop-workbench.md` and `docs/RELEASE.md`.
+> **No MCP protocol/tool-profile change, group-state/data-layout migration, dependency or DSH
+> restart**; active tokens unchanged; backend pause/approval/takeover/end routes remain for
+> compatibility and rollback. **Local gates:** `cargo fmt --check`, workspace clippy
+> (`-D warnings`), full 18-crate device suite 4209 passed / 0 failed across the 18 workspace crates, summrise-device unit suite 2403 passed / 0 failed, `cargo xwin check`, page typecheck,
+> `TZ=UTC npm test` (208 files; 4893 passed, 2 expected fail), `npm run build`, `build-web.sh --check`, `gate:local` (all 7 legs passed),
+> static gates and `scripts/check.sh --fast` all exit 0. **Rollout:** hub on 2.2.14 `role: node`,
+> oracle target `100.85.163.159:32789` → `100.85.163.159:34337`, group `Local` 3/3; 9VH (20:00:45–20:01:28 CST); 84T (20:03:03–20:04:42 CST); data/ACL preserved,
+> desktop 5, `previous=2.2.13`. **Cleanup:** 9VH task-4c718d6e44c83388-a9fb64-1 and 84T task-fe209fc2c119e368-fd6e83-1 paused+completed; running_after=[] on both. **Backup:** `/var/backups/summrise-pre-2.2.14-20261226T115911Z`. **Live
+> verification:** PASS 20:12:02–20:13:28 CST — hub health/panel/page 2.2.14 with all 27 markers, idle page zh/en, C2 mid/after (failures/last_tool/active_call), diagnostics (discover -32601, exit-7, older page), live workbench page + screenshots; 9VH/84T state.get (health/install/baseline 2.2.14), local page + C2 summary, run-output encoding, and live runs.status follow (early-tail) all ok; live-verification-214.json ok=true. Acceptance remains **accepted canary, PARTIAL / WAIVED** (R-3 NOT RUN).
+> Evidence: `/mnt/build/lanes24/lf-evidence/2.2.14-release/` (`EVIDENCE.md`, `CLOSEOUT`,
+> `gate-full/`, logs). The 2.2.13 record below is retained history.
+
+> **Prior state (2026-12-25, v2.2.13 AI-call/desktop coordination release; retained as history).** `v2.2.13` is
 > published and the live canary pointer: source `main` `32320d608efe067eb1c7a6ec4b79b5b9c7b0b223`, tag `v2.2.13`, release
 > `496540554` (prerelease, 22 assets, unsigned R1/D2), source CI `51643461454`
 > (attempt 2, all five jobs success), installer `51650371113` (attempt 1, both jobs success; 22 assets); mirror
