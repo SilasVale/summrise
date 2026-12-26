@@ -3,19 +3,20 @@
 The public face of the product: `public/` is the whole site, deployed as static assets on
 Cloudflare Workers at **https://summrise.saisi.online**.
 
-> **State at the 2026-12-20 2.2.3 release.** The landing copy, Chinese dictionary, hero
-> preview and social card describe the **hostless** product with the
-> **AI-operations desktop** and automation default: an English-first page with a 中/EN switch, a
-> real operation desktop whose windows are created only from task calls, routine MCP tool calls
-> that execute without per-call approval, and a live record on the local page. The hostless
-> cutover was executed on 2026-12-20 (vm2 hubless, three devices online); **`v2.2.3` is now the
-> published release and installed on hub/9VH/84T** (2.2.2 was withdrawn after the pointer-ACL
-> finding; see `docs/RELEASE.md`), and a headless-Chrome DOM check on 2026-12-20 15:35 CST shows
-> the live landing rendering `2.2.3` (`.../2.2.3-release/landing-dom-after.txt`). Acceptance
-> remains PARTIAL / NOT RELEASABLE (`R-1`..`R-6` NOT RUN). The hero is a capture from the real MCP-driven automation gate
-> (`local-page-preview.f039848095.png`, 1280×657: English task “Fix the checkout layout”, four real
-> windows, no pending approval cards, test machine label `vm2`), replacing the hand-built hostless
-> design preview (`ded1da9ffa`). See the deploy and images notes below for live hashes.
+> **State at the 2026-12-26 v2.2.14 landing update.** The landing copy, Chinese dictionary and
+> hero preview describe the **hostless** product with the **read-only desktop workbench** and the
+> automation default: an English-first page with a 中/EN switch, a local page whose AI 工作台 is a
+> read-only workbench (a 320px operations sidebar, a main Run/Browser/Terminal window, a live strip
+> of up to three other running tasks, an execution film of the task's runs, a task Dock, an idle
+> local Dock and honest failure, disconnect and idle states), routine MCP tool calls that execute
+> without per-call approval, and a live record on the local page. The workbench renders no pause,
+> approve/reject, takeover/handback, end, cancel or retry control and no screen/mouse/keyboard
+> automation; the backend Task API and policy remain for compatibility and rollback. The rail has
+> four destinations — AI 工作台, 本机, 群组 (only while joined) and 接入与策略. The hero is a capture
+> from the 2.2.14 real-browser gate (`local-page-preview.24694d5c4a.png`, 1600×896: the multi-task
+> read-only workbench, four rail destinations, fixture task “修复 checkout 布局”, test machine label
+> `DESKTOP-84T3LIN`; fixture data, not live data). Release truth lives in `../docs/RELEASE.md`; the
+> social card is still the earlier 2026-12-18 hostless render (see the residual note under Images).
 
 ## Why this is not Rust
 
@@ -28,7 +29,7 @@ the rule buys — a check that runs where the other end runs — is `check.mjs`,
 
 ## What is here
 
-The names below are the current tree (2026-12-20). `fingerprint.mjs` rewrites the hashed infix of
+The names below are the current tree (2026-12-26). `fingerprint.mjs` rewrites the hashed infix of
 every asset and every reference in the page, `og.html`, this README, `check.mjs` and
 `render-og.sh`. Never hand-edit a hashed name; run the fingerprint flow.
 
@@ -37,9 +38,9 @@ public/
   index.html          the page: English in the markup, so it renders without JavaScript
   assets/site.c824bea66e.css     the stylesheet; light and dark tokens match device/ui
   assets/site.610df8d232.js      language switch, newest-release lookup, per-file size/version, sticky nav
-  assets/lang-zh.a2ffa69654.js   the Chinese strings, one dictionary
+  assets/lang-zh.771d4b2f8b.js   the Chinese strings, one dictionary
   assets/favicon.f14f542bed.svg  the light N3b brand mark, 48-square SVG; content hash matches the name
-  assets/local-page-preview.f039848095.png  MCP-driven automation capture of the local page's AI-operations desktop (hero; 1280×657)
+  assets/local-page-preview.24694d5c4a.png  real-browser-gate design preview of the 2.2.14 read-only workbench (hero; 1600×896)
   assets/activity-redacted.b8776750c3.png   real AI-activity crop, redacted; pre-local-first panel render
   assets/og.835d0117e5.png       1200x630 social card, rendered from og.html
   assets/manifest.json  content-addressed name map (written by fingerprint.mjs)
@@ -52,16 +53,19 @@ fingerprint.mjs       content-addresses the assets and rewrites every reference
 wrangler.jsonc        the Worker: static assets only, plus the custom domain
 ```
 
-`local-page-preview.f039848095.png` is a **labelled design-preview capture** of the local page's new
-AI-operations desktop (English default), not live data: it is `page-after.png` from the
-`gate-mcp-ui.mjs` run on the next-candidate debug device on 2026-12-20 (task “Fix the checkout
-layout”, opened via the designed MCP local door, four windows created by actual files/terminal/
-runs/browser calls, 0 approval cards). The topbar shows the test machine label `vm2`; no customer
-data, tokens or IPs are visible. The capture shows the AI-ops sidebar with an English plan and a
-real operation desktop with draggable Browser and Terminal windows, Files/Runs tabs, the Dock and
-the 中/EN switch; the Browser window mirrors the page itself. This replaces the hand-built hostless
-design preview (`ded1da9ffa`, originally from `lf-evidence/hostless-design/slice4/t4-preview/app-preview.html`,
-1155×778 at 2x), which showed a pending-approval card from the old policy.
+`local-page-preview.24694d5c4a.png` is a **labelled design-preview capture** of the 2.2.14
+read-only desktop workbench (the multi-task gate capture `workbench-multi-1600x896.png` from
+`device/console-page/web/scripts/gate-local.mjs`, run on 2026-12-26), not live data: it shows a
+fixture task “修复 checkout 布局” in the 320px operations sidebar's plan, a main Run window with
+live output, a live strip of three other running tasks, the task Dock and window overview, and the
+four rail destinations — AI 工作台, 本机, 群组 and 接入与策略. The topbar shows the test machine
+label `DESKTOP-84T3LIN`; no customer data, tokens or IPs are visible. The workbench is read-only:
+there are no pause, approve/reject, takeover/handback, end or cancel controls, no draggable
+windows, and no Mission Control. This replaces the earlier MCP-automation capture of the 2.2.3
+AI-operations desktop (which showed draggable Browser/Terminal windows, a Pause / Take over
+sidebar and the old icon rail). Evidence:
+`/home/zss/lf-evidence/2.2.14-implementation/gate/` (`workbench-multi-1600x896.png`,
+`gate-report.json`, `gate-local.log`).
 `activity-redacted.b8776750c3.png` is a real redacted crop from the pre-local-first
 server-rendered panel; it is retained until the new local page gets a captured activity crop, and
 the page labels it as a local panel render with a fixture session.
@@ -131,25 +135,32 @@ the message.
 ## Change the copy
 
 English is the default and lives in `index.html`; Chinese lives in
-`assets/lang-zh.a2ffa69654.js`. A translatable element carries `data-i18n="key"`, and the gate
+`assets/lang-zh.771d4b2f8b.js`. A translatable element carries `data-i18n="key"`, and the gate
 refuses a key on only one side:
 
 1. add `data-i18n="section.thing"` to the element in `index.html`, with its English text as content;
-2. add `"section.thing": "……"` to `assets/lang-zh.a2ffa69654.js`.
+2. add `"section.thing": "……"` to `assets/lang-zh.771d4b2f8b.js`.
 
 HTML is allowed in both: the switch swaps `innerHTML`, so `<br>`, `<em>` and the brand's inline
 `<svg>` survive translation. The document title and meta description are the two strings the
-switch cannot reach through the markup; they live in `assets/lang-zh.a2ffa69654.js` as
+switch cannot reach through the markup; they live in `assets/lang-zh.771d4b2f8b.js` as
 `meta.title` and `meta.description` and `assets/site.610df8d232.js` applies them.
 
-The page's story is the approved **hostless** product (2026-12-18 architecture): one local page on
-`127.0.0.1` with six Machine tabs and Fleet only when joined; a private group of your own machines
-— no fixed host — where admins approve changes together; one MCP door (`/mcp` this machine,
-`/mcp/all` the machines a fleet token names, directly); a record of every call and takeover on the
-same terminal or screen; no account, no vendor cloud and no public console. It does not advertise
-features gated behind `SUMMRISE_OPS_STREAM` (off by default), and it carries no console operator
-view or `console.saisi.online` link — `check.mjs` refuses the retired origin and
-`scripts/check-hostless-copy.mjs` keeps the retired host-shaped wording out.
+The page's story is the approved **hostless** product (2026-12-18 architecture) and the 2.2.14
+read-only desktop workbench: one local page on `127.0.0.1` with a labelled rail — AI 工作台, 本机,
+群组 (only while joined), 接入与策略 — where 本机, 群组 and 接入与策略 are inline pages; a private
+group of your own machines — no fixed host — where admins approve changes together; one MCP door
+(`/mcp` this machine, `/mcp/all` the machines a fleet token names, directly); a read-only AI
+workbench that shows the tasks an AI client runs (320px operations sidebar, main
+Run/Browser/Terminal window, live strip of up to three other running tasks, execution film, task
+Dock, honest failure/disconnect/idle states); automatic execution by default; and a record of every
+call. Local tools (Terminal, Files, Runs and read-only Screen) stay operator-driven. The workbench
+renders no pause, approve/reject, takeover/handback, end, cancel or retry control and no
+screen/mouse/keyboard automation (no CUA); the backend Task API and policy remain for API
+compatibility and rollback. It does not advertise features gated behind `SUMMRISE_OPS_STREAM` (off
+by default), and it carries no console operator view or `console.saisi.online` link — `check.mjs`
+refuses the retired origin and `scripts/check-hostless-copy.mjs` keeps the retired host-shaped
+wording out.
 
 **Deploy timing.** The copy describes the approved hostless product; the operator-directed 2.2.1
 canary (release commit `339c84de`, tag `v2.2.1`, release `489217009`) ships the hostless group base
@@ -190,9 +201,9 @@ stylesheet forever. Re-running with unchanged bytes is a no-op.
 
 `fingerprint.mjs` rewrites every reference in `public/index.html`, `og.html`, `check.mjs`,
 `render-og.sh` and this README. It does **not** rewrite the repository-root `README.md`, whose
-hero image points at `landing/public/assets/local-page-preview.f039848095.png`; if a preview
+hero image points at `landing/public/assets/local-page-preview.24694d5c4a.png`; if a preview
 replacement or asset pass renames that file, update the root README by hand. The preview file's
-current hash (`f039848095`) matches this tree; the 2026-12-20 landing pass updates the root README
+current hash (`24694d5c4a`) matches this tree; the 2026-12-26 landing pass updates the root README
 to the same asset.
 
 ## Render the social card
@@ -203,9 +214,11 @@ CHROME=/path/to/chrome ./landing/render-og.sh
 ```
 
 `og.html` is the 1200x630 card: the page's light tokens and hero copy, the light N3b mark, and a
-miniature of the hostless local-first page (six Machine tabs, Fleet group “home” when joined, the
-In sync group card with Admins 2 of 5 and 2 reachable, the record row and `/mcp` + `/mcp/all`
-reaching the machines a fleet token names). It is a hand-built miniature, not a screenshot.
+miniature of the earlier hostless local-first page (six Machine tabs, Fleet group “home” when
+joined, the In sync group card with Admins 2 of 5 and 2 reachable, the record row and `/mcp` +
+`/mcp/all` reaching the machines a fleet token names). It is a hand-built miniature, not a
+screenshot, and has not yet been redrawn for the 2.2.14 four-destination rail (see the residual
+note under Images).
 `render-og.sh` writes the PNG the manifest currently names and then runs `fingerprint.mjs`, so new
 bytes replace the old hash instead of leaving two cards; `check.mjs` pins `og:image`/`twitter:image`
 to the current card and requires 1200x630. `CHROME` wins when set; otherwise the script prefers
@@ -236,9 +249,18 @@ embedded-page icons; it passes on the current tree (9 assets verified).
 
 ## Images
 
-The hero is a **design-preview capture** of the AI-operations desktop,
-`local-page-preview.f039848095.png` (MCP-driven automation capture from `gate-mcp-ui.mjs`; test
-machine label `vm2`, English task, no customer data), replacing the hand-built hostless preview.
+The hero is a **design-preview capture** of the 2.2.14 read-only desktop workbench,
+`local-page-preview.24694d5c4a.png` (multi-task capture from the real-browser `gate-local.mjs`
+gate; test machine label `DESKTOP-84T3LIN`, fixture tasks, 1600×896), replacing the earlier 2.2.3
+AI-operations-desktop capture. It is labelled as a design preview from the real-browser gate, not
+live data.
+
+**Residual:** `og.html` and the rendered social card are still the 2026-12-18 hostless render.
+The card's miniature shows the old six-tab rail and the source description still says “six
+machine tabs”; neither matches the 2.2.14 four-destination rail and read-only workbench. Updating
+it needs a redraw and a re-render (`render-og.sh`), and `check.mjs`/`check-brand-assets.mjs` pin
+the current card hash and 1200×630 size, so it was deliberately left out of this pass. A follow-up
+should redraw the miniature, re-render the card and run `fingerprint.mjs` twice.
 
 The record section still uses `activity-redacted.b8776750c3.png`, a real 2x crop of the
 pre-local-first server-rendered panel's AI-activity section with a recorded terminal call. Its old
@@ -266,18 +288,21 @@ wrangler deploy
 DNS record and the certificate are created by the deploy. The `workers.dev` URL also exists; on a
 network that poisons `workers.dev` it is not reachable, which is why the page has its own name.
 
-**Current state (2026-12-20 15:40 CST; deploy of 02:45 CST).** The 2026-12-20 update is **deployed** to
+**Deploy record (2026-12-20 15:40 CST; deploy of 02:45 CST).** The 2026-12-20 update was **deployed** to
 `summrise.saisi.online` (wrangler 4.147.0, Worker version `c9bba40c-68af-4e0d-9d91-97352b1f6780`)
-following the operator's 2026-12-20 instruction to update the landing page. Live index sha256 is
-`474b24519c3d…` (matches the tree exactly; 23,556 bytes), with `lang-zh.a2ffa69654.js`,
-`local-page-preview.f039848095.png`, `favicon.f14f542bed.svg` and `og.835d0117e5.png` all answering
-200 on the custom domain. Evidence: `/mnt/build/lanes24/lf-evidence/next-phase-20261220/landing/`
-(`live-20261220-final.png`, `tree-before-deploy.sha256`, `live-before-20261220.html`; the old live
-tree served index sha256 `c783accc…`). The deploy published the next-candidate **copy and preview**
-(real MCP-driven desktop capture, English default + 中/EN, automation default). The same copy is
-live while `v2.2.3` is installed on hub/9VH/84T and the landing's dynamic release line renders
-`2.2.3` (DOM check in `/mnt/build/lanes24/lf-evidence/2.2.3-release/landing-dom-after.txt`).
-Acceptance remains PARTIAL / NOT RELEASABLE (`R-1`..`R-6` NOT RUN). Before any future
+following the operator's 2026-12-20 instruction to update the landing page. The live index sha256
+was `474b24519c3d…` (23,556 bytes), with the then-current Chinese dictionary and preview capture,
+`favicon.f14f542bed.svg` and `og.835d0117e5.png` all answering 200 on the custom domain. Evidence:
+`/mnt/build/lanes24/lf-evidence/next-phase-20261220/landing/` (`live-20261220-final.png`,
+`tree-before-deploy.sha256`, `live-before-20261220.html`; the old live tree served index sha256
+`c783accc…`). The deploy published the next-candidate **copy and preview** (real MCP-driven desktop
+capture, English default + 中/EN, automation default). That deployed copy described the 2.2.3-era
+AI-operations desktop while `v2.2.3` was installed on hub/9VH/84T and the landing's dynamic release
+line rendered `2.2.3` (DOM check in
+`/mnt/build/lanes24/lf-evidence/2.2.3-release/landing-dom-after.txt`).
+Acceptance remains PARTIAL / NOT RELEASABLE (`R-1`..`R-6` NOT RUN). This is the last recorded
+landing deploy: it published the 2.2.3-era copy and preview. The 2026-12-26 v2.2.14 copy, hero
+capture and dictionary in this tree have not been deployed by that pass. Before any future
 deploy, run `node landing/check.mjs`, `node --test landing/check.test.mjs`, the layout gate and
 `node scripts/check-hostless-copy.mjs` on the final tree, re-run `fingerprint.mjs` twice, then
 verify the live index/favicon/OG/preview hashes after deploy. CI's `landing` job and the dry-run

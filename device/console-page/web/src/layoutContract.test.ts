@@ -1014,6 +1014,12 @@ describe("the page draws through tokens", () => {
     // operator-approved navigation redesign (2026-12-21 / completed 2026-12-22) and carry the
     // same Option D palette in their own scopes; they join that allowance for the same reason:
     // the generator does not carry the D values yet.
+    // dDesktopShell.css / dDesktopOps.css / dDesktopStage.css are the 2.2.14 desktop AI workbench
+    // (design record docs/design/2026-12-26-desktop-workbench.md; operator-approved 1600×896
+    // boards under /home/zss/lf-evidence/2.2.14-mockup/v2/: multi-task, single-task and failure/
+    // disconnect/idle). They stay under the same Option D palette (ink functional, orange brand/
+    // warning only, neutral stage) and the same temporary allowance until the D values move into
+    // the generated sheet.
     const allowed = new Set([
       "terminalWorkspaceHelpers.ts",
       "local.css",
@@ -1022,7 +1028,10 @@ describe("the page draws through tokens", () => {
       "dMachinePages.css",
       "dGroupPages.css",
       "dAccessPage.css",
-      "dLocalToolsDrawer.css"
+      "dLocalToolsDrawer.css",
+      "dDesktopShell.css",
+      "dDesktopOps.css",
+      "dDesktopStage.css"
     ]);
     const offenders: string[] = [];
     for (const file of walk(here)) {

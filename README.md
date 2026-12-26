@@ -8,15 +8,17 @@
 
 <p align="center"><a href="https://github.com/SilasVale/summrise/releases"><img src="https://img.shields.io/github/v/release/SilasVale/summrise?include_prereleases&label=release&color=6f6a60" alt="Release"></a> <a href="https://github.com/SilasVale/summrise/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/SilasVale/summrise/ci.yml?branch=main&label=ci" alt="CI"></a> <a href="https://summrise.saisi.online"><img src="https://img.shields.io/badge/site-summrise.saisi.online-e8590c" alt="Site"></a></p>
 
-<!-- Hero: the landing's labelled design-preview capture, captured from the real MCP automation gate
-     with test machine label vm2 and sample task data only. The file is content-addressed; update
-     this src by hand if a preview replacement renames it. See landing/README.md. -->
-<p align="center"><img src="landing/public/assets/local-page-preview.f039848095.png" width="860" alt="Design preview captured from Summrise’s MCP automation run: the English AI-ops sidebar with a three-step plan, and a real operation desktop with Browser, Terminal, Files and Runs windows, the Dock and a 中/EN switch"></p>
+<!-- Hero: the landing's labelled design-preview capture, captured from the 2.2.14 real-browser gate
+     (multi-task read-only workbench) with test machine label DESKTOP-84T3LIN and fixture tasks
+     only. The file is content-addressed; update this src by hand if a preview replacement renames
+     it. See landing/README.md. -->
+<p align="center"><img src="landing/public/assets/local-page-preview.24694d5c4a.png" width="860" alt="Design preview captured from the 2.2.14 real-browser gate: the read-only AI workbench with a 320px operations sidebar showing the plan for “修复 checkout 布局”, a main Run window with live output, a live strip of three other running tasks, the task Dock and window overview, and the four rail destinations — AI 工作台, 本机, 群组 and 接入与策略 — on test machine DESKTOP-84T3LIN"></p>
 
 An AI client can already talk. Summrise is what lets it **work**: a real Windows machine behind one
-MCP door, a real operation desktop that shows only the windows the task actually uses, and a
-complete record on this machine's loopback page. Routine operations run without per-call approval;
-you can still watch, pause, take over the keyboard or end a task on this machine.
+MCP door, a local page whose read-only workbench shows the tasks an AI client runs on this machine,
+and a complete record on the loopback page. Routine operations run without per-call approval; you
+watch the run, switch views and open local tools — the AI workbench itself has no pause,
+approval, takeover or end controls.
 
 - **Hands, not a lookalike.** A terminal, files, Chrome, the screen and runs on the machine the work
   belongs to — not a hosted sandbox. Groups are hostless: every member holds the same signed group
@@ -25,19 +27,25 @@ you can still watch, pause, take over the keyboard or end a task on this machine
   profiles (core 38 tools), plugin tools behind the same endpoint, and a record of every call. The
   local door is `http://127.0.0.1:<port>/mcp`; a group's `/mcp/all` takes a fleet token and an
   explicit machine list.
-- **Automated by default; the brake stays yours.** Routine `terminal.*`, `files.*`, `runs.*` and
+- **Automated by default; the token is the boundary.** Routine `terminal.*`, `files.*`, `runs.*` and
   `browser.*` calls execute automatically under the token's scope — no per-call `允许一次` click and
   no operator presence. Token scope / destructive consent remains the standing authorization gate,
-  an operator-configured ask policy or `browser_actions=ask` still asks on the target local page,
-  and every call is audited and shown live. Pause, takeover, handback and end are decided only on
-  the executing machine's local page; the AI cannot approve itself or change policy.
-- **A real operation desktop.** The local page is English by default with a 中/EN switch. Idle, it
-  says honestly that no AI task exists and offers local tools explicitly from the Dock. A task
-  materializes only the windows its calls actually use — multiple real windows that drag, clamp,
-  focus, minimize, maximize, close and restore from the Dock, with Mission Control over real
-  windows only. No fabricated sessions, no `Sessions on this machine` manager inside the AI stage.
-- **Watch read-only, act only here.** Observation is a read-only stream; group pages observe
-  remote Tasks read-only and controls live on the executing machine's local page.
+  the product default keeps `ask_tools` empty with browser actions allowed, and every call is
+  recorded and shown live in the read-only workbench. The backend Task API (pause, approval,
+  takeover/handback, end) remains for compatibility and rollback; the workbench renders none of
+  those controls, and the AI cannot change policy.
+- **A read-only operation desktop.** The local page is English by default with a 中/EN switch and
+  keeps four rail destinations — AI 工作台, 本机, 群组 (only while joined) and 接入与策略 — with 本机,
+  群组 and 接入与策略 as inline pages. The AI 工作台 is a read-only workbench: a 320px operations
+  sidebar with the plan, a main Run/Browser/Terminal window, a live strip of up to three other
+  running tasks with their latest output line, an execution film of the task's runs, a task Dock,
+  an idle local Dock and honest failure, disconnect and idle states. The operator observes and
+  switches views; the workbench has no pause, approve/reject, takeover/handback, end, cancel or
+  retry control, and nothing drives the screen, mouse or keyboard. No draggable windows and no
+  Mission Control.
+- **Local tools stay yours.** Terminal, Files, Runs and read-only Screen are operator-driven local
+  tools outside the AI workbench; group pages observe remote Tasks read-only. There is no screen,
+  mouse or keyboard automation (no CUA).
 - **It maintains itself.** The launcher verifies, repairs and swaps the app only against a signed
   release document, so a bad network or a bad build is a recoverable state.
 
@@ -59,14 +67,14 @@ A plugin is an MCP server installed from a directory; its tools appear as `<name
 <tr>
 <td width="50%" valign="top">
 
-**Automate, watch, take over**<br>
-An English-default AI-operations desktop: topbar task/status/pause, an AI-ops sidebar with plan, action cards and compatible approval cards, and stage windows (Browser, Terminal, Files, Runs, Screen) plus a Dock. Take over in the same window; hand back or end when done.
+**Automate, watch, switch views**<br>
+A read-only desktop workbench: a 320px operations sidebar with the plan, a main Run/Browser/Terminal window, a live strip of up to three other running tasks with their latest output line, an execution film of the task's runs, a task Dock and honest failure, disconnect and idle states. The operator observes and switches views; local Terminal, Files, Runs and read-only Screen tools stay operator-driven.
 
 </td>
 <td width="50%" valign="top">
 
 **Reach your own machines**<br>
-The device dials only the machines in its own group over your private network; no public listener. The page is this machine's own at `127.0.0.1`; its six machine tabs keep working when peers are unreachable or the group is out of sync.
+The device dials only the machines in its own group over your private network; no public listener. The page is this machine's own at `127.0.0.1`; 本机, 接入与策略 and the read-only AI 工作台 keep working when peers are unreachable or the group is out of sync.
 
 </td>
 </tr>

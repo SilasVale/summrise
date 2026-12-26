@@ -13,6 +13,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const dCss = readFileSync(path.join(here, "d.css"), "utf8");
 const navCss = readFileSync(path.join(here, "dNavPages.css"), "utf8");
 const component = readFileSync(path.join(here, "DWorkbench.tsx"), "utf8");
+const desktopWorkbench = readFileSync(path.join(here, "DDesktopWorkbench.tsx"), "utf8");
+const desktopOps = readFileSync(path.join(here, "DDesktopOps.tsx"), "utf8");
+const desktopStage = readFileSync(path.join(here, "DDesktopStage.tsx"), "utf8");
+const desktopShellCss = readFileSync(path.join(here, "dDesktopShell.css"), "utf8");
+const desktopOpsCss = readFileSync(path.join(here, "dDesktopOps.css"), "utf8");
+const desktopStageCss = readFileSync(path.join(here, "dDesktopStage.css"), "utf8");
 const model = readFileSync(path.join(here, "dModel.ts"), "utf8");
 const localApp = readFileSync(path.join(here, "LocalApp.tsx"), "utf8");
 const copy = readFileSync(path.join(here, "localAiCopy.ts"), "utf8");
@@ -131,19 +137,20 @@ describe("Option D palette: ink functional + orange brand/confirmation only", ()
     expect(navCss).toMatch(/\.rnav-label\{[^}]*font-size:9\.5px/);
     expect(dCss).toMatch(/\.app \.browser-win\{left:28px; top:24px; width:744px; height:566px/);
     expect(dCss).toMatch(/\.app \.terminal-win\{left:auto; right:28px; top:70px; width:368px; height:336px/);
-    // The stage is a real window manager, not a static mock: drag cursor, working controls, maximize.
+    // The old draggable window manager is gone; 2.2.14 is a view-only frame with neutral controls.
     expect(dCss).toMatch(/\.app \.winbar\{cursor:grab; user-select:none; touch-action:none/);
     expect(dCss).toMatch(/\.app \.wbtn\{appearance:none/);
     expect(dCss).toMatch(/\.app \.win\.is-maxed\{[^}]*transform:none !important/);
     expect(dCss).toMatch(/\.app \.win-resize\{position:absolute; z-index:20; background:transparent; touch-action:none\}/);
     expect(dCss).toMatch(/\.app \.win-resize-se\{right:0; bottom:0; width:14px; height:14px; cursor:nwse-resize\}/);
     expect(dCss).toMatch(/\.app \.win\.is-resizing\{transition:none; user-select:none\}/);
-    expect(component).toContain("data-lf-win-drag");
-    expect(component).toContain("data-lf-win-close");
-    expect(component).toContain("data-lf-win-min");
-    expect(component).toContain("data-lf-win-max");
-    expect(component).toContain("data-lf-win-resize");
-    expect(component).toContain("data-lf-win-box");
+    expect(desktopStage).toContain("data-lf-window-close");
+    expect(desktopStage).toContain("data-lf-window-min");
+    expect(desktopStage).toContain("data-lf-window-max");
+    expect(desktopStage).toContain("data-lf-main-window");
+    expect(desktopStage).toContain("data-lf-window-title");
+    expect(desktopStage).not.toContain("data-lf-win-drag");
+    expect(desktopStage).not.toContain("data-lf-win-resize");
     expect(dCss).toMatch(/\.app \.dock\{[^}]*left:50%; bottom:16px/);
     expect(dCss).toMatch(/\.app \.dicon\.browser\{background:linear-gradient\(160deg,#4a4d55,#121318\)\}/);
     // Stage is neutral silver glass (no blue/purple gradient).
@@ -159,10 +166,13 @@ describe("Option D palette: ink functional + orange brand/confirmation only", ()
     expect(dCss).toMatch(/\.app \.ops > \.steps\{flex:1 1 auto; min-height:160px; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain/);
     expect(dCss).toMatch(/\.app \.chips\{flex-wrap:wrap; overflow:visible; row-gap:6px/);
     expect(dCss).toMatch(/\.app \.ops \.steps\{flex:none; min-height:0; overflow:visible\}/);
-    expect(component).toContain("data-lf-ops-following");
-    expect(component).toContain("onFollowScroll");
-    expect(component).toContain("lastTopsRef");
-    expect(component).toContain("pinToLatest");
+    // The 2.2.14 sidebar owns its body scroll; calls keep plan order (or newest-first without a
+    // plan) and the digest/footers stay fixed. The old top-follow scroll logic was removed with
+    // the old AI-ops body.
+    expect(desktopOps).toContain("data-lf-ops-body");
+    expect(desktopOps).toContain("data-lf-recent-call");
+    expect(desktopOpsCss).toMatch(/\.dx-ops-body\s*\{[^}]*overflow-y:\s*auto/);
+    expect(desktopOps).not.toContain("onFollowScroll");
   });
 
   it("keeps long task titles, terminal captions and shrunken stages from clipping or overlapping", () => {
@@ -176,10 +186,10 @@ describe("Option D palette: ink functional + orange brand/confirmation only", ()
     // Narrow stack: the stage may shrink to the remaining height instead of overflowing the app.
     expect(dCss).toMatch(/\.app \.stagewrap\{grid-column:2; grid-row:2; padding:0 8px 8px; min-height:0\}/);
     expect(dCss).toMatch(/\.app \.stage\{min-height:0\}/);
-    // A stage resize clamps explicit boxes and pulls dragged windows back inside.
-    expect(component).toContain("dClampBox");
-    expect(component).toContain("ResizeObserver");
-    expect(component).toContain("keepInStage");
+    // View-only stage: windows stay inside the stage surface via layout/CSS; no drag/clamp refs.
+    expect(desktopStage).toContain("dx-stage-surface");
+    expect(desktopStage).not.toContain("dClampBox");
+    expect(desktopStage).not.toContain("keepInStage");
     // The task menu anchors to the wrapped topbar and fits the phone width instead of hanging
     // off the right edge; unbroken task-title tokens wrap inside the ops subtitle.
     expect(dCss).toMatch(/\.app \.topbar\{[^}]*position:relative; z-index:20/);
@@ -199,11 +209,12 @@ describe("Option D palette: ink functional + orange brand/confirmation only", ()
     expect(dCss).toMatch(/\.app \.hist-row > span:first-child\{min-width:0; overflow-wrap:anywhere\}/);
     expect(dCss).toMatch(/\.app \.ops-notice\{[^}]*overflow-wrap:anywhere\}/);
     expect(component).toContain('className={"topbar" + (taskMenuOpen || accountOpen ? " menu-open" : "")}');
-    // Collapsing the AI-ops pane leaves a slim strip with its expand toggle, not a dead button.
-    expect(navCss).toMatch(/\.app \.body\.ops-collapsed\{grid-template-columns:68px 40px minmax\(0,1fr\)\}/);
-    expect(dCss).toMatch(/\.app \.ops\.ops-closed\{[^}]*align-items:center/);
-    expect(dCss).toContain(".app .ops.ops-closed{display:flex; flex-direction:row");
-    expect(component).toContain("props.opsOpen ? C.collapse : C.expand");
+    // 2.2.14: the desktop AI workbench is a read-only ops + stage composition; the old collapsible
+    // AI-ops strip is gone (inline pages keep their own shell).
+    expect(desktopWorkbench).toContain("DDesktopOps");
+    expect(desktopWorkbench).toContain("DDesktopStage");
+    expect(desktopWorkbench).toContain('data-lf-desktop="true"');
+    expect(desktopShellCss).toMatch(/\.app \.body\.dx-body\s*\{[^}]*grid-template-columns:\s*68px 320px minmax\(0,\s*1fr\)/);
   });
 
   it("ships the D workbench, not the retired P1 sidebar/stage or ai.css", () => {
@@ -216,8 +227,46 @@ describe("Option D palette: ink functional + orange brand/confirmation only", ()
     expect(localApp).toContain('import "./d.css"');
     expect(component).toContain("data-lf-rail");
     expect(component).toContain("data-lf-live-chip");
-    expect(component).toContain("data-lf-approval");
-    expect(component).toContain("data-lf-mission");
+    expect(component).not.toContain("data-lf-approval");
+    expect(component).not.toContain("data-lf-pause");
+    // 2.2.14 read-only workbench: A/B/C live strip, film, task Dock, 窗口总览 and honest states.
+    expect(desktopStage).toContain("data-lf-live-strip");
+    expect(desktopStage).toContain("data-lf-overview");
+    expect(desktopStage).toContain("data-lf-run-tail");
+    expect(desktopStage).toContain("data-lf-film-item");
+    expect(desktopStage).toContain("data-lf-dock");
+    expect(desktopStage).toContain("data-lf-failure");
+    expect(desktopStage).toContain("data-lf-disconnect");
+    expect(desktopStage).toContain("data-lf-idle");
+    expect(desktopOps).toContain("data-lf-ops");
+    // No operator-control hooks, handlers or verbs in the new workbench: the AI is automatic and
+    // the operator observes/switches view only. Backend routes stay in LocalApp for rollback.
+    const newUi = `${desktopWorkbench}\n${desktopOps}\n${desktopStage}`;
+    for (const forbidden of [
+      "data-lf-pause",
+      "data-lf-approval",
+      "data-lf-approval-allow",
+      "data-lf-approval-deny",
+      "data-lf-takeover",
+      "data-lf-handback",
+      "data-lf-end-task",
+      "data-lf-cancel-call",
+      "pendingApprovals",
+      "onDecide",
+      "onTogglePause",
+      "onTakeover",
+      "onHandback",
+      "onOpenEnd",
+      "onCancelCall",
+      "暂停",
+      "审批",
+      "允许",
+      "拒绝",
+      "交还",
+      "重试"
+    ]) {
+      expect(newUi, `operator control ${forbidden} must not be rendered by the 2.2.14 workbench`).not.toContain(forbidden);
+    }
     expect(copy).toContain("窗口总览");
     expect(component).toContain("useAiCopy");
     expect(model).toContain("AI 正在操作");
@@ -226,6 +275,11 @@ describe("Option D palette: ink functional + orange brand/confirmation only", ()
     // crumb renders the plain `本机 / <MACHINE>` text with the `·` separator.
     expect(component).toContain("crumb-machine-text");
     expect(component).not.toContain("⌄");
+    // The Option D sheets for the new workbench keep the 11px floor and reduced-motion safety.
+    for (const sheet of [desktopShellCss, desktopOpsCss, desktopStageCss]) {
+      expect(sheet).not.toMatch(/font-size:\s*(?:[0-9]|10)(?:\.\d+)?px/);
+    }
+    expect(`${desktopOpsCss}\n${desktopStageCss}`).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
   });
 
   it("keeps D responsive breakpoints and reduced-motion safety", () => {

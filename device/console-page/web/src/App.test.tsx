@@ -4601,7 +4601,7 @@ describe("Access is hub-only", () => {
     expect(document.querySelector("[data-lf-stage]")).toBeTruthy();
     expect(document.querySelector("[data-lf-dock]")).toBeTruthy();
     expect(document.querySelector("[data-lf-window]")).toBeNull();
-    expect(document.querySelector('[data-lf-desktop-idle="true"]')).toBeTruthy();
+    expect(document.querySelector('[data-lf-idle="true"]')).toBeTruthy();
 
     // None of the hub's reads ran: no fleet, tokens, audit, tools, health or workspace calls.
     for (const read of [

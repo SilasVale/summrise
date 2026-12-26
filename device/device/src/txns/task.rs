@@ -289,6 +289,33 @@ impl Task {
         summary
     }
 
+    /// The local page's task summary: [`Task::summary_json`] plus the bounded call-derived facts
+    /// the page's multi-task view needs — `failures` (the task's existing counter), `last_tool`
+    /// (the newest call card's tool, `null` when there is none) and `active_call` (the in-flight
+    /// call's `tool`, `title` and `started_at_ms`, `null` when no call is in flight). The MCP
+    /// `task.list` summary stays [`Task::summary_json`], so these fields are local-page only; they
+    /// are derived from the recent-call card ring by the caller, never persisted.
+    ///
+    /// `active_call` is `Some((tool, title, started_at_ms))` for the in-flight call.
+    pub(crate) fn local_summary_json(
+        &self,
+        last_tool: Option<&str>,
+        active_call: Option<(&str, &str, i64)>,
+    ) -> Value {
+        let mut summary = self.summary_json();
+        summary["failures"] = json!(self.failures);
+        summary["last_tool"] = json!(last_tool);
+        summary["active_call"] = match active_call {
+            Some((tool, title, started_at_ms)) => json!({
+                "tool": tool,
+                "title": title,
+                "started_at_ms": started_at_ms,
+            }),
+            None => Value::Null,
+        };
+        summary
+    }
+
     /// How long the task ran (or has run so far), in milliseconds.
     pub(crate) fn duration_ms(&self) -> u64 {
         let end = self.ended_at_ms.unwrap_or(self.last_activity_ms);

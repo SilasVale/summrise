@@ -20,6 +20,7 @@ import {
   aiMergeOperator,
   aiMergeTaskList,
   aiMergeTaskRead,
+  aiMergeTaskReadUnderEvents,
   aiNextTaskSelection,
   aiOrderedCalls,
   aiPendingApprovals,
@@ -866,5 +867,212 @@ describe("task session quota", () => {
     );
     expect(state.tasks["task-old"]!.sessionLimit).toBe(AI_TASK_SESSION_LIMIT);
     expect(AI_TASK_SESSION_LIMIT).toBe(128);
+  });
+});
+
+describe("C2 summary extras (failures / lastTool / activeCall)", () => {
+  it("parses C2 fields defensively and leaves them absent when the device does not send them", () => {
+    const parsed = parseAiTask({
+      task_id: "task-c2",
+      failures: 2,
+      last_tool: "runs.exec",
+      active_call: { tool: "runs.exec", title: "运行端到端测试", started_at_ms: 1_200 }
+    })!;
+    expect(parsed.failures).toBe(2);
+    expect(parsed.lastTool).toBe("runs.exec");
+    expect(parsed.activeCall).toEqual({ tool: "runs.exec", title: "运行端到端测试", startedAtMs: 1_200 });
+
+    // Older devices send none of the extras: no field is invented.
+    const bare = parseAiTask({ task_id: "task-bare" })!;
+    expect(bare.failures).toBeUndefined();
+    expect(bare.lastTool).toBeUndefined();
+    expect(bare.activeCall).toBeUndefined();
+    expect("failures" in bare).toBe(false);
+    expect("lastTool" in bare).toBe(false);
+    expect("activeCall" in bare).toBe(false);
+
+    // Malformed values never invent a count, tool or active call.
+    const junk = parseAiTask({ task_id: "task-junk", failures: -3, last_tool: "   ", active_call: { title: "no tool" } })!;
+    expect(junk.failures).toBeUndefined();
+    expect(junk.lastTool).toBeNull();
+    expect(junk.activeCall).toBeNull();
+    const moreJunk = parseAiTask({ task_id: "task-junk2", failures: "nope", last_tool: 7, active_call: "x" })!;
+    expect(moreJunk.failures).toBeUndefined();
+    expect(moreJunk.lastTool).toBeNull();
+    expect(moreJunk.activeCall).toBeNull();
+
+    // Numeric strings and camelCase fallbacks are tolerated; counts are floored.
+    const alt = parseAiTask({ task_id: "task-alt", failures: "3", lastTool: "browser.eval", activeCall: { tool: "browser.eval", startedAtMs: 900 } })!;
+    expect(alt.failures).toBe(3);
+    expect(alt.lastTool).toBe("browser.eval");
+    expect(alt.activeCall).toEqual({ tool: "browser.eval", title: null, startedAtMs: 900 });
+    expect(parseAiTask({ task_id: "task-floor", failures: 2.9 })!.failures).toBe(2);
+
+    // Explicit nulls mean "no active call / no tool yet".
+    const explicitNull = parseAiTask({ task_id: "task-null", active_call: null, last_tool: null })!;
+    expect(explicitNull.activeCall).toBeNull();
+    expect(explicitNull.lastTool).toBeNull();
+  });
+
+  it("keeps C2 extras in sync with call events so a stale summary cannot override live changes", () => {
+    let state = aiMergeTaskList(emptyAiState(), [
+      parseAiTask({
+        task_id: "task-c2",
+        title: "C2",
+        state: "running",
+        failures: 0,
+        last_tool: "browser.open",
+        active_call: null,
+        started_at_ms: 1_000
+      })!
+    ]);
+    expect(state.tasks["task-c2"]!.failures).toBe(0);
+    expect(state.tasks["task-c2"]!.lastTool).toBe("browser.open");
+
+    state = aiApplyEvent(state, ev("call.started", { trace: "tr-run", task_id: "task-c2", tool: "runs.exec", title: "Run tests", args_summary: "cmd=npm test", started_at_ms: 2_000 }), 2_000);
+    expect(state.tasks["task-c2"]!.lastTool).toBe("runs.exec");
+    expect(state.tasks["task-c2"]!.activeCall).toEqual({ tool: "runs.exec", title: "Run tests", startedAtMs: 2_000 });
+
+    // A successful finish clears the active seed and never increments failures.
+    state = aiApplyEvent(state, ev("call.finished", { trace: "tr-run", task_id: "task-c2", ok: true, state: "completed", ended_at_ms: 3_000, ms: 1_000 }), 3_000);
+    expect(state.tasks["task-c2"]!.activeCall).toBeNull();
+    expect(state.tasks["task-c2"]!.failures).toBe(0);
+    expect(state.tasks["task-c2"]!.lastTool).toBe("runs.exec");
+
+    // A failed finish increments the existing counter once; a repeat of the same failure does not.
+    state = aiApplyEvent(state, ev("call.started", { trace: "tr-fail", task_id: "task-c2", tool: "runs.exec", started_at_ms: 3_500 }), 3_500);
+    state = aiApplyEvent(state, ev("call.finished", { trace: "tr-fail", task_id: "task-c2", ok: false, state: "failed", reason: "executed_failure", ended_at_ms: 4_000, ms: 500 }), 4_000);
+    expect(state.tasks["task-c2"]!.failures).toBe(1);
+    expect(state.tasks["task-c2"]!.activeCall).toBeNull();
+    state = aiApplyEvent(state, ev("call.finished", { trace: "tr-fail", task_id: "task-c2", ok: false, state: "failed", reason: "executed_failure", ended_at_ms: 4_100, ms: 600 }), 4_100);
+    expect(state.tasks["task-c2"]!.failures).toBe(1);
+
+    // A denied call with a failure reason is a failure (counted once); a policy refusal is not.
+    state = aiApplyEvent(state, ev("call.started", { trace: "tr-den", task_id: "task-c2", tool: "runs.exec", started_at_ms: 4_500 }), 4_500);
+    state = aiApplyEvent(state, ev("call.denied", { trace: "tr-den", task_id: "task-c2", tool: "runs.exec", reason: "executed_failure", ended_at_ms: 5_000, ms: 500 }), 5_000);
+    expect(state.tasks["task-c2"]!.failures).toBe(2);
+    expect(state.tasks["task-c2"]!.activeCall).toBeNull();
+    state = aiApplyEvent(state, ev("call.started", { trace: "tr-ref", task_id: "task-c2", tool: "terminal.write", started_at_ms: 5_500 }), 5_500);
+    state = aiApplyEvent(state, ev("call.denied", { trace: "tr-ref", task_id: "task-c2", tool: "terminal.write", reason: "operator_paused", ended_at_ms: 5_600 }), 5_600);
+    expect(state.tasks["task-c2"]!.failures).toBe(2);
+    expect(state.tasks["task-c2"]!.activeCall).toBeNull();
+    expect(aiCallState(state.tasks["task-c2"]!.calls.find((entry) => entry.trace === "tr-ref")!)).toBe("refused");
+  });
+
+  it("leaves an event-only task without a C2 counter so the failure count falls back to call cards", () => {
+    let state = emptyAiState();
+    state = aiApplyEvent(state, ev("task.started", { task_id: "task-ev", title: "Ev", started_at_ms: 1_000 }), 1_000);
+    state = aiApplyEvent(state, ev("call.started", { trace: "tr-ev", task_id: "task-ev", tool: "runs.exec", started_at_ms: 1_000 }), 1_000);
+    expect(state.tasks["task-ev"]!.lastTool).toBe("runs.exec");
+    expect(state.tasks["task-ev"]!.activeCall).toEqual({ tool: "runs.exec", title: null, startedAtMs: 1_000 });
+    expect(state.tasks["task-ev"]!.failures).toBeUndefined();
+    state = aiApplyEvent(state, ev("call.finished", { trace: "tr-ev", task_id: "task-ev", ok: false, state: "failed", ended_at_ms: 2_000, ms: 1_000 }), 2_000);
+    expect(state.tasks["task-ev"]!.failures).toBeUndefined();
+    expect(state.tasks["task-ev"]!.activeCall).toBeNull();
+  });
+
+  it("keeps C2 fields across list/detail merges and prefers event-maintained values on races", () => {
+    // A list summary seeds C2 extras; a detail read without last_tool/active_call keeps them.
+    let state = aiMergeTaskList(emptyAiState(), [
+      parseAiTask({
+        task_id: "task-m",
+        title: "M",
+        state: "running",
+        failures: 1,
+        last_tool: "browser.eval",
+        active_call: { tool: "browser.eval", title: "Eval", started_at_ms: 2_000 }
+      })!
+    ]);
+    state = aiMergeTaskRead(state, parseAiTask({ task_id: "task-m", title: "M", state: "running", failures: 1, calls: [{ trace: "tr-1", tool: "browser.eval", state: "running" }] })!);
+    expect(state.tasks["task-m"]!.failures).toBe(1);
+    expect(state.tasks["task-m"]!.lastTool).toBe("browser.eval");
+    expect(state.tasks["task-m"]!.activeCall).toEqual({ tool: "browser.eval", title: "Eval", startedAtMs: 2_000 });
+
+    // A list summary with no C2 fields (older device) must not wipe the known extras.
+    state = aiMergeTaskList(state, [parseAiTask({ task_id: "task-m", title: "M (list)", state: "running" })!]);
+    expect(state.tasks["task-m"]!.failures).toBe(1);
+    expect(state.tasks["task-m"]!.lastTool).toBe("browser.eval");
+    expect(state.tasks["task-m"]!.activeCall).toEqual({ tool: "browser.eval", title: "Eval", startedAtMs: 2_000 });
+
+    // A newer summary's explicit nulls win.
+    state = aiMergeTaskList(state, [parseAiTask({ task_id: "task-m", title: "M (list 2)", state: "running", failures: 2, last_tool: null, active_call: null })!]);
+    expect(state.tasks["task-m"]!.failures).toBe(2);
+    expect(state.tasks["task-m"]!.lastTool).toBeNull();
+    expect(state.tasks["task-m"]!.activeCall).toBeNull();
+
+    // Detail read while events landed: the event-maintained extras win over the older read.
+    let raced = aiMergeTaskList(emptyAiState(), [
+      parseAiTask({ task_id: "task-r", title: "R", state: "running", failures: 0, last_tool: "browser.open", active_call: null })!
+    ]);
+    raced = aiApplyEvent(raced, ev("call.started", { trace: "tr-r", task_id: "task-r", tool: "runs.exec", started_at_ms: 2_000 }), 2_000);
+    raced = aiApplyEvent(raced, ev("call.finished", { trace: "tr-r", task_id: "task-r", ok: false, state: "failed", ended_at_ms: 3_000 }), 3_000);
+    expect(raced.tasks["task-r"]!.failures).toBe(1);
+    raced = aiMergeTaskReadUnderEvents(
+      raced,
+      parseAiTask({
+        task_id: "task-r",
+        title: "R",
+        state: "running",
+        failures: 0,
+        last_tool: "browser.open",
+        active_call: null,
+        calls: [{ trace: "tr-old", tool: "files.read", state: "completed" }]
+      })!
+    );
+    expect(raced.tasks["task-r"]!.failures).toBe(1);
+    expect(raced.tasks["task-r"]!.lastTool).toBe("runs.exec");
+    expect(raced.tasks["task-r"]!.activeCall).toBeNull();
+    expect(raced.tasks["task-r"]!.calls.map((entry) => entry.trace)).toEqual(["tr-r", "tr-old"]);
+  });
+
+  it("does not let a boot list read older than live events regress activity order or C2", () => {
+    // The 2.2.14 live strip is ordered newest-activity-first. A list response built before three
+    // events can resolve after them (the AI-revision guard lags a render); it must not reset
+    // `lastActivityMs`/`updatedAtMs` or blank the event-maintained C2 extras.
+    const staleRows = [
+      parseAiTask({ task_id: "task-auto", title: "Auto", state: "running", last_activity_ms: 1_000, updated_at_ms: 1_000, failures: 0, last_tool: "runs.exec", active_call: null })!,
+      parseAiTask({ task_id: "task-verify", title: "Verify", state: "running", last_activity_ms: 900, updated_at_ms: 900, failures: 0, last_tool: "files.read", active_call: null })!,
+      parseAiTask({ task_id: "task-release", title: "Release", state: "running", last_activity_ms: 800, updated_at_ms: 800, failures: 0, last_tool: "runs.exec", active_call: null })!
+    ];
+    const base = Date.parse("2026-12-19T00:00:00.000Z");
+    const ts = (ms: number) => new Date(base + ms).toISOString();
+    let state = aiMergeTaskList(emptyAiState(), staleRows);
+    state = aiApplyEvent(state, ev("call.started", { trace: "tr-release", task_id: "task-release", tool: "runs.exec", title: "Release", started_at_ms: base + 4_500 }, ts(4_500)), base + 4_500);
+    state = aiApplyEvent(state, ev("task.updated", { task_id: "task-verify", last_activity_ms: base + 4_000, updated_at_ms: base + 4_000 }, ts(4_000)), base + 4_000);
+    state = aiApplyEvent(state, ev("call.started", { trace: "tr-auto", task_id: "task-auto", tool: "runs.exec", title: "Auto", started_at_ms: base + 5_000 }, ts(5_000)), base + 5_000);
+    state = aiMergeTaskList(state, staleRows);
+    expect(state.tasks["task-auto"]!.lastActivityMs).toBe(base + 5_000);
+    expect(state.tasks["task-release"]!.lastActivityMs).toBe(base + 4_500);
+    expect(state.tasks["task-verify"]!.lastActivityMs).toBe(base + 4_000);
+    expect(state.tasks["task-auto"]!.activeCall).toMatchObject({ tool: "runs.exec", title: "Auto", startedAtMs: base + 5_000 });
+    expect(state.tasks["task-release"]!.activeCall).toMatchObject({ tool: "runs.exec", title: "Release", startedAtMs: base + 4_500 });
+    const order = [...Object.values(state.tasks)].sort((a, b) => (b.lastActivityMs ?? 0) - (a.lastActivityMs ?? 0)).map((task) => task.id);
+    expect(order).toEqual(["task-auto", "task-release", "task-verify"]);
+
+    // A genuinely newer list (after a reconnect) wins, including its explicit null C2 fields.
+    state = aiMergeTaskList(state, [
+      parseAiTask({ task_id: "task-auto", title: "Auto", state: "running", last_activity_ms: base + 9_000, updated_at_ms: base + 9_000, failures: 0, last_tool: null, active_call: null })!
+    ]);
+    expect(state.tasks["task-auto"]!.lastActivityMs).toBe(base + 9_000);
+    expect(state.tasks["task-auto"]!.lastTool).toBeNull();
+    expect(state.tasks["task-auto"]!.activeCall).toBeNull();
+  });
+
+  it("takes task.ended failures and clears an in-flight seed", () => {
+    let state = aiMergeTaskList(emptyAiState(), [
+      parseAiTask({
+        task_id: "task-e",
+        title: "E",
+        state: "running",
+        failures: 1,
+        last_tool: "runs.exec",
+        active_call: { tool: "runs.exec", title: "Run", started_at_ms: 2_000 }
+      })!
+    ]);
+    state = aiApplyEvent(state, ev("task.ended", { task_id: "task-e", state: "aborted", outcome: "aborted", ended_at_ms: 3_000, failures: 2 }), 3_000);
+    expect(state.tasks["task-e"]!.state).toBe("aborted");
+    expect(state.tasks["task-e"]!.failures).toBe(2);
+    expect(state.tasks["task-e"]!.lastTool).toBe("runs.exec");
+    expect(state.tasks["task-e"]!.activeCall).toBeNull();
   });
 });

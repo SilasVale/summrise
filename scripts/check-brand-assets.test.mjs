@@ -97,6 +97,25 @@ function replaceOg(root, bytes) {
   return name;
 }
 
+
+/** Replace the fingerprinted hero preview and keep its name, manifest and index links consistent. */
+function replaceHero(root, bytes) {
+  const assets = join(root, "landing/public/assets");
+  const old = readdirSync(assets).find((name) => /^local-page-preview\..*\.png$/.test(name));
+  const name = `local-page-preview.${hash10(bytes)}.png`;
+  rmSync(join(assets, old));
+  writeFileSync(join(assets, name), bytes);
+  const manifest = readManifest(root);
+  manifest.value["local-page-preview.png"] = name;
+  writeManifest(manifest.path, manifest.value);
+  const indexPath = join(root, "landing/public/index.html");
+  writeFileSync(
+    indexPath,
+    readFileSync(indexPath, "utf8").replace(/assets\/local-page-preview\.[0-9a-f]{10}\.png/g, `assets/${name}`)
+  );
+  return name;
+}
+
 // Minimal PNG encoder for synthetic cards/rasters (8-bit RGBA, filter 0).
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -161,11 +180,11 @@ test("the committed asset fixture passes and --root works from the CLI", () => {
   withFixture((root) => {
     const result = checkBrandAssets({ root });
     assert.deepEqual(result.failures, [], messages(result));
-    assert.equal(result.assetsChecked.length, 9, "desktop ico/png, installer ico, 3 page rasters, logo, favicon, og");
+    assert.equal(result.assetsChecked.length, 10, "desktop ico/png, installer ico, 3 page rasters, logo, favicon, og, linked hero capture");
 
     const run = spawnSync(process.execPath, [script, "--root", root, "--verbose"], { encoding: "utf8" });
     assert.equal(run.status, 0, run.stdout + run.stderr);
-    assert.match(run.stdout, /brand-assets: ok — 9 assets verified/);
+    assert.match(run.stdout, /brand-assets: ok — 10 assets verified/);
     assert.match(run.stdout, /favicon\.[0-9a-f]{10}\.svg/);
     assert.match(run.stdout, /og\.[0-9a-f]{10}\.png/);
   });
@@ -277,6 +296,30 @@ test("an index og:image pointing at the wrong card fails", () => {
   });
 });
 
+
+test("the linked hero design-preview capture is exempt from the legacy pixel scan", () => {
+  withFixture((root) => {
+    // A real screenshot may contain a legacy-palette pixel as content (a text antialias fringe
+    // tripped the scan on the 2.2.14 capture). It is content-addressed and linked, not a mark.
+    const hero = makePng(4, 4, (x, y) => (x === 1 && y === 1 ? [255, 248, 225, 255] : [255, 255, 255, 255]));
+    replaceHero(root, hero);
+    const result = checkBrandAssets({ root });
+    assert.equal(messages(result).includes("local-page-preview"), false, messages(result));
+    assert.equal(result.failures.length, 0, messages(result));
+  });
+});
+
+test("a stray landing PNG beside the linked hero is still scanned", () => {
+  withFixture((root) => {
+    writeFileSync(
+      join(root, "landing/public/assets/old-hero-copy.png"),
+      makePng(2, 2, (x, y) => (x === 0 && y === 0 ? [180, 69, 31, 255] : [255, 255, 255, 255]))
+    );
+    const result = checkBrandAssets({ root });
+    assert.match(messages(result), /old-hero-copy\.png: legacy sunrise\/terracotta pixels present/);
+  });
+});
+
 test("the CLI reports a violation and exits 1", () => {
   withFixture((root) => {
     writeFileSync(
@@ -285,7 +328,7 @@ test("the CLI reports a violation and exits 1", () => {
     );
     const run = spawnSync(process.execPath, [script, "--root", root], { encoding: "utf8" });
     assert.equal(run.status, 1, run.stdout + run.stderr);
-    assert.match(run.stderr, /brand-assets: 1 problem\(s\) across 9 assets/);
+    assert.match(run.stderr, /brand-assets: 1 problem\(s\) across 10 assets/);
     assert.match(run.stderr, /FAIL device\/console-page\/assets\/old-sunrise\.png: legacy sunrise\/terracotta pixels present/);
   });
 });

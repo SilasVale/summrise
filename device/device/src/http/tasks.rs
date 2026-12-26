@@ -31,6 +31,11 @@ pub(super) struct TaskListQuery {
 }
 
 /// `GET /api/local/tasks?limit=`: the bounded task summaries, newest first (default 20, max 64).
+///
+/// Each summary is the `task.list` shape plus the local-page-only C2 fields: `failures` (the
+/// task's counter), `last_tool` (the newest call card's tool, `null` when none) and `active_call`
+/// (`{tool, title, started_at_ms}` of the in-flight call, `null` when none). The last two are
+/// derived from the recent-call card ring; no persisted state is added.
 pub(super) async fn local_tasks(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -48,7 +53,17 @@ pub(super) async fn local_tasks(
     let tasks: Vec<Value> = all
         .iter()
         .take(limit)
-        .map(|task| task.summary_json())
+        .map(|task| {
+            let cards = app.calls.for_task(&task.id, TASK_CALLS_MAX);
+            let last_tool = cards.first().map(|card| card.tool.as_str());
+            // A card is `running` from `call.started` until its finish rewrites the state; that
+            // is the in-flight call the page shows as `active_call`.
+            let active_call = cards
+                .iter()
+                .find(|card| card.state == "running")
+                .map(|card| (card.tool.as_str(), card.title.as_str(), card.started_at_ms));
+            task.local_summary_json(last_tool, active_call)
+        })
         .collect();
     (
         StatusCode::OK,
@@ -139,6 +154,147 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{answer}");
         answer
+    }
+
+    /// One task's row from the local page's list read.
+    async fn local_task_row(app: &axum::Router, task_id: &str) -> Value {
+        let (status, list) = send(app.clone(), get("/api/local/tasks?limit=10", None)).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        list["tasks"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["task_id"] == json!(task_id)))
+            .cloned()
+            .unwrap_or_else(|| panic!("task {task_id} is in the local task list: {list}"))
+    }
+
+    /// C2 (2.2.14): the local page's task summary carries the bounded call-derived fields the
+    /// multi-task workbench needs (`failures`, `last_tool`, `active_call`). `active_call` is the
+    /// in-flight call card while it runs and null afterwards; the MCP `task.list` summary keeps
+    /// its existing shape (the C2 fields are local-page only).
+    #[tokio::test]
+    async fn local_task_summaries_carry_active_call_last_tool_and_failures() {
+        let fixture = fixture("local-tasks-c2", Some(&token_hex()));
+        fixture
+            .store
+            .save(&fixture.store.initial())
+            .expect("the state saves");
+        let app = fixture.app();
+
+        let begun = tool_call(
+            app.clone(),
+            1,
+            "task.begin",
+            json!({ "title": "C2 summary task" }),
+        )
+        .await;
+        assert_eq!(begun["result"]["isError"], false, "{begun}");
+        let begun: Value = serde_json::from_str(
+            begun["result"]["content"][0]["text"]
+                .as_str()
+                .expect("begin answers text"),
+        )
+        .expect("begin answers JSON");
+        let task_id = begun["task_id"].as_str().expect("task id").to_owned();
+
+        // Nothing in flight yet: the newest card is task.begin itself, no failure counted.
+        let row = local_task_row(&app, &task_id).await;
+        assert_eq!(row["failures"], 0, "{row}");
+        assert_eq!(row["last_tool"], "task.begin", "{row}");
+        assert_eq!(row["active_call"], Value::Null, "{row}");
+
+        // A blocking run: the exec call's card stays in flight while the command runs, so the
+        // local summary shows it as active_call; that same card is the newest tool (last_tool).
+        #[cfg(unix)]
+        let args = json!({ "command": "sleep", "args": ["2"] });
+        #[cfg(windows)]
+        let args = json!({ "command": "ping", "args": ["-n", "3", "127.0.0.1"] });
+        let runner = app.clone();
+        let bound_task = task_id.clone();
+        let pending = tokio::spawn(async move {
+            tool_call_meta(
+                runner,
+                2,
+                "runs.exec",
+                args,
+                Some(json!({ "task": bound_task })),
+            )
+            .await
+        });
+
+        // While the run is in flight the summary shows it as active_call and as last_tool.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let active = loop {
+            let row = local_task_row(&app, &task_id).await;
+            if row["active_call"].is_object() {
+                break row;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the in-flight call never appeared in the local summary: {row}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+        assert_eq!(active["failures"], 0, "{active}");
+        assert_eq!(active["last_tool"], "runs.exec", "{active}");
+        let active_call = &active["active_call"];
+        assert_eq!(active_call["tool"], "runs.exec", "{active}");
+        assert!(
+            active_call["title"]
+                .as_str()
+                .is_some_and(|title| !title.is_empty()),
+            "the active call carries its action title: {active}"
+        );
+        assert!(
+            active_call["started_at_ms"].as_u64().is_some(),
+            "the active call carries its start time: {active}"
+        );
+        assert_eq!(
+            active_call.as_object().map(|object| object.len()),
+            Some(3),
+            "active_call is exactly tool/title/started_at_ms: {active}"
+        );
+
+        let finished = pending.await.expect("the run call joins");
+        assert_eq!(finished["result"]["isError"], false, "{finished}");
+        let row = local_task_row(&app, &task_id).await;
+        assert_eq!(row["active_call"], Value::Null, "{row}");
+        assert_eq!(row["last_tool"], "runs.exec", "{row}");
+        assert_eq!(row["failures"], 0, "{row}");
+
+        // A failed dispatch under the task increments the task's failures counter; the task stays
+        // running (no task-level failed state) and the newest tool is the failed call's tool.
+        let failed = tool_call_meta(
+            app.clone(),
+            3,
+            "terminal.read",
+            json!({ "id": "session-999999" }),
+            Some(json!({ "task": task_id })),
+        )
+        .await;
+        assert_eq!(failed["result"]["isError"], true, "{failed}");
+        let row = local_task_row(&app, &task_id).await;
+        assert_eq!(row["state"], "running", "{row}");
+        assert_eq!(row["failures"], 1, "{row}");
+        assert_eq!(row["active_call"], Value::Null, "{row}");
+        assert_eq!(row["last_tool"], "terminal.read", "{row}");
+
+        // The MCP `task.list` summary stays the existing shape: the C2 fields are local-only.
+        let listed = tool_call(app.clone(), 4, "task.list", json!({})).await;
+        assert_eq!(listed["result"]["isError"], false, "{listed}");
+        let listed: Value = serde_json::from_str(
+            listed["result"]["content"][0]["text"]
+                .as_str()
+                .expect("list answers text"),
+        )
+        .expect("list answers JSON");
+        let listed_row = listed["tasks"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["task_id"] == json!(task_id)))
+            .unwrap_or_else(|| panic!("the task is in task.list: {listed}"));
+        assert_eq!(listed_row["state"], "running", "{listed_row}");
+        assert!(listed_row.get("failures").is_none(), "{listed_row}");
+        assert!(listed_row.get("last_tool").is_none(), "{listed_row}");
+        assert!(listed_row.get("active_call").is_none(), "{listed_row}");
     }
 
     #[tokio::test]

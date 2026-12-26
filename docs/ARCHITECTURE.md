@@ -67,6 +67,17 @@ The page is always this machine's own page, served by the local device at
 `http://127.0.0.1:<device-port>/`. The Electron main window loads only that origin; there is no
 hub origin to prefer. That page is the whole operator UI:
 
+> **2.2.14 amendment (2026-12-26).** The AI 工作台 body is now the read-only desktop workbench
+> (`docs/design/2026-12-26-desktop-workbench.md`): a 320px read-only operations sidebar, a main
+> Run/Browser/Terminal window, a live strip of up to three other running tasks, an execution film,
+> a task Dock, 窗口总览 and idle local tools. The workbench renders no pause/resume, approve/reject,
+> takeover/handback, end, cancel or retry control and no screen/mouse/keyboard input; the
+> operator observes and switches views while the AI executes automatically. The four rail
+> destinations, the inline 本机/群组/接入与策略 pages, the Task API and the backend
+> approval/pause/takeover/end routes are unchanged. The paragraphs below describe the 2.2.1–2.2.13
+> page and remain the API/IA background; where they name approval cards, pause, takeover or a
+> draggable stage, the 2.2.14 workbench record is current.
+
 - **No auth gate.** No login route, no operator token entry, no operator session cookie, no
   retired public-console origin load. The loopback listener and the same-origin gate are the local
   proof; the local OS account is the operator boundary.
@@ -393,8 +404,9 @@ trust-root rules above remain the mesh contract. The mesh client-dial fix (`conn
 - **Brand:** one light mark — white rounded tile `#FFFFFF`, ink border and squared S `#121214`,
   orange sun arc `#e8590c` (canonical `device/console-page/web/src/logo.svg`). Device icons,
   installer and landing header/footer use it; the landing favicon
-  (`landing/public/assets/favicon.f14f542bed.svg`), hostless design preview
-  (`landing/public/assets/local-page-preview.ded1da9ffa.png`) and OG card
+  (`landing/public/assets/favicon.f14f542bed.svg`), the 2.2.14 workbench design preview
+  (`landing/public/assets/local-page-preview.24694d5c4a.png`, a labelled gate capture; the earlier
+  hostless preview is in git history) and OG card
   (`landing/public/assets/og.835d0117e5.png`) are fingerprinted with their manifest/index
   references in sync, and `node scripts/check-brand-assets.mjs` is the cross-tree gate. **Not
   deployed since 2026-12-18:** live `summrise.saisi.online` still serves the 2026-12-17 deploy

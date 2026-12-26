@@ -52,6 +52,23 @@
 > change. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.12-release/`; release state in
 > `docs/RELEASE.md`.
 
+> **2.2.14 follow-up (2026-12-26):** the AI 工作台 body is replaced by the operator-approved
+> read-only desktop workbench (A multi-task / B single-task / C failure–disconnect–idle boards):
+> a 320px read-only operations sidebar beside the stage, a main Run/Browser/Terminal window, an
+> up-to-three-card live strip, an execution film, a task Dock, 窗口总览, and idle local tools.
+> Every human-control entry is removed from the workbench — no pause/resume, approve/reject,
+> takeover/handback, end, cancel or retry, and no screen/mouse/keyboard input (no CUA). The
+> operator observes and switches the view; the AI executes automatically. The backend Task API,
+> approval policy, pause, takeover/handover and end routes remain for compatibility and rollback
+> and are still documented in `docs/design/2026-12-18-mcp-api.md`; they are not rendered by the
+> workbench, and the Access page no longer points at a per-call confirmation card. Routes and IA
+> are unchanged: the four rail destinations, 本机/群组/接入与策略 inline pages and the topbar
+> layout stay as described in this record (the topbar loses the pause/approval/group/Local chips
+> and shows one global status chip). Design record:
+> [2026-12-26-desktop-workbench.md](2026-12-26-desktop-workbench.md); evidence under
+> `/mnt/build/lanes24/lf-evidence/2.2.14-implementation/` and `2.2.14-release/`; release state in
+> `docs/RELEASE.md`.
+
 ## Decision
 
 The old page put **Machine** in the rail as a six-tab workspace and **Fleet** as a second rail
@@ -75,7 +92,7 @@ The design artifacts are the visual reference; this section is the behavioural c
 
 | Destination | Kind | When | Contents |
 |---|---|---|---|
-| **AI 工作台** | Workbench | Always | The unchanged 320px AI-ops sidebar + task-scoped stage (Browser, Terminal, Run windows), Dock, Mission Control, follow, approvals, handover. Local sessions/manual operations stay here: the Dock/local tools when there is no task, `本机工具` when a local task exists. |
+| **AI 工作台** | Workbench | Always | Since 2.2.14: the read-only 320px operations sidebar + task-scoped stage (Run/Browser/Terminal windows), live strip, execution film, Dock, 窗口总览, follow/pin. No human controls and no CUA; local tools stay here (`本机工具` with a task, idle Dock without one). The pre-2.2.14 approvals/handover sidebar is gone. |
 | **本机 · 工具** | Inline page tab | Always | Tool catalogue grouped by capability with search and default-policy tags (`需确认` / `修改` / `只读` / `未标注`), and the real loaded tool count on the tab; installed plugins (list, add, remove, restart, plus inline **检查** `plugins.inspect` and **日志** `plugins.logs`); long-term memory (search, list, **add, edit, delete with confirmation** through the real `memory.*` tools). The subtitle states the policy composition (`core 38` default + `full` adds 22 management tools); it never claims a loaded total. |
 | **本机 · 机器** | Inline page tab | Always | Four real status cards (service, update, host, group), app/update card (`当前版本`, update status, last check, `检查更新`, `重启应用` with confirmation), network & reachability (local page, MCP endpoint, group direct; measured local read only), recent operations from the real event tails with a bounded read-only log dialog, machine facts including data directory and page address, background processes with search, protected rows and confirmed kill. A **remote** group machine shows one read-only notice and makes no API call. |
 | **群组 · 总览 / 机器 / 活动** | Inline page tabs | Joined only | New read-only pages over the same group reads: 总览 (four stat cards, member table, pending-change card, group information, recent activity); 机器 (member table, invite link/code when the raw invite carries them, admin co-signing and recovery-anchor cards); 活动 (全部/任务/群组/接入 filters, search, date-grouped timeline, unreachable-machine notice, explainer and machine availability). `群组管理`/`邀请机器`/`查看并确认` open the existing `DGroupPanel`. Nothing on these pages approves, pauses, takes over, ends or kills anything. |

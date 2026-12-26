@@ -9,7 +9,7 @@
  *                  revision CAS, conflict reload, corrupt-fallback note and per-credential
  *                  overrides; AI can never read or edit it;
  *   4. 本机安装令牌   install token path/command/setup example (never the plaintext token);
- *   5. 等待确认与历史   the same pending approvals the AI-ops sidebar reads from `/events`, plus
+ *   5. 等待确认与历史   pending approvals from the page's event feed, plus
  *                  recent decisions; only the target machine's local page can decide;
  *   6. 群组令牌   (admin only) group token mint/reveal/revoke and token-epoch rotation.
  *
@@ -121,7 +121,7 @@ export type DAccessProps = {
   groupEndpoint: string;
   tokenFile: string | null;
   tokenCommand: string | null;
-  /** Pending approvals from the page's event state (the same source as the sidebar count). */
+  /** Pending approvals from the page's event state. */
   pendingApprovals: readonly AiApproval[];
   /** Recent decisions from the page's event/read state. */
   historyApprovals: readonly AiApproval[];
@@ -1751,7 +1751,7 @@ export function DAccess(props: DAccessProps) {
             <p className="d-muted" data-lf-access-pending-empty="true">
               {tr("当前没有等待确认的调用。", "No call is awaiting approval right now.")}
               {pendingCount > 0
-                ? tr(`顶栏与事件流报告等待确认 ${pendingCount} 个，正在同步列表。`, `The topbar and event stream report ${pendingCount} awaiting approval; syncing the list.`)
+                ? tr(`事件流报告等待确认 ${pendingCount} 个，正在同步列表。`, `The event stream reports ${pendingCount} awaiting approval; syncing the list.`)
                 : ""}
             </p>
           ) : (
@@ -1773,11 +1773,10 @@ export function DAccess(props: DAccessProps) {
                       {remaining !== null
                         ? tr(`预计 ${remaining}s 后过期`, `Expires in about ${remaining}s`)
                         : tr("无倒计时", "No countdown")}
-                      {tr(" · 在本机 AI 操作侧栏的调用卡片上选择", " · Choose on the call card in this machine's AI ops sidebar:")}
-                      <b>{" "}{tr("允许一次", "Allow once")}{" "}</b>
-                      {tr("或", "or")}
-                      <b>{" "}{tr("拒绝", "Deny")}</b>
-                      {tr("；远程页面只能查看，不能确认。", "; remote pages can only view and cannot confirm.")}
+                      {tr(
+                        " · 2.2.14 的 AI 工作台不提供逐次确认入口；请将确认策略设为自动化默认（ask_tools 为空），需要确认的调用会等待至超时。",
+                        " · The 2.2.14 AI workbench offers no per-call confirmation; keep the confirmation policy at the automation default (empty ask_tools) — a call that asks waits until it times out."
+                      )}
                     </div>
                   </div>
                 </div>

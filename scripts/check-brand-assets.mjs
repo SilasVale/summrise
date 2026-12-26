@@ -29,7 +29,9 @@
 //      entry exists with a hash matching its bytes and no stale old-name file is left behind;
 //   7. every other PNG/ICO/SVG in the landing, installer, page and desktop asset directories is
 //      free of the retired sunrise/terracotta palette, and the landing page and OG source carry
-//      no dark tile or retired palette.
+//      no dark tile or retired palette. The linked fingerprinted hero design-preview capture
+//      (`local-page-preview.<10hex>.png`) is a screenshot of the product and is exempt from the
+//      pixel scan (it is still content-addressed and linked); a stray PNG beside it is scanned.
 //
 // Hashes are computed from the bytes on disk — the gate never pins a pending filename. The
 // landing `check.mjs` owns the page's copy/contrast/link rules; `icon-facts.test.mjs` owns the
@@ -844,6 +846,17 @@ export function checkBrandAssets({ root = repoRoot } = {}) {
     faviconName ? faviconRel : "",
     ogName ? ogRel : ""
   ]);
+  // The landing hero is a real screenshot of the product (a labelled design preview), not brand
+  // artwork: its pixels are content, so a text-antialias fringe or a control colour in the
+  // capture must not trip the legacy-palette scan. It is still content-addressed through the
+  // manifest and linked by the page; only the pixel scan is skipped, and only for the linked
+  // fingerprinted `local-page-preview.<10hex>.png` (not for any other PNG that lands beside it).
+  const heroName = manifest?.["local-page-preview.png"];
+  const heroRel = typeof heroName === "string" && /^local-page-preview\.[0-9a-f]{10}\.png$/.test(heroName) ? `${LANDING_ASSETS}/${heroName}` : "";
+  if (heroRel && (manifest?.["local-page-preview.png"] === heroName) && html.includes(`assets/${heroName}`)) {
+    handled.add(heroRel);
+    assetsChecked.push(heroRel);
+  }
   scanLegacyImages(resolvedRoot, LANDING_ASSETS, handled, fail);
   scanLegacyImages(resolvedRoot, "device/installer/assets", handled, fail);
   scanLegacyImages(resolvedRoot, "device/console-page/assets", handled, fail);

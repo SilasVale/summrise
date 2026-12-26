@@ -1,0 +1,1642 @@
+/*
+ * 2.2.14 desktop workbench — the read-only AI operations sidebar (DDesktopOps).
+ *
+ * Scoped under .dx-ops (the root also carries the legacy `ops` class, so every rule here
+ * overrides the old .app .ops geometry locally). Option D: white ground, ink functional accent,
+ * neutral surface tints; orange stays the brand colour and is not used here. Every visible label
+ * is >= 11px and passes AA on its ground; 1600x896 is the design target and the sidebar degrades
+ * to 288/252px columns and the stacked <=760px layout without horizontal scrolling.
+ */
+
+.app .dx-ops {
+  --dx-ink: #121214;
+  --dx-ink2: #3c404b;
+  --dx-muted: #5f6066;
+  --dx-muted2: #6a6d76;
+  --dx-line: #ececf0;
+  --dx-line2: #e2e4e9;
+  --dx-line3: #d5d8de;
+  --dx-surface: #fafafb;
+  --dx-surface2: #f5f6f8;
+  --dx-ok: #178a57;
+  --dx-ok-text: #146c37;
+  --dx-ok-soft: #e8f5ed;
+  --dx-fail: #b42318;
+  --dx-fail-soft: #fef5f4;
+  --dx-fail-line: #f2c8c2;
+  --dx-code-bg: #f1f2f6;
+  --dx-code-line: #e7e8ee;
+  --dx-mono: ui-monospace, "DejaVu Sans Mono", "SFMono-Regular", Menlo, "Noto SC", monospace;
+
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border-right: 1px solid var(--dx-line);
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--dx-ink);
+  font-family: "Inter", "Noto SC", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.app .dx-ops *,
+.app .dx-ops *::before,
+.app .dx-ops *::after {
+  box-sizing: border-box;
+}
+
+.app .dx-ops h1,
+.app .dx-ops h2 {
+  margin: 0;
+  font-family: inherit;
+  color: var(--dx-ink);
+}
+
+.app .dx-ops code {
+  font-family: var(--dx-mono);
+  font-variant-ligatures: none;
+}
+
+.app .dx-ops button {
+  font-family: inherit;
+}
+
+/* ── Head: `AI 操作` (not a heading) + state/mode pill ───────────────────────────────────── */
+
+.app .dx-ops .dx-ops-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 24px;
+  padding: 16px 14px 0 16px;
+}
+
+.app .dx-ops .dx-ops-brand {
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  color: var(--dx-ink);
+  white-space: nowrap;
+}
+
+.app .dx-ops .dx-ops-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  margin: 0;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--dx-code-line);
+  background: #f3f4f6;
+  color: var(--dx-ink2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
+  white-space: nowrap;
+  flex: none;
+}
+
+.app .dx-ops .dx-ops-pill-fail {
+  background: var(--dx-fail-soft);
+  border-color: var(--dx-fail-line);
+  color: var(--dx-fail);
+}
+
+.app .dx-ops .dx-ops-pill-fail svg {
+  color: var(--dx-fail);
+}
+
+.app .dx-ops .dx-ops-pill-stale {
+  background: #f1f2f4;
+  border-color: var(--dx-line3);
+  color: var(--dx-ink2);
+}
+
+.app .dx-ops .dx-ops-pill-idle {
+  background: var(--dx-surface);
+  border-color: var(--dx-line3);
+  color: var(--dx-ink2);
+}
+
+/* ── Scroll body + pinned footer ─────────────────────────────────────────────────────────── */
+
+.app .dx-ops .dx-ops-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px 10px 16px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #d5d8de transparent;
+}
+
+.app .dx-ops .dx-ops-body > * {
+  flex: none;
+}
+
+.app .dx-ops .dx-ops-body::-webkit-scrollbar {
+  width: 8px;
+}
+
+.app .dx-ops .dx-ops-body::-webkit-scrollbar-thumb {
+  background: #d5d8de;
+  border-radius: 99px;
+  border: 2px solid #fff;
+}
+
+.app .dx-ops .dx-ops-foot {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 14px 12px 16px;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-ops-foot-idle {
+  border-top: 1px solid var(--dx-line);
+  padding-top: 9px;
+}
+
+.app .dx-ops .dx-ops-auto {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--dx-muted);
+}
+
+.app .dx-ops .dx-ops-auto svg {
+  color: var(--dx-muted2);
+  flex: none;
+  margin-top: 1px;
+}
+
+.app .dx-ops .dx-ops-auto span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.app .dx-ops .dx-ops-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 14px;
+}
+
+.app .dx-ops .dx-link {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--dx-ink);
+  text-decoration: underline;
+  text-decoration-color: #b9bcc4;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  border-radius: 4px;
+  transition: text-decoration-color 0.15s ease-out;
+}
+
+.app .dx-ops .dx-link:hover {
+  text-decoration-color: var(--dx-ink);
+}
+
+.app .dx-ops .dx-link:focus-visible {
+  outline: 2px solid var(--dx-ink);
+  outline-offset: 2px;
+}
+
+.app .dx-ops .dx-link svg {
+  color: var(--dx-ink2);
+}
+
+.app .dx-ops .dx-ops-meta {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--dx-muted);
+}
+
+/* ── Atoms: dots, tags, status words, separators ─────────────────────────────────────────── */
+
+.app .dx-ops .dx-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--dx-muted);
+}
+
+.app .dx-ops .dx-dot-ok {
+  background: var(--dx-ok);
+}
+
+.app .dx-ops .dx-dot-ink {
+  background: var(--dx-ink);
+}
+
+.app .dx-ops .dx-hollow {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid #8a8d95;
+  flex: none;
+}
+
+.app .dx-ops .dx-ring {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid #b4b7be;
+  flex: none;
+}
+
+@keyframes dx-ops-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.app .dx-ops .dx-dot-pulse {
+  animation: dx-ops-pulse 1.8s ease-in-out infinite;
+}
+
+.app .dx-ops .dx-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.app .dx-ops .dx-status-ok {
+  color: var(--dx-ok-text);
+}
+
+.app .dx-ops .dx-status-neutral {
+  color: var(--dx-ink2);
+}
+
+.app .dx-ops .dx-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  flex: none;
+}
+
+.app .dx-ops .dx-tag-fail {
+  background: var(--dx-fail-soft);
+  border: 1px solid var(--dx-fail-line);
+  color: var(--dx-fail);
+}
+
+.app .dx-ops .dx-sep {
+  color: var(--dx-muted2);
+}
+
+.app .dx-ops .dx-bad {
+  color: var(--dx-fail);
+  font-weight: 600;
+}
+
+.app .dx-ops .dx-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.app .dx-ops .dx-ops-note {
+  padding: 6px 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--dx-muted);
+  overflow-wrap: anywhere;
+}
+
+/* ── A: current task block + full 5-step plan + recent calls ─────────────────────────────── */
+
+.app .dx-ops .dx-cur {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-cur-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.app .dx-ops .dx-eyebrow {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--dx-muted);
+  line-height: 1.4;
+}
+
+.app .dx-ops .dx-cur-plan {
+  font-size: 11.5px;
+  color: var(--dx-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+.app .dx-ops .dx-h1 {
+  margin: 0;
+  font-family: inherit;
+  color: var(--dx-ink);
+}
+
+.app .dx-ops .dx-cur-title {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.app .dx-ops .dx-cur-meta,
+.app .dx-ops .dx-task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--dx-muted);
+  min-width: 0;
+}
+
+.app .dx-ops .dx-cur-sessions {
+  font-variant-numeric: tabular-nums;
+}
+
+.app .dx-ops .dx-plan {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.app .dx-ops .dx-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 9px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  min-height: 50px;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-step-active,
+.app .dx-ops .dx-step-waiting {
+  background: #f7f8fa;
+  border-color: #e6e8ed;
+  box-shadow: inset 2px 0 0 var(--dx-ink);
+  padding-left: 11px;
+}
+
+.app .dx-ops .dx-step-ico {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  margin-top: 1px;
+  font-style: normal;
+}
+
+.app .dx-ops .dx-step-ico-done {
+  background: var(--dx-ok-soft);
+  color: var(--dx-ok-text);
+}
+
+.app .dx-ops .dx-step-ico-current {
+  background: var(--dx-ink);
+  color: #fff;
+}
+
+.app .dx-ops .dx-step-ico-current .dx-dot {
+  background: #fff;
+}
+
+.app .dx-ops .dx-step-ico-stale {
+  background: #f1f2f4;
+  border: 1px solid var(--dx-line3);
+}
+
+.app .dx-ops .dx-step-ico-failed {
+  background: var(--dx-fail-soft);
+  border: 1px solid var(--dx-fail-line);
+  color: var(--dx-fail);
+}
+
+.app .dx-ops .dx-step-ico-pending {
+  border: 1.5px solid #b8bcc6;
+  background: #fff;
+}
+
+.app .dx-ops .dx-step-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.app .dx-ops .dx-step-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-step-title {
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--dx-ink);
+  overflow-wrap: anywhere;
+}
+
+.app .dx-ops .dx-step-pending .dx-step-title,
+.app .dx-ops .dx-step-waiting .dx-step-title {
+  color: var(--dx-ink2);
+  font-weight: 500;
+}
+
+.app .dx-ops .dx-step-state {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.app .dx-ops .dx-step-state-done {
+  color: var(--dx-ok-text);
+}
+
+.app .dx-ops .dx-step-state-active {
+  color: var(--dx-ink2);
+}
+
+.app .dx-ops .dx-step-state-failed {
+  color: var(--dx-fail);
+}
+
+.app .dx-ops .dx-step-state-pending,
+.app .dx-ops .dx-step-state-waiting {
+  color: var(--dx-muted);
+}
+
+.app .dx-ops .dx-step-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 5px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--dx-muted);
+}
+
+.app .dx-ops .dx-step-meta code {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--dx-code-line);
+  background: var(--dx-code-bg);
+  color: var(--dx-ink2);
+  white-space: nowrap;
+}
+
+.app .dx-ops .dx-step-active .dx-step-meta code,
+.app .dx-ops .dx-step-waiting .dx-step-meta code {
+  background: #fff;
+  border-color: #e3e4e9;
+}
+
+.app .dx-ops .dx-step-detail {
+  min-width: 0;
+  font-size: 11px;
+  color: var(--dx-muted);
+  overflow-wrap: anywhere;
+}
+
+.app .dx-ops .dx-step-more {
+  color: var(--dx-muted2);
+  font-size: 11px;
+}
+
+/* ── A: 最近调用 ─────────────────────────────────────────────────────────────────────────── */
+
+.app .dx-ops .dx-recent {
+  margin-top: auto;
+  padding-top: 14px;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-recent-head {
+  margin-bottom: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  color: var(--dx-muted);
+}
+
+.app .dx-ops .dx-recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* ── Calls (A recent cards and B feed) ──────────────────────────────────────────────────── */
+
+.app .dx-ops .dx-call {
+  display: flex;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid #f0f0f3;
+  border-radius: 10px;
+  background: #fbfbfc;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-call-ico {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  margin-top: 1px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--dx-muted);
+}
+
+.app .dx-ops .dx-call-ico-done {
+  background: var(--dx-ok-soft);
+  color: var(--dx-ok-text);
+}
+
+.app .dx-ops .dx-call-ico-live {
+  background: var(--dx-ink);
+  color: #fff;
+}
+
+.app .dx-ops .dx-call-ico-fail {
+  background: var(--dx-fail-soft);
+  border: 1px solid var(--dx-fail-line);
+  color: var(--dx-fail);
+}
+
+.app .dx-ops .dx-call-ico-wait {
+  background: #f1f2f4;
+  border: 1px solid var(--dx-line3);
+}
+
+.app .dx-ops .dx-call-ico-pending,
+.app .dx-ops .dx-call-ico-idle {
+  background: #fff;
+  border: 1.5px solid #c5c8d0;
+}
+
+.app .dx-ops .dx-call-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.app .dx-ops .dx-call-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 17px;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-call-title {
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--dx-ink);
+  overflow-wrap: anywhere;
+}
+
+.app .dx-ops .dx-call-time {
+  flex: none;
+  font-family: var(--dx-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--dx-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.app .dx-ops .dx-call-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 16px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--dx-muted);
+}
+
+.app .dx-ops .dx-call-meta code {
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  padding: 0 5px;
+  border: 1px solid var(--dx-code-line);
+  border-radius: 4px;
+  background: var(--dx-code-bg);
+  color: var(--dx-ink2);
+  white-space: nowrap;
+}
+
+.app .dx-ops .dx-call-target {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app .dx-ops .dx-call-state {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--dx-ink);
+  white-space: nowrap;
+}
+
+.app .dx-ops .dx-call-state-done {
+  color: var(--dx-ok-text);
+}
+
+.app .dx-ops .dx-call-state-fail {
+  color: var(--dx-fail);
+}
+
+.app .dx-ops .dx-call-state-live {
+  color: var(--dx-ink);
+}
+
+.app .dx-ops .dx-call-live {
+  border-color: #d3d6dd;
+  background: #fff;
+  box-shadow: 0 6px 16px rgba(18, 22, 30, 0.07), inset 3px 0 0 var(--dx-ink);
+  padding-left: 11px;
+}
+
+/* ── B: task, filters, calls feed, film note, compact plan ──────────────────────────────── */
+
+.app .dx-ops .dx-solo {
+  min-width: 0;
+}
+
+.app .dx-ops .dx-solo-title {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.app .dx-ops .dx-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.app .dx-ops .dx-filter {
+  appearance: none;
+  height: 28px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--dx-line3);
+  border-radius: 999px;
+  background: #fff;
+  color: #4b4e56;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease-out, border-color 0.15s ease-out, color 0.15s ease-out;
+}
+
+.app .dx-ops .dx-filter:hover {
+  background: var(--dx-surface);
+}
+
+.app .dx-ops .dx-filter:focus-visible {
+  outline: 2px solid var(--dx-ink);
+  outline-offset: 2px;
+}
+
+.app .dx-ops .dx-filter-count {
+  font-family: var(--dx-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dx-muted2);
+  font-variant-numeric: tabular-nums;
+}
+
+.app .dx-ops .dx-filter-on,
+.app .dx-ops .dx-filter-on:hover {
+  background: var(--dx-ink);
+  border-color: var(--dx-ink);
+  color: #fff;
+}
+
+.app .dx-ops .dx-filter-on .dx-filter-count {
+  color: rgba(255, 255, 255, 0.84);
+}
+
+.app .dx-ops .dx-calls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-feed-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin-top: 9px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--dx-muted);
+  min-width: 0;
+}
+
+.app .dx-ops .dx-feed-note svg {
+  color: var(--dx-muted2);
+  flex: none;
+  margin-top: 1px;
+}
+
+.app .dx-ops .dx-feed-note span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.app .dx-ops .dx-plan-compact {
+  margin-top: auto;
+  padding-top: 11px;
+  border-top: 1px solid var(--dx-line);
+  min-width: 0;
+}
+
+.app .dx-ops .dx-plan-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.app .dx-ops .dx-plan-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: -0.005em;
+  color: var(--dx-ink);
+  line-height: 1.4;
+}
+
+.app .dx-ops .dx-plan-count {
+  font-size: 11.5px;
+  color: var(--dx-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.app .dx-ops .dx-plan-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.app .dx-ops .dx-plan-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 2px 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #555963;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-plan-row-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.app .dx-ops .dx-plan-row-active .dx-plan-row-title,
+.app .dx-ops .dx-plan-row-waiting .dx-plan-row-title {
+  color: var(--dx-ink);
+  font-weight: 600;
+}
+
+.app .dx-ops .dx-plan-row-failed .dx-plan-row-title {
+  color: var(--dx-fail);
+  font-weight: 600;
+}
+
+.app .dx-ops .dx-plan-ico {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  margin-top: 1px;
+}
+
+.app .dx-ops .dx-plan-ico-done {
+  color: var(--dx-ok);
+}
+
+.app .dx-ops .dx-plan-ico-failed {
+  color: var(--dx-fail);
+}
+
+/* ── C: task row (failure / disconnect), stale note, failure summary ─────────────────────── */
+
+.app .dx-ops .dx-stale {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+  margin-bottom: 9px;
+  padding: 7px 8px;
+  border: 1px solid var(--dx-line3);
+  border-radius: 8px;
+  background: #f7f8f9;
+  color: var(--dx-ink2);
+  font-size: 11px;
+  line-height: 1.45;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-stale svg {
+  flex: none;
+  color: var(--dx-muted);
+}
+
+.app .dx-ops .dx-stale-title {
+  font-weight: 600;
+  color: var(--dx-ink2);
+}
+
+.app .dx-ops .dx-stale-time {
+  color: var(--dx-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.app .dx-ops .dx-task {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid #e6e8ec;
+  border-radius: 9px;
+  background: #f7f8fa;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-task-fail {
+  box-shadow: inset 2px 0 0 var(--dx-fail);
+}
+
+.app .dx-ops .dx-task-stale {
+  box-shadow: inset 2px 0 0 #9a9da4;
+  border-color: #e4e6ea;
+  background: #f6f7f8;
+}
+
+.app .dx-ops .dx-task-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.app .dx-ops .dx-task-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 5px;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-task-title {
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.app .dx-ops .dx-task-sub {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--dx-muted);
+}
+
+.app .dx-ops .dx-task-sub code {
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  padding: 0 4px;
+  border: 1px solid #e4e6ea;
+  border-radius: 4px;
+  background: #eef0f3;
+  color: var(--dx-ink2);
+  white-space: nowrap;
+}
+
+.app .dx-ops .dx-task-cmd {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app .dx-ops .dx-task-side {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  padding-top: 1px;
+  line-height: 1.3;
+}
+
+.app .dx-ops .dx-task-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.app .dx-ops .dx-task-state-ok {
+  color: var(--dx-ok-text);
+}
+
+.app .dx-ops .dx-task-state-stale {
+  color: var(--dx-ink2);
+}
+
+.app .dx-ops .dx-task-time {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dx-ink2);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.app .dx-ops .dx-failnote {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-top: 9px;
+  padding: 8px 9px;
+  border: 1px solid var(--dx-fail-line);
+  border-radius: 9px;
+  background: var(--dx-fail-soft);
+  color: var(--dx-fail);
+  min-width: 0;
+}
+
+.app .dx-ops .dx-failnote > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--dx-fail);
+}
+
+.app .dx-ops .dx-failnote-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-failnote-title {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--dx-fail);
+}
+
+.app .dx-ops .dx-failnote-sub {
+  font-size: 11px;
+  line-height: 1.45;
+  color: #8f1d14;
+  overflow-wrap: anywhere;
+}
+
+.app .dx-ops .dx-failnote-sub code {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 0 4px;
+  border: 1px solid var(--dx-fail-line);
+  border-radius: 4px;
+  background: #fff;
+  color: var(--dx-fail);
+  white-space: nowrap;
+}
+
+/* ── C: step label, compact steps, plan bar, run history ────────────────────────────────── */
+
+.app .dx-ops .dx-ops-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  margin: 10px 1px 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--dx-muted);
+}
+
+.app .dx-ops .dx-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.app .dx-ops .dx-steps-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 5px 6px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.4;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-steps-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  color: var(--dx-ink2);
+  overflow-wrap: anywhere;
+}
+
+.app .dx-ops .dx-steps-right {
+  flex: none;
+  margin-left: auto;
+  margin-top: 1px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--dx-muted);
+  white-space: nowrap;
+}
+
+.app .dx-ops .dx-steps-row-pending .dx-steps-name {
+  color: var(--dx-muted);
+}
+
+.app .dx-ops .dx-steps-row-active .dx-steps-name,
+.app .dx-ops .dx-steps-row-waiting .dx-steps-name {
+  color: var(--dx-ink);
+  font-weight: 600;
+}
+
+.app .dx-ops .dx-steps-row-active .dx-steps-right {
+  color: var(--dx-ink2);
+  font-weight: 600;
+}
+
+.app .dx-ops .dx-steps-row-failed {
+  background: var(--dx-fail-soft);
+  box-shadow: inset 2px 0 0 var(--dx-fail);
+}
+
+.app .dx-ops .dx-steps-row-failed .dx-steps-name {
+  color: var(--dx-ink);
+  font-weight: 600;
+}
+
+.app .dx-ops .dx-steps-row-failed .dx-steps-right {
+  color: var(--dx-fail);
+  font-weight: 600;
+}
+
+.app .dx-ops .dx-steps-row-stale.dx-steps-row-active,
+.app .dx-ops .dx-steps-row-stale.dx-steps-row-waiting {
+  background: #f6f7f8;
+  box-shadow: inset 2px 0 0 #a6a9b0;
+}
+
+.app .dx-ops .dx-planbar-block {
+  margin-top: 10px;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-plan-label {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--dx-ink);
+}
+
+.app .dx-ops .dx-planbar {
+  display: flex;
+  gap: 2px;
+  height: 4px;
+  margin-top: 6px;
+}
+
+.app .dx-ops .dx-planbar-seg {
+  display: block;
+  height: 4px;
+  min-width: 4px;
+  border-radius: 99px;
+}
+
+.app .dx-ops .dx-planbar-done {
+  background: var(--dx-ink);
+}
+
+.app .dx-ops .dx-planbar-failed {
+  background: var(--dx-fail);
+}
+
+.app .dx-ops .dx-planbar-active {
+  background: #9a9da4;
+}
+
+.app .dx-ops .dx-planbar-pending {
+  background: #e2e4e9;
+}
+
+.app .dx-ops .dx-hist {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--dx-line);
+  min-width: 0;
+}
+
+/* Failure keeps the plan bar at the bottom (design C) with the run history above it; disconnect
+   pins the run history itself at the bottom. */
+.app .dx-ops-failure .dx-hist {
+  margin-top: 10px;
+}
+
+.app .dx-ops-failure .dx-planbar-block {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--dx-line);
+}
+
+.app .dx-ops .dx-hist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--dx-ink2);
+}
+
+.app .dx-ops .dx-hist-count {
+  font-weight: 500;
+  color: var(--dx-muted);
+}
+
+.app .dx-ops .dx-hist-rows {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-hist-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 1px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--dx-ink2);
+  white-space: nowrap;
+}
+
+.app .dx-ops .dx-hist-id {
+  flex: none;
+  font-family: var(--dx-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dx-ink2);
+}
+
+.app .dx-ops .dx-hist-cmd {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--dx-mono);
+  font-size: 11px;
+  color: var(--dx-ink2);
+}
+
+.app .dx-ops .dx-hist-time {
+  flex: none;
+  font-family: var(--dx-mono);
+  font-size: 11px;
+  color: var(--dx-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.app .dx-ops .dx-hist-st {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.app .dx-ops .dx-hist-st-done {
+  color: var(--dx-ok-text);
+}
+
+.app .dx-ops .dx-hist-st-done svg {
+  color: var(--dx-ok);
+}
+
+.app .dx-ops .dx-hist-st-failed {
+  color: var(--dx-fail);
+}
+
+.app .dx-ops .dx-hist-st-running,
+.app .dx-ops .dx-hist-st-neutral {
+  color: var(--dx-muted);
+}
+
+.app .dx-ops .dx-hist-note {
+  margin-top: 5px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--dx-muted);
+}
+
+/* ── C: idle / no-selection recent tasks ─────────────────────────────────────────────────── */
+
+.app .dx-ops .dx-recents-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 2px 1px 7px;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-recents-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  color: var(--dx-muted);
+}
+
+.app .dx-ops .dx-recents-h1 {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.005em;
+  line-height: 1.3;
+}
+
+.app .dx-ops .dx-recents-count {
+  flex: none;
+  font-size: 11px;
+  color: var(--dx-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.app .dx-ops .dx-recents {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-recent-row {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 8px 8px;
+  border: 1px solid #f0f1f4;
+  border-radius: 9px;
+  background: var(--dx-surface);
+  color: var(--dx-ink);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: background-color 0.15s ease-out, border-color 0.15s ease-out;
+}
+
+.app .dx-ops .dx-recent-row:hover {
+  background: var(--dx-surface2);
+  border-color: #e4e6ea;
+}
+
+.app .dx-ops .dx-recent-row:focus-visible {
+  outline: 2px solid var(--dx-ink);
+  outline-offset: 2px;
+}
+
+.app .dx-ops .dx-recent-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-recent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--dx-ink);
+}
+
+.app .dx-ops .dx-recent-state {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.app .dx-ops .dx-recent-state-ok {
+  color: var(--dx-ok-text);
+}
+
+.app .dx-ops .dx-recent-state-ok svg {
+  color: var(--dx-ok);
+}
+
+.app .dx-ops .dx-recent-state-aborted,
+.app .dx-ops .dx-recent-state-neutral {
+  color: var(--dx-ink2);
+}
+
+.app .dx-ops .dx-recent-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.app .dx-ops .dx-recent-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--dx-muted);
+}
+
+.app .dx-ops .dx-recent-meta code {
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--dx-ink2);
+  white-space: nowrap;
+}
+
+.app .dx-ops .dx-recent-fail {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--dx-fail);
+  white-space: nowrap;
+}
+
+.app .dx-ops .dx-recent-fail svg {
+  color: var(--dx-fail);
+}
+
+.app .dx-ops .dx-recent-time {
+  flex: none;
+  font-family: var(--dx-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--dx-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.app .dx-ops .dx-ops-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 2px;
+}
+
+.app .dx-ops .dx-ops-empty-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--dx-ink);
+}
+
+.app .dx-ops .dx-ops-empty-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--dx-muted);
+  overflow-wrap: anywhere;
+}
+
+/* ── Responsive: 288/252px columns, stacked ops above the stage, narrow padding ─────────── */
+
+@media (max-width: 1000px) {
+  .app .dx-ops .dx-ops-head {
+    padding: 14px 12px 0 14px;
+  }
+  .app .dx-ops .dx-ops-body {
+    padding: 10px 12px 8px 14px;
+  }
+  .app .dx-ops .dx-ops-foot {
+    padding: 8px 12px 10px 14px;
+  }
+  .app .dx-ops .dx-cur-title,
+  .app .dx-ops .dx-solo-title {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 760px) {
+  .app .dx-ops,
+  .app .dx-body .dx-ops {
+    height: auto;
+    max-height: 42vh;
+    overflow: hidden;
+  }
+  .app .dx-ops .dx-ops-head {
+    padding-top: 10px;
+  }
+  .app .dx-ops .dx-plan-compact,
+  .app .dx-ops .dx-recent,
+  .app .dx-ops .dx-hist {
+    margin-top: 10px;
+  }
+}
+
+@media (max-width: 620px) {
+  .app .dx-ops .dx-ops-head {
+    padding: 8px 10px 0 12px;
+  }
+  .app .dx-ops .dx-ops-body {
+    padding: 8px 10px 6px 12px;
+  }
+  .app .dx-ops .dx-ops-foot {
+    padding: 6px 10px 8px 12px;
+  }
+  .app .dx-ops .dx-recent-name,
+  .app .dx-ops .dx-recent-state {
+    font-size: 11.5px;
+  }
+}
+
+/* Very short desktop windows: the body scrolls; keep the footer readable. */
+@media (max-height: 620px) {
+  .app .dx-ops .dx-ops-head {
+    padding-top: 10px;
+  }
+  .app .dx-ops .dx-ops-foot {
+    padding-bottom: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app .dx-ops *,
+  .app .dx-ops *::before,
+  .app .dx-ops *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

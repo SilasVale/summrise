@@ -33,6 +33,12 @@ export type ObservedFrame = {
   state: string;
   seq: number;
   atMs: number | null;
+  /**
+   * The earliest `atMs` observed for this session: the first frame's time, kept through
+   * latest-wins updates (a first frame without a timestamp is filled by the first timed frame).
+   * Used for "first line output" latency; null when no frame carried a timestamp.
+   */
+  firstAtMs?: number | null;
   /** The normalized frame body; null when the frame was rejected (see `problem`). */
   frame: ObserveFrameBody | null;
   problem: ObserveFrameProblem;
@@ -149,6 +155,9 @@ export function observeApplyFrame(state: ObserveState, frame: ObserveFrame, nowM
   if (state.phase === "ended" || state.phase === "idle") return state;
   const { body, problem } = normalizeObserveFrame(frame, maxBytes);
   const previous = state.frames[frame.sessionId];
+  // The session's first observed frame time survives latest-wins updates: once set, later frames
+  // only move `atMs`. A first frame with no timestamp lets the first timed frame fill it in.
+  const firstAtMs = previous?.firstAtMs ?? previous?.atMs ?? frame.atMs ?? null;
   const observed: ObservedFrame = {
     sessionId: frame.sessionId,
     kind: frame.kind,
@@ -157,6 +166,7 @@ export function observeApplyFrame(state: ObserveState, frame: ObserveFrame, nowM
     state: frame.state,
     seq: frame.seq,
     atMs: frame.atMs,
+    firstAtMs,
     frame: body,
     problem,
     revision: (previous?.revision ?? 0) + 1

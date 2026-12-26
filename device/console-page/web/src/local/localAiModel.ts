@@ -166,6 +166,66 @@ function parsePlan(value: unknown): string[] | null {
   return steps.length > 0 ? steps : null;
 }
 
+// ── C2 summary extras (failures / last_tool / active_call), parsed defensively ──────────────
+
+/** A non-negative failure count, or undefined when the field is absent or not a count. */
+function parseFailures(value: unknown): number | undefined {
+  const parsed = num(value);
+  return parsed !== null && parsed >= 0 ? Math.floor(parsed) : undefined;
+}
+
+/** `last_tool`: undefined when absent (unknown), null when explicitly absent/empty. */
+function parseLastTool(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const tool = aiClampText(value, 80);
+  return tool === "" ? null : tool;
+}
+
+/** `active_call`: undefined when absent (unknown), null when no in-flight call is known. */
+function parseActiveCall(value: unknown): AiTaskActiveCall | null | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) return null;
+  const tool = aiClampText(value.tool, 80);
+  if (tool === "") return null;
+  return {
+    tool,
+    title: value.title !== undefined && value.title !== null ? aiClampText(value.title, AI_TITLE_MAX) || null : null,
+    startedAtMs: num(value.started_at_ms) ?? num(value.startedAtMs)
+  };
+}
+
+function activeCallFields(value: unknown): Pick<AiTask, "failures" | "lastTool" | "activeCall"> {
+  if (!isRecord(value)) return {};
+  const failures = parseFailures(value.failures);
+  const lastTool = parseLastTool(value.last_tool !== undefined ? value.last_tool : value.lastTool);
+  const activeCall = parseActiveCall(value.active_call !== undefined ? value.active_call : value.activeCall);
+  return {
+    ...(failures !== undefined ? { failures } : {}),
+    ...(lastTool !== undefined ? { lastTool } : {}),
+    ...(activeCall !== undefined ? { activeCall } : {})
+  };
+}
+
+/** The bounded active-call seed derived from the known call cards: newest in-flight call or none. */
+function activeCallSummaryOf(task: AiTask): AiTaskActiveCall | null {
+  const active = aiOrderedCalls(task).filter((call) => {
+    const state = aiCallState(call);
+    return state === "running" || state === "waiting";
+  });
+  const call = active[active.length - 1];
+  if (call === undefined || call.tool === "") return null;
+  return { tool: call.tool, title: call.title, startedAtMs: call.startedAtMs };
+}
+
+/** The newest known call card's tool: undefined when there are no call cards at all. */
+function lastToolOf(task: AiTask): string | null | undefined {
+  const calls = aiOrderedCalls(task);
+  const newest = calls[calls.length - 1];
+  if (newest === undefined) return undefined;
+  return newest.tool === "" ? null : newest.tool;
+}
+
 export function aiTaskIdOf(value: unknown): string {
   return aiClampText(value, 128);
 }
@@ -208,6 +268,13 @@ export type AiCall = {
   client: { name: string; version: string } | null;
 };
 
+/** C2 summary extras: the in-flight call's bounded seed (no args, no trace). */
+export type AiTaskActiveCall = {
+  tool: string;
+  title: string | null;
+  startedAtMs: number | null;
+};
+
 export type AiTask = {
   id: string;
   title: string;
@@ -230,6 +297,14 @@ export type AiTask = {
   /** The task's per-task session cap, from `session_limit` (fallback 128 for older snapshots). */
   sessionLimit: number;
   client: { name: string; version: string } | null;
+  /**
+   * C2 local-summary extras (optional; absent when the device does not send them):
+   * the task's failure counter, the newest call card's tool, and the in-flight call seed.
+   * Kept in sync with live call events so a stale summary cannot override a newer event.
+   */
+  failures?: number;
+  lastTool?: string | null;
+  activeCall?: AiTaskActiveCall | null;
 };
 
 export type AiTaskSessionQuotaState = "ok" | "near" | "full";
@@ -416,7 +491,8 @@ export function parseAiTask(value: unknown): AiTask | null {
     calls,
     sessions,
     sessionLimit: sessionLimitOf(value.session_limit) ?? AI_TASK_SESSION_LIMIT,
-    client
+    client,
+    ...activeCallFields(value)
   };
 }
 
@@ -1267,6 +1343,32 @@ function patchCall(task: AiTask, trace: string, patch: Partial<AiCall>): AiTask 
   return { ...task, calls };
 }
 
+/**
+ * Keep the C2 extras honest after a call card changes phase: a failure transition increments an
+ * existing C2 counter once, `lastTool` follows the newest known card, and `activeCall` follows
+ * the remaining in-flight cards (a summary seed that names another call is kept until it ends).
+ */
+function applyCallChangeC2(before: AiTask, after: AiTask, changed: AiCall | null): AiTask {
+  const wasFailed = changed !== null && before.calls.some((call) => call.trace === changed.trace && aiCallState(call) === "failed");
+  const isFailed = changed !== null && aiCallState(changed) === "failed";
+  const failures = typeof before.failures === "number" ? before.failures + (isFailed && !wasFailed ? 1 : 0) : before.failures;
+  const lastTool = lastToolOf(after);
+  let activeCall = activeCallSummaryOf(after);
+  if (activeCall === null && before.activeCall !== undefined && before.activeCall !== null) {
+    const seedMatches =
+      changed !== null &&
+      before.activeCall.tool === changed.tool &&
+      (before.activeCall.startedAtMs === null || changed.startedAtMs === null || before.activeCall.startedAtMs === changed.startedAtMs);
+    if (!seedMatches) activeCall = before.activeCall;
+  }
+  return {
+    ...after,
+    ...(failures !== undefined ? { failures } : {}),
+    ...(lastTool !== undefined ? { lastTool } : {}),
+    activeCall
+  };
+}
+
 function callForEvent(trace: string, taskId: string, tool: string, raw: AiRawEvent, nowMs: number): AiCall {
   const payload = payloadOf(raw);
   return {
@@ -1411,7 +1513,12 @@ export function aiApplyEvent(state: AiState, raw: AiRawEvent | null | undefined,
         lastActivityMs: num(eventField(payload, raw, "last_activity_ms")) ?? num(eventField(payload, raw, "started_at_ms")) ?? base.lastActivityMs,
         idleExpiresAtMs: num(eventField(payload, raw, "idle_expires_at_ms")) ?? base.idleExpiresAtMs,
         sessionLimit: sessionLimitOf(eventField(payload, raw, "session_limit")) ?? base.sessionLimit,
-        client: clientOf(eventField(payload, raw, "client")) ?? base.client
+        client: clientOf(eventField(payload, raw, "client")) ?? base.client,
+        ...activeCallFields({
+          failures: eventField(payload, raw, "failures"),
+          last_tool: eventField(payload, raw, "last_tool"),
+          active_call: eventField(payload, raw, "active_call")
+        })
       };
       return putTask(state, task, nowMs);
     }
@@ -1428,7 +1535,12 @@ export function aiApplyEvent(state: AiState, raw: AiRawEvent | null | undefined,
         detachedAtMs: num(eventField(payload, raw, "detached_at_ms")) ?? base.detachedAtMs,
         lastActivityMs: num(eventField(payload, raw, "last_activity_ms")) ?? base.lastActivityMs,
         idleExpiresAtMs: num(eventField(payload, raw, "idle_expires_at_ms")) ?? base.idleExpiresAtMs,
-        sessionLimit: sessionLimitOf(eventField(payload, raw, "session_limit")) ?? base.sessionLimit
+        sessionLimit: sessionLimitOf(eventField(payload, raw, "session_limit")) ?? base.sessionLimit,
+        ...activeCallFields({
+          failures: eventField(payload, raw, "failures"),
+          last_tool: eventField(payload, raw, "last_tool"),
+          active_call: eventField(payload, raw, "active_call")
+        })
       };
       return putTask(state, task, nowMs);
     }
@@ -1449,13 +1561,21 @@ export function aiApplyEvent(state: AiState, raw: AiRawEvent | null | undefined,
               : outcome === "aborted"
                 ? "aborted"
                 : "completed";
+      const endedC2 = activeCallFields({
+        failures: eventField(payload, raw, "failures"),
+        last_tool: eventField(payload, raw, "last_tool"),
+        active_call: eventField(payload, raw, "active_call")
+      });
       const task: AiTask = {
         ...base,
         state: ended,
         paused: false,
         endedAtMs: num(eventField(payload, raw, "ended_at_ms")) ?? at,
         reason: eventField(payload, raw, "reason") !== undefined ? aiClampText(eventField(payload, raw, "reason"), 200) || null : base.reason,
-        updatedAtMs: at
+        updatedAtMs: at,
+        ...endedC2,
+        // An ended task has no in-flight call; keep an explicit seed only when the event names one.
+        activeCall: base.activeCall !== undefined || endedC2.activeCall !== undefined ? endedC2.activeCall ?? null : undefined
       };
       return putTask(state, task, nowMs);
     }
@@ -1532,7 +1652,15 @@ export function aiApplyEvent(state: AiState, raw: AiRawEvent | null | undefined,
         window: windowOf(eventField(payload, raw, "window")) ?? existing?.window ?? aiWindowOfTool(tool),
         client: clientOf(eventField(payload, raw, "client")) ?? existing?.client ?? null
       };
-      return putTask(state, { ...upsertCall(base, call), updatedAtMs: at, lastActivityMs: at }, nowMs);
+      const withCall = upsertCall(base, call);
+      const newestTool = lastToolOf(withCall);
+      return putTask(state, {
+        ...withCall,
+        updatedAtMs: at,
+        lastActivityMs: at,
+        ...(newestTool !== undefined ? { lastTool: newestTool } : {}),
+        activeCall: activeCallSummaryOf(withCall) ?? base.activeCall ?? null
+      }, nowMs);
     }
     case "call.finished": {
       const trace = eventTrace(payload, raw);
@@ -1555,10 +1683,12 @@ export function aiApplyEvent(state: AiState, raw: AiRawEvent | null | undefined,
         reason: eventField(payload, raw, "reason") !== undefined ? aiClampText(eventField(payload, raw, "reason"), 80) || null : existing?.reason ?? null,
         runId: eventField(payload, raw, "run_id") !== undefined ? aiClampText(eventField(payload, raw, "run_id"), 160) || null : existing?.runId ?? null
       };
-      if (existing === undefined) {
-        return putTask(state, { ...upsertCall(owner, { ...callForEvent(trace, owner.id, aiClampText(eventField(payload, raw, "tool"), 80), raw, nowMs), ...patch }), updatedAtMs: at, lastActivityMs: at }, nowMs);
-      }
-      return putTask(state, { ...patchCall(owner, trace, patch), updatedAtMs: at, lastActivityMs: at }, nowMs);
+      const changed =
+        existing === undefined
+          ? upsertCall(owner, { ...callForEvent(trace, owner.id, aiClampText(eventField(payload, raw, "tool"), 80), raw, nowMs), ...patch })
+          : patchCall(owner, trace, patch);
+      const finishedCall = changed.calls.find((call) => call.trace === trace) ?? null;
+      return putTask(state, { ...applyCallChangeC2(owner, changed, finishedCall), updatedAtMs: at, lastActivityMs: at }, nowMs);
     }
     case "call.denied": {
       const trace = eventTrace(payload, raw);
@@ -1579,11 +1709,12 @@ export function aiApplyEvent(state: AiState, raw: AiRawEvent | null | undefined,
         endedAtMs: ended,
         ms: num(eventField(payload, raw, "ms")) ?? existing?.ms ?? 0
       };
-      if (existing === undefined) {
-        const created = { ...callForEvent(trace, owner.id, aiClampText(eventField(payload, raw, "tool"), 80), raw, nowMs), ...patch };
-        return putTask(state, { ...upsertCall(owner, created), updatedAtMs: at }, nowMs);
-      }
-      return putTask(state, { ...patchCall(owner, trace, patch), updatedAtMs: at }, nowMs);
+      const changed =
+        existing === undefined
+          ? upsertCall(owner, { ...callForEvent(trace, owner.id, aiClampText(eventField(payload, raw, "tool"), 80), raw, nowMs), ...patch })
+          : patchCall(owner, trace, patch);
+      const deniedCall = changed.calls.find((call) => call.trace === trace) ?? null;
+      return putTask(state, { ...applyCallChangeC2(owner, changed, deniedCall), updatedAtMs: at }, nowMs);
     }
     case "approval.requested":
     case "approval.decided":
@@ -1669,8 +1800,29 @@ function keepEventLinks(incoming: AiTask, previous: AiTask | undefined): AiTask 
   if (previous === undefined) return incoming;
   const prevCalls = new Map(previous.calls.map((call) => [call.trace, call]));
   const prevSessions = new Map(previous.sessions.map((session) => [session.sessionId, session]));
+  // A boot/reconnect read can be older than events the page already applied (the read is built
+  // before the event and its promise only resolves afterwards; `loadTasks` also checks the AI
+  // revision, which lags a render). Event-derived activity and C2 fields are newer in that case,
+  // so the read must not regress them: a regressed `lastActivityMs` would reorder the live strip
+  // and regressed C2 would blank a card's current action. A genuinely newer read still wins,
+  // including its explicit nulls; when timestamps tie or are missing, the read wins as before.
+  const eventNewer =
+    previous.lastActivityMs !== null &&
+    (incoming.lastActivityMs === null || previous.lastActivityMs > incoming.lastActivityMs);
   return {
     ...incoming,
+    lastActivityMs: eventNewer ? previous.lastActivityMs : incoming.lastActivityMs,
+    updatedAtMs: eventNewer ? previous.updatedAtMs ?? incoming.updatedAtMs : incoming.updatedAtMs,
+    // C2 extras: a fuller read that lacks them (e.g. the per-task detail read) keeps what the
+    // summary or live events already told us; an explicit null from the incoming read wins when
+    // that read is not older than the event-maintained state.
+    failures: eventNewer ? previous.failures ?? incoming.failures : incoming.failures ?? previous.failures,
+    lastTool: eventNewer
+      ? previous.lastTool !== undefined ? previous.lastTool : incoming.lastTool
+      : incoming.lastTool !== undefined ? incoming.lastTool : previous.lastTool,
+    activeCall: eventNewer
+      ? previous.activeCall !== undefined ? previous.activeCall : incoming.activeCall
+      : incoming.activeCall !== undefined ? incoming.activeCall : previous.activeCall,
     calls: incoming.calls.map((call) => {
       const prev = prevCalls.get(call.trace);
       if (prev === undefined) return call;
@@ -1752,7 +1904,11 @@ export function aiMergeTaskReadUnderEvents(state: AiState, incoming: AiTask): Ai
           };
         })
       : incoming.sessions,
-    client: existing.client ?? incoming.client
+    client: existing.client ?? incoming.client,
+    // Events landed while the read was in flight: the event-maintained C2 extras are newer.
+    failures: existing.failures ?? incoming.failures,
+    lastTool: existing.lastTool !== undefined ? existing.lastTool : incoming.lastTool,
+    activeCall: existing.activeCall !== undefined ? existing.activeCall : incoming.activeCall
   };
   return aiMergeTaskRead(state, merged);
 }

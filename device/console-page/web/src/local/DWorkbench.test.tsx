@@ -14,11 +14,39 @@ const SESSION: Session = {
   scope: "local",
   device_id: "dev-this-0001",
   name: "workshop",
-  version: "2.2.1"
+  version: "2.2.14"
 };
+const DEVICE_ID = "dev-this-0001";
 const GROUP_MCP = { local: "http://127.0.0.1:7738/mcp/local", group: "http://127.0.0.1:7738/mcp/all" };
-const ACTION_SUMMARY = JSON.stringify({ text: "npm run build", cwd: "~/summrise-product" });
-const PLAN = ["打开 checkout 页面", "填写卡号", "点击 “Pay” 按钮", "运行构建", "验证结果页"];
+
+const MAIN_PLAN = ["复现错位并定位原因", "修复栅格与订单摘要布局", "验证结算流程（端到端）", "核对提交后的页面跳转", "记录结果并交付"];
+const AUTO_TAIL = "✓ total.test.ts · 8 tests";
+const RELEASE_TAIL = "manifest OK · 22 assets";
+const RUN_TAIL_FIRST = [
+  "> summrise@0.1.0 test:e2e",
+  "> playwright test --grep checkout",
+  "Running 3 tests using 1 worker",
+  "✓ 打开结算页 (2.1s)"
+].join("\n");
+const RUN_TAIL_LIVE = [
+  ...RUN_TAIL_FIRST.split("\n"),
+  "✓ 填写卡号 (1.4s)",
+  "提交订单 ...",
+  "expect url /checkout/success",
+  "等待跳转 /checkout/success…"
+].join("\n");
+const RUN_TAIL_FAIL = [
+  ...RUN_TAIL_FIRST.split("\n"),
+  "✓ 填写卡号 (1.4s)",
+  "✗ 提交订单 (3.2s)",
+  "Error: expected URL /checkout/success, got /checkout?step=payment",
+  "expect(received).toHaveURL(/\\/checkout\\/success/)"
+].join("\n");
+
+function commandArgs(command: string, args: string[]): string {
+  return JSON.stringify({ command, args });
+}
+
 function reply(status: number, body: unknown, statusText = ""): Response {
   return {
     ok: status >= 200 && status < 300,
@@ -29,81 +57,206 @@ function reply(status: number, body: unknown, statusText = ""): Response {
   } as unknown as Response;
 }
 
-function domRect(left: number, top: number, width: number, height: number): DOMRect {
-  return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) } as DOMRect;
-}
-
-/** The board-1 fixture: 5-step task, 2 done + 1 running + 1 waiting approval + 1 pending. */
-function demoFixture(now: number) {
-  const task = {
-    task_id: "task-demo",
-    title: "修复 checkout 布局",
-    state: "running",
-    origin: "api",
-    plan: PLAN,
-    started_at_ms: now - 42_000,
-    updated_at_ms: now - 1_000,
-    last_activity_ms: now - 1_000,
-    client: { name: "claude-code", version: "1.0" }
-  };
-  const calls = [
-    { trace: "tr-1", tool: "browser.open", plan_step: 0, title: "打开 checkout 页面", args_summary: "localhost:3000/checkout", state: "done", started_at_ms: now - 9_000, ended_at_ms: now - 8_200, ms: 800 },
-    { trace: "tr-2", tool: "browser.eval", plan_step: 1, title: "填写卡号", args_summary: "#card-number · 测试卡号", state: "done", started_at_ms: now - 8_100, ended_at_ms: now - 7_200, ms: 900 },
-    { trace: "tr-3", tool: "browser.eval", plan_step: 2, title: "点击 Pay 按钮", args_summary: "#pay-btn.click() · 等待页面响应", state: "running", started_at_ms: now - 2_000 },
-    { trace: "tr-4", tool: "terminal.write", plan_step: 3, title: "运行本地构建，再读取页面确认结果", args_summary: ACTION_SUMMARY, state: "waiting_approval", started_at_ms: now - 5_000, session_id: "sess-term-1", approval_id: "apr_1" },
-    { trace: "tr-5", tool: "browser.screenshot", plan_step: 4, title: "验证结果页", args_summary: "确认支付结果", state: "pending" }
-  ];
-  const approval = {
-    approval_id: "apr_1",
-    task_id: "task-demo",
-    call: "tr-4",
-    tool: "terminal.write",
-    args_summary: ACTION_SUMMARY,
-    state: "pending",
-    created_at_ms: now - 1_000,
-    expires_at_ms: now + 26_000,
-    session_id: "sess-term-1",
-    client: { name: "claude-code", version: "1.0" }
-  };
-  return { task, calls, approval };
-}
-
-function autoFixture(now: number) {
-  const task = {
-    task_id: "task-auto",
-    title: "自动巡检测试",
-    state: "running",
-    origin: "auto",
-    plan: null,
-    started_at_ms: now - 90_000,
-    updated_at_ms: now - 30_000,
-    last_activity_ms: now - 1_000,
-    client: { name: "summrise-auto", version: "1.0" }
-  };
-  const calls = [
-    { trace: "tr-a1", tool: "terminal.write", title: "运行 echo ready", args_summary: "echo ready", state: "done", started_at_ms: now - 3_500, ended_at_ms: now - 3_100, ms: 400, session_id: "sess-auto-term" },
-    { trace: "tr-a2", tool: "terminal.write", title: "运行 npm test", args_summary: "npm test", state: "running", started_at_ms: now - 1_500, session_id: "sess-auto-term" }
-  ];
-  return { task, calls };
-}
-
-type FetchRecord = { path: string; method: string; body: unknown };
-type WorkbenchOptions = {
-  tasks?: unknown[];
-  details?: Record<string, { task: unknown; calls: unknown[] }>;
-  pending?: unknown[];
-  recent?: unknown[];
-  decisionNetworkError?: boolean;
-  cancelStatus?: number;
-  handbackStatus?: number;
-  endStatus?: number;
+type CallDoc = {
+  trace: string;
+  task_id: string;
+  tool: string;
+  plan_step: number;
+  title: string;
+  args_summary: string;
+  state: string;
+  started_at_ms: number;
+  ended_at_ms?: number;
+  ms?: number;
+  run_id?: string;
+  session_id?: string;
+};
+type SessionDoc = { session_id: string; kind: string; tool: string; state: string; target: string | null; call: string; started_at_ms: number };
+type TaskDoc = {
+  task_id: string;
+  title: string;
+  state: string;
+  origin: string;
+  plan: string[] | null;
+  started_at_ms: number;
+  updated_at_ms: number;
+  last_activity_ms: number;
+  ended_at_ms?: number;
+  duration_ms?: number;
+  paused: boolean;
+  ai_detached: boolean;
+  current_step: number | null;
+  sessions: SessionDoc[];
+  calls: CallDoc[];
+  client: { name: string; version: string };
+};
+type RecordRow = { running: boolean; record: Record<string, unknown> };
+type Fixture = {
+  summaries: Record<string, unknown>[];
+  details: Record<string, { task: TaskDoc; calls: CallDoc[] }>;
+  records: Record<string, RecordRow>;
 };
 
-function makeWorkbench(options: WorkbenchOptions = {}) {
-  const records: FetchRecord[] = [];
-  let decisionFailuresLeft = options.decisionNetworkError === true ? 1 : 0;
-  let takeoverAttempts = 0;
-  let ended = false;
+type Scenario = "empty" | "idle" | "single" | "multi" | "failure" | "windows";
+
+const runCall = (taskId: string, runId: string, trace: string, title: string, command: string, args: string[], planStep: number, started: number, ended: number | null, state: string): CallDoc => ({
+  trace,
+  task_id: taskId,
+  tool: "runs.exec",
+  plan_step: planStep,
+  title,
+  args_summary: commandArgs(command, args),
+  state,
+  started_at_ms: started,
+  ...(ended !== null ? { ended_at_ms: ended, ms: Math.max(0, ended - started) } : {}),
+  run_id: runId,
+  session_id: `run:${runId}`
+});
+
+function mainTask(now: number, scenario: Scenario): TaskDoc {
+  const idle = scenario === "idle";
+  const failing = scenario === "failure" || idle;
+  const ended = scenario === "idle";
+  const started = now - 18_000; // 19:58:12 at the design's 19:58:30
+  const calls: CallDoc[] = [
+    { trace: "tr-f1", task_id: "task-demo", tool: "files.list", plan_step: 0, title: "读取 checkout 组件", args_summary: "src/pages/checkout", state: "done", started_at_ms: started - 16_000, ended_at_ms: started - 15_700, ms: 300 },
+    { trace: "tr-f2", task_id: "task-demo", tool: "files.read", plan_step: 1, title: "读取 checkout 页面", args_summary: "src/pages/checkout/index.tsx", state: "done", started_at_ms: started - 6_000, ended_at_ms: started - 5_800, ms: 200 },
+    { trace: "tr-f3", task_id: "task-demo", tool: "files.read", plan_step: 1, title: "读取订单摘要组件", args_summary: "src/pages/checkout/OrderSummary.tsx", state: "done", started_at_ms: started - 5_000, ended_at_ms: started - 4_900, ms: 100 },
+    { trace: "tr-f4", task_id: "task-demo", tool: "files.read", plan_step: 1, title: "读取 checkout 样式", args_summary: "src/pages/checkout/checkout.css", state: "done", started_at_ms: started - 4_000, ended_at_ms: started - 3_900, ms: 100 },
+    { trace: "tr-f5", task_id: "task-demo", tool: "files.write", plan_step: 1, title: "写入布局修复", args_summary: "src/pages/checkout/checkout.css", state: "done", started_at_ms: started - 3_000, ended_at_ms: started - 2_600, ms: 400 },
+    runCall("task-demo", "run-1", "tr-r1", "git status --short", "git", ["status", "--short"], 0, started - 40_000, started - 39_900, "done"),
+    runCall("task-demo", "run-2", "tr-r2", "npm test -- --run", "npm", ["test", "--", "--run"], 1, started - 32_000, started - 28_200, "done"),
+    runCall("task-demo", "run-3", "tr-r3", "npm run lint", "npm", ["run", "lint"], 1, started - 12_000, started - 10_800, "done"),
+    runCall("task-demo", "run-4", "tr-r4", "npm run build", "npm", ["run", "build"], 1, started - 4_200, started, "done"),
+    runCall("task-demo", "run-5", "tr-r5", "端到端测试", "npm", ["run", "test:e2e", "--", "--grep", "checkout"], 2, started, failing ? (ended ? now - 9_000 : now - 1_000) : null, failing ? "failed" : "running")
+  ];
+  const sessions: SessionDoc[] = [
+    ...[["run-1", "tr-r1", started - 39_800], ["run-2", "tr-r2", started - 31_800], ["run-3", "tr-r3", started - 11_800], ["run-4", "tr-r4", started - 4_000]].map(([runId, trace, at]) => ({
+      session_id: `run:${runId}`, kind: "run", tool: "runs.exec", state: "closed", target: runId as string, call: trace as string, started_at_ms: at as number
+    })),
+    { session_id: "run:run-5", kind: "run", tool: "runs.exec", state: failing ? "closed" : "running", target: "run-5", call: "tr-r5", started_at_ms: started }
+  ];
+  if (scenario === "windows") {
+    calls.push({ trace: "tr-w1", task_id: "task-demo", tool: "browser.open", plan_step: 0, title: "打开 checkout 页面", args_summary: "localhost:3000/checkout", state: "done", started_at_ms: started - 14_000, ended_at_ms: started - 13_400, ms: 600, session_id: "sess-browser-1" });
+    calls.push({ trace: "tr-w2", task_id: "task-demo", tool: "terminal.write", plan_step: 1, title: "查看构建输出", args_summary: "npm run build", state: "done", started_at_ms: started - 8_000, ended_at_ms: started - 7_600, ms: 400, session_id: "sess-term-1" });
+    sessions.push({ session_id: "sess-browser-1", kind: "browser", tool: "browser.open", state: "running", target: null, call: "tr-w1", started_at_ms: started - 14_000 });
+    sessions.push({ session_id: "sess-term-1", kind: "terminal", tool: "terminal.write", state: "running", target: null, call: "tr-w2", started_at_ms: started - 8_000 });
+  }
+  return {
+    task_id: "task-demo",
+    title: "修复 checkout 布局",
+    state: ended ? "aborted" : "running",
+    origin: "api",
+    plan: MAIN_PLAN,
+    started_at_ms: started,
+    updated_at_ms: failing ? now - 1_000 : now - 100,
+    last_activity_ms: ended ? now - 9_000 : failing ? now - 1_000 : now - 100,
+    ...(ended ? { ended_at_ms: now - 9_000, duration_ms: 9_000 } : {}),
+    paused: false,
+    ai_detached: false,
+    current_step: 2,
+    sessions,
+    calls,
+    client: { name: "claude-code", version: "1.0" }
+  };
+}
+
+function smallTask(id: string, title: string, origin: string, started: number, lastActivity: number, tool: string, actionTitle: string, plan: string[] | null, state: string, endedAt: number | null, endedState: string): TaskDoc {
+  const startedAt = started;
+  const ended = endedAt !== null;
+  const calls: CallDoc[] = ended
+    ? [runCall(id, `run-${id}`, `tr-${id}`, actionTitle, "npm", ["run", "test:unit"], 0, startedAt, endedAt, "done")]
+    : [{
+        trace: `tr-${id}`, task_id: id, tool, plan_step: plan !== null ? 0 : 0, title: actionTitle,
+        args_summary: tool === "runs.exec" ? commandArgs("npm", ["run", "test:unit"]) : "#card-number · 测试卡号",
+        state: "running", started_at_ms: startedAt,
+        ...(tool === "runs.exec" ? { run_id: `run-${id}`, session_id: `run:run-${id}` } : { session_id: `sess-${id}` })
+      }];
+  const sessions: SessionDoc[] = ended
+    ? [{ session_id: `run:run-${id}`, kind: "run", tool: "runs.exec", state: "closed", target: `run-${id}`, call: `tr-${id}`, started_at_ms: startedAt }]
+    : tool === "runs.exec"
+      ? [{ session_id: `run:run-${id}`, kind: "run", tool: "runs.exec", state: "running", target: `run-${id}`, call: `tr-${id}`, started_at_ms: startedAt }]
+      : [{ session_id: `sess-${id}`, kind: "browser", tool: "browser.eval", state: "running", target: null, call: `tr-${id}`, started_at_ms: startedAt }];
+  return {
+    task_id: id,
+    title,
+    state: ended ? endedState : state,
+    origin,
+    plan,
+    started_at_ms: startedAt,
+    updated_at_ms: lastActivity,
+    last_activity_ms: lastActivity,
+    ...(ended ? { ended_at_ms: endedAt, duration_ms: endedAt - startedAt } : {}),
+    paused: false,
+    ai_detached: false,
+    current_step: plan !== null ? 0 : null,
+    sessions,
+    calls,
+    client: { name: origin === "auto" ? "summrise-auto" : "claude-code", version: "1.0" }
+  };
+}
+
+/** The backend-faithful `/api/local/tasks` summary: counts + C2 fields, never calls/sessions. */
+function summaryOf(task: TaskDoc): Record<string, unknown> {
+  const calls = [...task.calls].sort((a, b) => (a.started_at_ms ?? 0) - (b.started_at_ms ?? 0));
+  const active = [...calls].reverse().find((call) => call.state === "running" || call.state === "waiting") ?? null;
+  const newest = calls[calls.length - 1] ?? null;
+  const failures = calls.filter((call) => call.state === "failed").length;
+  return {
+    task_id: task.task_id,
+    title: task.title,
+    state: task.state,
+    origin: task.origin,
+    paused: task.paused,
+    ai_detached: task.ai_detached,
+    plan_steps: task.plan !== null ? task.plan.length : 0,
+    current_step: task.current_step,
+    started_at_ms: task.started_at_ms,
+    last_activity_ms: task.last_activity_ms,
+    sessions: task.sessions.length,
+    session_limit: 128,
+    failures,
+    last_tool: newest !== null ? newest.tool : null,
+    active_call: active !== null ? { tool: active.tool, title: active.title, started_at_ms: active.started_at_ms } : null,
+    ...(task.ended_at_ms !== undefined ? { ended_at_ms: task.ended_at_ms, duration_ms: task.duration_ms } : {}),
+    client: task.client
+  };
+}
+
+function buildFixture(scenario: Scenario, now: number): Fixture {
+  const demo = mainTask(now, scenario);
+  const tasks: TaskDoc[] = [demo];
+  const records: Record<string, RecordRow> = {
+    "run-1": { running: false, record: { id: "run-1", command: "git", args: ["status", "--short"], cwd: "/home/operator/project", exit_code: 0, timed_out: false, duration_ms: 100, started_at_ms: demo.started_at_ms - 40_000, stdout_bytes: 40, stderr_bytes: 0 } },
+    "run-2": { running: false, record: { id: "run-2", command: "npm", args: ["test", "--", "--run"], cwd: "/home/operator/project", exit_code: 0, timed_out: false, duration_ms: 3_800, started_at_ms: demo.started_at_ms - 32_000, stdout_bytes: 1_240, stderr_bytes: 0 } },
+    "run-3": { running: false, record: { id: "run-3", command: "npm", args: ["run", "lint"], cwd: "/home/operator/project", exit_code: 0, timed_out: false, duration_ms: 1_200, started_at_ms: demo.started_at_ms - 12_000, stdout_bytes: 640, stderr_bytes: 0 } },
+    "run-4": { running: false, record: { id: "run-4", command: "npm", args: ["run", "build"], cwd: "/home/operator/project", exit_code: 0, timed_out: false, duration_ms: 4_200, started_at_ms: demo.started_at_ms - 4_200, stdout_bytes: 1_700, stderr_bytes: 0 } },
+    "run-5": { running: scenario !== "failure" && scenario !== "idle", record: { id: "run-5", command: "npm", args: ["run", "test:e2e", "--", "--grep", "checkout"], cwd: "/home/operator/project", exit_code: scenario === "failure" || scenario === "idle" ? 1 : null, timed_out: false, duration_ms: scenario === "failure" || scenario === "idle" ? 17_000 : 18_000, started_at_ms: demo.started_at_ms, stdout_bytes: 221, stderr_bytes: 0 } }
+  };
+  if (scenario === "multi") {
+    tasks.push(
+      smallTask("task-auto", "自动巡检测试", "auto", now - 7_000, now -300, "runs.exec", "npm run test:unit", null, "running", null, "completed"),
+      smallTask("task-verify", "核对 checkout 页面", "api", now - 3_000, now - 500, "browser.eval", "填写卡号", ["打开 checkout 页面", "填写卡号", "确认订单摘要"], "running", null, "completed"),
+      smallTask("task-release", "发布前校验", "auto", now - 2_000, now - 600, "runs.exec", "npm run verify:release", ["检查发布产物", "校验 manifest"], "running", null, "completed")
+    );
+  }
+  if (scenario === "idle") {
+    tasks.length = 0;
+    tasks.push(
+      smallTask("task-release", "发布前校验", "auto", now - 12_000, now - 6_000, "runs.exec", "npm run verify:release", ["检查发布产物", "校验 manifest"], "completed", now - 6_000, "completed"),
+      smallTask("task-verify", "核对 checkout 页面", "api", now - 11_000, now - 7_000, "browser.eval", "填写卡号", ["打开 checkout 页面", "填写卡号", "确认订单摘要"], "completed", now - 7_000, "completed"),
+      smallTask("task-auto", "自动巡检测试", "auto", now - 10_000, now - 8_000, "runs.exec", "npm run test:unit", null, "completed", now - 8_000, "completed"),
+      demo
+    );
+  }
+  if (scenario === "empty") tasks.length = 0;
+  const details: Fixture["details"] = {};
+  for (const task of tasks) details[task.task_id] = { task, calls: task.calls };
+  return { summaries: tasks.map(summaryOf), details, records };
+}
+
+function makeServer(fixture: Fixture) {
+  const records: Array<{ path: string; method: string; body: unknown }> = [];
   const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     const path = url.split("?")[0]!;
@@ -122,72 +275,53 @@ function makeWorkbench(options: WorkbenchOptions = {}) {
         joined: false,
         removed: false,
         left: false,
-        this_device_id: "dev-this-0001",
+        this_device_id: DEVICE_ID,
         role: "member",
         anchor: { configured: false },
         legacy: { host_config_present: false, host_authority: "retired" },
         mcp: GROUP_MCP
       });
     }
-    if (path === "/api/panel") return reply(200, { version: "2.2.1", mcp_endpoint: GROUP_MCP.local, token_file: "/tmp/token", token_command: "cat /tmp/token", data_dir: "/tmp/ai" });
-    if (path === "/api/local/tasks" && method === "GET") return reply(200, { tasks: options.tasks ?? [] });
+    if (path === "/api/panel") {
+      return reply(200, { version: "2.2.14", mcp_endpoint: GROUP_MCP.local, token_file: "/tmp/token", token_command: "cat /tmp/token", data_dir: "/tmp/ai" });
+    }
+    if (path === "/api/local/tasks" && method === "GET") return reply(200, { tasks: fixture.summaries });
     if (path.startsWith("/api/local/tasks/") && method === "GET") {
       const id = decodeURIComponent(path.slice("/api/local/tasks/".length));
-      const detail = options.details?.[id];
+      const detail = fixture.details[id];
       return detail === undefined ? reply(404, { error: "task_unknown" }, "Not Found") : reply(200, detail);
     }
     if (path === "/api/local/approvals" && method === "GET") {
-      return reply(200, { pending: options.pending ?? [], recent: options.recent ?? [], limits: { max_pending: 32, max_pending_per_holder: 4, max_pending_per_task: 4, ttl_max_ms: 3_600_000 }, revision: 4 });
-    }
-    if (/^\/api\/local\/approvals\/[^/]+\/decision$/.test(path) && method === "POST") {
-      if (decisionFailuresLeft > 0) {
-        decisionFailuresLeft -= 1;
-        throw new TypeError("Failed to fetch");
-      }
-      const decision = (body as { decision?: string })?.decision;
-      return reply(200, {
-        approval_id: "apr_1",
-        state: decision === "deny" ? "denied" : "allowed_once",
-        decided_at_ms: Date.now(),
-        call: "tr-4",
-        tool: "terminal.write",
-        task_id: "task-demo",
-        session_id: "sess-term-1"
-      });
+      return reply(200, { pending: [], recent: [], limits: { max_pending: 32, max_pending_per_holder: 4, max_pending_per_task: 4, ttl_max_ms: 3_600_000 }, revision: 1 });
     }
     if (path === "/api/local/operator" && method === "GET") {
       return reply(200, { v: 1, revision: 2, operator_paused: false, paused_tasks: [], pending_approvals: 0, observe_connections: 0, tasks: [] });
     }
-    if (path === "/api/local/operator/pause" && method === "POST") {
-      const paused = (body as { paused?: boolean })?.paused === true;
-      return reply(200, { operator_paused: paused, changed: true, revision: 3, task_id: null, paused });
-    }
-    if (/^\/api\/local\/operator\/tasks\/[^/]+\/takeover$/.test(path) && method === "POST") {
-      takeoverAttempts += 1;
-      if (takeoverAttempts === 1) {
-        return reply(409, { error: "calls_in_flight", message: "calls in flight", calls: [{ trace: "tr-3", tool: "browser.eval", session_id: "sess-browser-1", elapsed_ms: 3200 }] });
+    if (path === "/api/local/mcp" && method === "POST") {
+      const request = (body ?? {}) as { id?: number; method?: string; params?: { name?: string; arguments?: { id?: string } } };
+      const id = request.id ?? 1;
+      if (request.method === "initialize") return reply(200, { jsonrpc: "2.0", id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "summrise-device", version: "2.2.14" } } });
+      if (request.method === "tools/list") return reply(200, { jsonrpc: "2.0", id, result: { tools: [] } });
+      if (request.method === "tools/call") {
+        const name2 = request.params?.name ?? "";
+        if (name2 === "runs.get") {
+          const runId = request.params?.arguments?.id ?? "";
+          const found = fixture.records[runId];
+          if (found === undefined) return reply(200, { jsonrpc: "2.0", id, error: { code: -32602, message: `no such run: ${runId}` } });
+          if (found.running) return reply(200, { jsonrpc: "2.0", id, error: { code: -32000, message: "the run is still running; no history record yet" } });
+          return reply(200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(found.record) }] } });
+        }
+        if (name2 === "runs.list") {
+          const rows = Object.values(fixture.records).filter((row) => !row.running).map((row) => row.record);
+          return reply(200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(rows) }] } });
+        }
+        if (name2 === "txn.begin") return reply(200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify({ txn: "txn-test-1" }) }] } });
+        return reply(200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "{}" }] } });
       }
-      return reply(200, { task_id: "task-demo", state: "handed_over", handover_id: "ho-1", handed_over_at_ms: Date.now(), sessions: [{ session_id: "sess-term-1", kind: "terminal" }] });
+      return reply(200, { jsonrpc: "2.0", id, result: {} });
     }
-    if (/^\/api\/local\/operator\/calls\/[^/]+\/cancel$/.test(path) && method === "POST") {
-      if ((options.cancelStatus ?? 200) !== 200) return reply(options.cancelStatus ?? 200, { error: "call_not_cancellable" }, "Conflict");
-      return reply(200, { trace: "tr-3", cancelled: true, state: "cancelled" });
-    }
-    if (/^\/api\/local\/operator\/tasks\/[^/]+\/handback$/.test(path) && method === "POST") {
-      if ((options.handbackStatus ?? 200) !== 200) return reply(options.handbackStatus ?? 200, { error: "task_not_handed_over" }, "Conflict");
-      return reply(200, { task_id: "task-demo", state: "running", sessions: [] });
-    }
-    if (/^\/api\/local\/operator\/tasks\/[^/]+\/end$/.test(path) && method === "POST") {
-      if ((options.endStatus ?? 200) !== 200) return reply(options.endStatus ?? 200, { error: "task_unknown" }, "Conflict");
-      ended = true;
-      const outcome = (body as { outcome?: string })?.outcome === "aborted" ? "aborted" : "completed";
-      return reply(200, { task_id: "task-demo", state: outcome, ended_at_ms: Date.now(), reason: (body as { reason?: string })?.reason ?? null });
-    }
-    if (path === "/api/local/mcp") {
-      const methodName = (body as { method?: string })?.method;
-      if (methodName === "tools/list") return reply(200, { jsonrpc: "2.0", id: 1, result: { tools: [] } });
-      return reply(200, { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "{}" }] } });
-    }
+    if (path === "/api/panel/ops") return reply(200, { operations: [], missing_session: false, truncated: false });
+    if (path === "/api/panel/txns") return reply(200, { txns_working: 0, txns_max: 32, txns: [] });
     if (path.startsWith("/api/panel/")) return reply(200, {});
     if (path.startsWith("/api/group/")) return reply(404, { error: "not_found" }, "Not Found");
     return reply(404, { error: "not_found", message: `no route ${url}` }, "Not Found");
@@ -195,10 +329,8 @@ function makeWorkbench(options: WorkbenchOptions = {}) {
   vi.stubGlobal("fetch", fetchMock);
   return {
     records,
-    ended: () => ended,
-    count: (path: string, method = "GET") => records.filter((entry) => entry.path === path && entry.method === method).length,
-    posts: (path: string) => records.filter((entry) => entry.path === path && entry.method === "POST").map((entry) => entry.body),
-    decisionPosts: () => records.filter((entry) => entry.method === "POST" && entry.path.endsWith("/decision")).map((entry) => entry.body)
+    paths: () => records.map((entry) => entry.path),
+    operatorWrites: () => records.filter((entry) => entry.method !== "GET" && (entry.path.startsWith("/api/local/operator") || entry.path.endsWith("/decision")))
   };
 }
 
@@ -228,792 +360,580 @@ class FakeSource {
     const event = { data: JSON.stringify(data) } as MessageEvent;
     for (const listener of [...(this.listeners.get(type) ?? [])]) listener(event);
   }
+  fail() {
+    this.onerror?.(new Event("error"));
+  }
 }
 
-function seed(taskId = "task-demo"): void {
+const eventsSource = () => FakeSource.instances.find((source) => source.url.endsWith("/events"));
+const observeSources = () => FakeSource.instances.filter((source) => source.url.includes("/api/local/observe"));
+const observeSourceFor = (taskId: string) => observeSources().find((source) => source.url.includes(`task=${encodeURIComponent(taskId)}`));
+const textOf = (selector: string) => document.querySelector(selector)?.textContent ?? "";
+const attrOf = (selector: string, name: string) => document.querySelector(selector)?.getAttribute(name) ?? null;
+
+let deviceSeq = 0;
+function emitDevice(type: string, payload: Record<string, unknown>): void {
+  const source = eventsSource();
+  if (source === undefined) throw new Error("no /events source");
+  source.emit("device", {
+    device_event: { device: DEVICE_ID, event: { v: 1, plane: "task", seq: ++deviceSeq, ts: new Date().toISOString(), type, payload } }
+  });
+}
+
+function runFrame(taskId: string, sessionId: string, call: string, state: string, runState: string, tail: string, atMs: number) {
+  return {
+    task_id: taskId,
+    session_id: sessionId,
+    kind: "run",
+    tool: "runs.exec",
+    call,
+    state,
+    seq: ++deviceSeq,
+    at_ms: atMs,
+    frame: { format: "run", run_id: sessionId.startsWith("run:") ? sessionId.slice(4) : sessionId, run_state: runState, tail, lines: tail.split("\n").length, bytes: tail.length, truncated: false }
+  };
+}
+
+async function mount(scenario: Scenario): Promise<{ server: ReturnType<typeof makeServer>; now: number }> {
   localStorage.setItem(ONBOARDED_KEY, "1");
-  localStorage.setItem("summrise.local.task", taskId);
-}
-const eventsSource = () => FakeSource.instances.find((source) => source.url.includes("/events"));
-const observeSource = () => FakeSource.instances.find((source) => source.url.includes("/api/local/observe"));
-
-async function live(): Promise<void> {
+  const now = Date.now();
+  const fixture = buildFixture(scenario, now);
+  const server = makeServer(fixture);
+  vi.stubGlobal("EventSource", FakeSource);
+  render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
   await waitFor(() => expect(eventsSource()).toBeTruthy(), { timeout: 4_000 });
   act(() => {
     eventsSource()!.emit("snapshot", { lines: [], running: [] });
   });
-  await waitFor(() => expect(document.querySelector("[data-lf-live-chip]")?.textContent ?? "").toContain("AI 正在操作"), { timeout: 4_000 });
+  return { server, now };
 }
 
-function mountDemo(extra: WorkbenchOptions = {}) {
-  const now = Date.now();
-  const demo = demoFixture(now);
-  const server = makeWorkbench({ tasks: [demo.task], details: { "task-demo": { task: demo.task, calls: demo.calls } }, pending: [demo.approval], ...extra });
-  vi.stubGlobal("EventSource", FakeSource);
-  render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-  return { demo, server };
+/** Feed the selected main task's observed Playwright tail over its one observe stream. */
+async function feedMainTail(tail: string, failing = false, startedAtMs?: number): Promise<void> {
+  await waitFor(() => expect(observeSourceFor("task-demo")).toBeTruthy(), { timeout: 4_000 });
+  const source = observeSourceFor("task-demo")!;
+  const at = Date.now();
+  const started = (startedAtMs ?? at) - 18_000;
+  act(() => {
+    source.emit("observe.ready", {
+      source: "local",
+      device_id: DEVICE_ID,
+      task_id: "task-demo",
+      state: "running",
+      paused: false,
+      sessions: [{ session_id: "run:run-5", kind: "run", tool: "runs.exec", call: "tr-r5", state: "running", client: { name: "claude-code", version: "1.0" } }],
+      pending_approvals: 0,
+      fps: 2,
+      max_frame_bytes: 524288
+    });
+    source.emit("observe.frame", runFrame("task-demo", "run:run-5", "tr-r5", failing ? "failed" : "running", failing ? "failed" : "running", RUN_TAIL_FIRST, started + 400));
+    source.emit("observe.frame", runFrame("task-demo", "run:run-5", "tr-r5", failing ? "failed" : "running", failing ? "failed" : "running", tail, at));
+  });
 }
 
-async function waitForApproval(): Promise<void> {
-  await waitFor(() => expect(document.querySelector('[data-lf-approval="apr_1"]')).toBeTruthy(), { timeout: 4_000 });
+/** The operator's 2.2.14 page observes only: no decision/pause/takeover/end/cancel controls or text. */
+function assertNoHumanControls(): void {
+  const text = document.body.textContent ?? "";
+  for (const word of ["允许一次", "拒绝", "接手操作", "交还操作", "结束任务", "取消调用", "重新发送", "暂停任务"]) {
+    expect(text, `human control text ${word}`).not.toContain(word);
+  }
+  for (const hook of ["[data-lf-approval]", "[data-lf-pause]", "[data-lf-takeover]", "[data-lf-handback]", "[data-lf-end]", "[data-lf-cancel-call]", "[data-lf-cancel]"]) {
+    expect(document.querySelector(hook), `human control hook ${hook}`).toBeNull();
+  }
+  const labels = [...document.querySelectorAll("button, [role='button']")].map(
+    (el) => `${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""} ${el.textContent ?? ""}`
+  );
+  expect(labels.filter((label) => /允许一次|拒绝|暂停|接手|交还|结束任务|取消调用|重新发送/.test(label))).toEqual([]);
+}
+
+function assertNoOperatorWrites(server: ReturnType<typeof makeServer>): void {
+  expect(server.operatorWrites()).toEqual([]);
 }
 
 beforeEach(() => {
   localStorage.clear();
   window.history.replaceState(null, "", "/");
+  resetLocaleForTest("zh");
   resetLocalPageForTest();
   resetLocalDoorForTest();
   resetPageTxnForTest();
   FakeSource.instances = [];
+  deviceSeq = 0;
 });
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  resetLocaleForTest("zh");
   resetLocalPageForTest();
   resetLocalDoorForTest();
   resetPageTxnForTest();
   window.history.replaceState(null, "", "/");
 });
 
-describe("Option D workbench on the local page", () => {
-  it("draws board-1: topbar, exact English+Chinese chrome, 5 steps, approval card, plan 3 / 5 and the window stage", async () => {
-    seed();
-    const { server } = mountDemo();
-    await waitForApproval();
-    await live();
+describe("the 2.2.14 desktop workbench", () => {
+  it("idle: no fabricated windows, honest empty state, recent tasks and the local Dock", async () => {
+    const { server } = await mount("idle");
+    await waitFor(() => expect(document.querySelector('[data-lf-idle="true"]')).toBeTruthy(), { timeout: 4_000 });
+    await waitFor(() => expect(document.querySelectorAll("[data-lf-ops-recent-task]").length).toBe(4), { timeout: 4_000 });
 
-    const topbar = document.querySelector("[data-lf-topbar]")!;
-    expect(topbar.textContent ?? "").toContain("Summrise");
-    expect(topbar.textContent ?? "").toContain("本机");
-    expect(topbar.textContent ?? "").toContain("workshop");
-    expect(topbar.textContent ?? "").toContain("任务");
-    expect(document.querySelector("[data-lf-task-chip]")?.textContent).toContain("修复 checkout 布局");
-    expect(document.querySelector("[data-lf-live-chip]")?.textContent ?? "").toMatch(/AI 正在操作\s*00:4[0-9]/);
-    expect(document.querySelector("[data-lf-pause]")?.textContent ?? "").toContain("暂停");
-    expect(document.querySelector("[data-lf-local-chip]")?.textContent ?? "").toContain("Local");
-    expect(document.querySelector("[data-lf-group-chip]")).toBeNull();
-    expect(document.querySelector("[data-lf-task-chip]")?.textContent ?? "").not.toContain("…");
+    // Global chrome: the topbar says idle, no task crumb, no green live state.
+    expect(attrOf("[data-lf-live-chip]", "data-lf-live-tone")).toBe("idle");
+    expect(textOf("[data-lf-live-chip]")).toContain("空闲 · 无任务运行中");
+    expect(document.querySelector("[data-lf-task-chip]")).toBeNull();
+    expect(attrOf("[data-lf-stage]", "data-lf-stage-mode")).toBe("idle");
+    expect(attrOf("[data-lf-ops]", "data-lf-ops-state")).toBe("idle");
+    expect(document.querySelector("[data-lf-ops-pill='idle']")?.textContent).toBe("空闲");
 
-    const ops = document.querySelector("[data-lf-ops]")!;
-    expect(ops.textContent ?? "").toContain("AI 操作");
-    expect(ops.textContent ?? "").toContain("实时");
-    expect(document.querySelector("[data-lf-ops-sub]")?.textContent ?? "").toContain("任务：修复 checkout 布局 · 5 步 · 1 个等待确认");
-    const steps = [...document.querySelectorAll("[data-lf-step]")];
-    expect(steps.map((step) => step.getAttribute("data-lf-step-state"))).toEqual(["done", "done", "active", "waiting", "pending"]);
-    expect(document.querySelector('[data-lf-step="0"]')?.textContent ?? "").toContain("0.8s");
-    expect(document.querySelector('[data-lf-step="2"]')?.textContent ?? "").toContain("进行中");
-    expect(document.querySelector("[data-lf-plan]")?.textContent ?? "").toContain("3 / 5");
-    expect(document.querySelector("[data-lf-plan-next]")?.textContent ?? "").toContain("下一步：运行本地构建，再读取页面确认结果");
-    expect(document.querySelector("[data-lf-ops]")?.textContent ?? "").toContain("接手操作");
-
-    // Approval card: tool/meta, two-line mockup cmd (`$ npm run build` + `cwd …`), note, orange CTA.
-    const approveStep = document.querySelector('[data-lf-step="3"]')!;
-    expect(approveStep.textContent ?? "").toContain("运行构建");
-    expect(approveStep.textContent ?? "").toContain("等待确认");
-    const approval = document.querySelector('[data-lf-approval="apr_1"]')!;
-    expect(approval.querySelector(".cmd")?.textContent ?? "").toContain("npm run build");
-    expect(approval.querySelector(".cmd span")?.textContent ?? "").toContain("cwd ~/summrise-product");
-    expect(approval.textContent ?? "").toMatch(/预计 \d+s · 只读构建/);
-    expect(approval.querySelector("[data-lf-approval-allow]")?.textContent).toContain("允许一次");
-    expect(approval.querySelector("[data-lf-approval-deny]")?.textContent).toContain("拒绝");
-    expect(document.querySelector("[data-lf-approval-history]")).toBeNull();
-
-    // Stage: tabs for the windows the task actually uses, follow on, real draggable windows, Dock.
-    const stage = document.querySelector("[data-lf-stage]")!;
-    expect(stage.textContent ?? "").toContain("操作显示");
-    expect(document.querySelector("[data-lf-stage-sub]")?.textContent).toContain("Browser · 步骤 3 / 5");
-    expect([...document.querySelectorAll("[data-lf-window-tab]")].map((tab) => tab.getAttribute("data-lf-window-tab"))).toEqual(["browser", "terminal"]);
-    expect(document.querySelector("[data-lf-follow]")?.getAttribute("aria-checked")).toBe("true");
-    expect(document.querySelector('[data-lf-window="browser"]')?.textContent ?? "").toContain("浏览器会话");
-    expect(document.querySelector('[data-lf-window="terminal"]')?.textContent ?? "").toContain("终端会话 #1");
-    expect(document.querySelector('[data-lf-window="terminal"]')?.textContent ?? "").toContain("下一步 · 待批准");
-    expect(document.querySelector('[data-lf-dock-badge]')?.textContent).toBe("1");
-    expect(document.querySelector('[data-lf-dock]')?.getAttribute("data-lf-dock-active")).toBe("browser");
-    expect(document.querySelector("[data-lf-stage-caption]")?.textContent ?? "").toContain("步骤 3 / 5");
-    expect(document.querySelector("[data-lf-stage-caption]")?.textContent ?? "").toContain("browser.eval");
-    expect(document.querySelector("[data-lf-mission-open]")).toBeTruthy();
-    // Bounded boot reads only; the observation stream is separate from the one /events stream.
-    expect(server.count("/api/local/tasks")).toBe(1);
-    expect(server.count("/api/local/tasks/task-demo")).toBe(1);
-    expect(server.count("/api/local/approvals")).toBe(1);
-    expect(FakeSource.instances.filter((source) => source.url.includes("/events")).length).toBe(1);
-    expect(FakeSource.instances.filter((source) => source.url.includes("/api/local/observe")).length).toBe(1);
-  });
-
-  it("allows once: POST allow_once, optimistic card removal + 处理记录 已允许, and NO reconcile re-read", async () => {
-    seed();
-    const { server } = mountDemo();
-    await waitForApproval();
-    await live();
-    fireEvent.click(document.querySelector("[data-lf-approval-allow]")!);
-    await waitFor(() => expect(document.querySelector('[data-lf-approval="apr_1"]')).toBeNull(), { timeout: 4_000 });
-    await waitFor(() => expect(document.querySelector('[data-lf-history-approval="apr_1"]')?.textContent ?? "").toContain("已允许"), { timeout: 4_000 });
-    expect(server.decisionPosts()).toEqual([{ decision: "allow_once" }]);
-    expect(document.querySelector("[data-lf-approval-history]")?.textContent ?? "").toContain("处理记录");
-    expect(server.count("/api/local/approvals")).toBe(1);
-    expect(server.count("/api/local/tasks/task-demo")).toBe(1);
-    // The terminal call is running now: its step is active and the next step is pending.
-    expect(document.querySelector('[data-lf-step="3"]')?.getAttribute("data-lf-step-state")).toBe("active");
-  });
-
-  it("denies: POST deny, history 已拒绝, no terminal run", async () => {
-    seed();
-    const { server } = mountDemo();
-    await waitForApproval();
-    await live();
-    fireEvent.click(document.querySelector("[data-lf-approval-deny]")!);
-    await waitFor(() => expect(document.querySelector('[data-lf-approval="apr_1"]')).toBeNull(), { timeout: 4_000 });
-    await waitFor(() => expect(document.querySelector('[data-lf-history-approval="apr_1"]')?.textContent ?? "").toContain("已拒绝"), { timeout: 4_000 });
-    expect(server.decisionPosts()).toEqual([{ decision: "deny" }]);
-    expect(server.count("/api/local/approvals")).toBe(1);
-  });
-
-  it("shows the unknown-result error with 重新发送 after a network failure and reconciles once", async () => {
-    seed();
-    const { server } = mountDemo({ decisionNetworkError: true });
-    await waitForApproval();
-    await live();
-    fireEvent.click(document.querySelector("[data-lf-approval-allow]")!);
-    await waitFor(() => expect(document.querySelector("[data-lf-approval-error]")).toBeTruthy(), { timeout: 4_000 });
-    expect(document.querySelector("[data-lf-approval-error]")?.textContent ?? "").toMatch(/结果未知|重新发送|未确认|稍后/);
-    expect(document.querySelector("[data-lf-approval-retry]")).toBeTruthy();
-    // One bounded reconcile read, never an automatic resend.
-    await waitFor(() => expect(server.count("/api/local/approvals")).toBeGreaterThanOrEqual(2), { timeout: 4_000 });
-    expect(server.decisionPosts().length).toBe(1);
-    fireEvent.click(document.querySelector("[data-lf-approval-retry]")!);
-    await waitFor(() => expect(document.querySelector('[data-lf-approval="apr_1"]')).toBeNull(), { timeout: 4_000 });
-    expect(server.decisionPosts().length).toBe(2);
-  });
-
-  it("pauses and resumes all tasks optimistically (one POST each, no re-read) and Esc pauses", async () => {
-    seed();
-    const { server } = mountDemo();
-    await waitForApproval();
-    await live();
-    fireEvent.click(document.querySelector("[data-lf-pause]")!);
-    await waitFor(() => expect(document.querySelector("[data-lf-live-chip]")?.textContent ?? "").toContain("AI 已暂停"), { timeout: 4_000 });
-    expect(server.posts("/api/local/operator/pause")).toEqual([{ scope: "all", paused: true }]);
-    fireEvent.click(document.querySelector("[data-lf-pause]")!);
-    await waitFor(() => expect(document.querySelector("[data-lf-live-chip]")?.textContent ?? "").toContain("AI 正在操作"), { timeout: 4_000 });
-    expect(server.posts("/api/local/operator/pause")).toHaveLength(2);
-    expect(server.count("/api/local/operator")).toBe(1);
-    fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => expect(document.querySelector("[data-lf-live-chip]")?.textContent ?? "").toContain("AI 已暂停"), { timeout: 4_000 });
-    expect(server.posts("/api/local/operator/pause")).toHaveLength(3);
-  });
-
-  it("filters steps by window (terminal → 1 step, files → empty notice, all → 5)", async () => {
-    seed();
-    mountDemo();
-    await waitForApproval();
-    await live();
-    fireEvent.click(document.querySelector('[data-lf-ops-filter="terminal"]')!);
-    await waitFor(() => expect(document.querySelectorAll("[data-lf-step]").length).toBe(1), { timeout: 4_000 });
-    expect(document.querySelector("[data-lf-step]")?.textContent ?? "").toContain("运行构建");
-    fireEvent.click(document.querySelector('[data-lf-ops-filter="files"]')!);
-    await waitFor(() => expect(document.querySelector("[data-lf-ops-filter-empty]")).toBeTruthy(), { timeout: 4_000 });
-    fireEvent.click(document.querySelector('[data-lf-ops-filter="all"]')!);
-    await waitFor(() => expect(document.querySelectorAll("[data-lf-step]").length).toBe(5), { timeout: 4_000 });
-  });
-
-  it("takeover: 409 in-flight prompt, cancels the call, hands over, makes the terminal interactive, then hands back", async () => {
-    seed();
-    const { server } = mountDemo();
-    await waitForApproval();
-    await live();
-    fireEvent.click(document.querySelector("[data-lf-takeover]")!);
-    await waitFor(() => expect(document.querySelector("[data-lf-takeover-inflight]")).toBeTruthy(), { timeout: 4_000 });
-    expect(document.querySelector("[data-lf-takeover-inflight]")?.textContent ?? "").toContain("browser.eval");
-    fireEvent.click(document.querySelector("[data-lf-takeover-cancel]")!);
-    await waitFor(() => expect(document.querySelector("[data-lf-live-chip]")?.textContent ?? "").toContain("你已接手 · AI 已暂停"), { timeout: 5_000 });
-    expect(server.posts("/api/local/operator/calls/tr-3/cancel")).toEqual([{}]);
-    expect(server.posts("/api/local/operator/tasks/task-demo/takeover")).toHaveLength(2);
-    expect(document.querySelector("[data-lf-handback]")).toBeTruthy();
-    expect(document.querySelector("[data-lf-pause]")).toBeNull();
-    expect(document.querySelector('[data-lf-window="terminal"] [data-lf-interactive="terminal"]')).toBeTruthy();
-    // Observation stops while the operator holds the session; resumed on handback.
-    await waitFor(() => expect(observeSource()?.closed).toBe(true), { timeout: 4_000 });
-    fireEvent.click(document.querySelector("[data-lf-handback]")!);
-    await waitFor(() => expect(document.querySelector("[data-lf-live-chip]")?.textContent ?? "").toContain("AI 正在操作"), { timeout: 4_000 });
-    expect(server.posts("/api/local/operator/tasks/task-demo/handback")).toHaveLength(1);
-    expect(server.count("/api/local/tasks/task-demo")).toBe(1);
-  });
-
-  it("ends through the dialog: outcome + optional reason, ended note, closed observation, no re-read", async () => {
-    seed();
-    const { server } = mountDemo();
-    await waitForApproval();
-    await live();
-    fireEvent.click(document.querySelector("[data-lf-end-task]")!);
-    await waitFor(() => expect(document.querySelector("[data-lf-end-dialog]")).toBeTruthy(), { timeout: 4_000 });
-    const dialog = document.querySelector("[data-lf-end-dialog]")!;
-    expect(dialog.textContent ?? "").toContain("标记为完成");
-    expect(dialog.textContent ?? "").toContain("中止");
-    fireEvent.click(dialog.querySelector('[data-lf-end-outcome="completed"]')!);
-    fireEvent.change(dialog.querySelector("[data-lf-end-reason]")!, { target: { value: "构建通过，提前收尾" } });
-    fireEvent.click(dialog.querySelector("[data-lf-end-confirm]")!);
-    await waitFor(() => expect(document.querySelector("[data-lf-end-dialog]")).toBeNull(), { timeout: 4_000 });
-    await waitFor(() => expect(document.querySelector("[data-lf-ended-note]")).toBeTruthy(), { timeout: 4_000 });
-    expect(server.posts("/api/local/operator/tasks/task-demo/end")).toEqual([{ outcome: "completed", reason: "构建通过，提前收尾" }]);
-    expect(document.querySelector("[data-lf-live-chip]")?.textContent ?? "").toContain("任务已完成");
-    expect(server.count("/api/local/tasks/task-demo")).toBe(1);
-    expect(server.ended()).toBe(true);
-    await waitFor(() => expect(observeSource()?.closed).toBe(true), { timeout: 4_000 });
-  });
-
-  it("cancels a running call from its active step card", async () => {
-    seed();
-    const { server } = mountDemo();
-    await waitForApproval();
-    await live();
-    expect(document.querySelector('[data-lf-cancel-call="tr-3"]')).toBeTruthy();
-    fireEvent.click(document.querySelector('[data-lf-cancel-call="tr-3"]')!);
-    await waitFor(() => expect(server.posts("/api/local/operator/calls/tr-3/cancel")).toHaveLength(1), { timeout: 4_000 });
-  });
-
-  it("renders an auto task with no plan as flat call cards: 已执行 N 次调用, never a 3 / 5 fraction", async () => {
-    const now = Date.now();
-    const auto = autoFixture(now);
-    seed("task-auto");
-    makeWorkbench({ tasks: [auto.task], details: { "task-auto": { task: auto.task, calls: auto.calls } }, pending: [] });
-    vi.stubGlobal("EventSource", FakeSource);
-    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitFor(() => expect(document.querySelector("[data-lf-ops-sub]")?.textContent ?? "").toContain("自动巡检测试"), { timeout: 4_000 });
-    await live();
-    const ops = document.querySelector("[data-lf-ops]")!;
-    expect(ops.textContent ?? "").toContain("已执行 2 次调用");
-    expect(ops.textContent ?? "").toContain("0 个等待确认");
-    expect(document.querySelector("[data-lf-plan]")).toBeNull();
-    expect(ops.textContent ?? "").not.toMatch(/3\s*\/\s*5/);
-    expect(document.querySelectorAll("[data-lf-ops] .step").length).toBe(2);
-    expect(document.querySelector("[data-lf-stage-sub]")?.textContent).toContain("已执行 2 次调用");
-  });
-
-  it("lists the newest operation first, follows it at the top, stops after scrolling down and resumes at the top", async () => {
-    const now = Date.now();
-    const auto = autoFixture(now);
-    const longCalls = Array.from({ length: 40 }, (_, index) => ({
-      trace: `tr-long-${index}`,
-      task_id: "task-auto",
-      tool: "terminal.write",
-      title: `长操作 ${index + 1}`,
-      args_summary: `echo ${index + 1}`,
-      state: "done",
-      started_at_ms: now - 3_000 + index,
-      ended_at_ms: now - 2_900 + index,
-      ms: 100,
-      session_id: "sess-auto-term"
-    }));
-    auto.calls.push(...longCalls);
-    seed("task-auto");
-    makeWorkbench({ tasks: [auto.task], details: { "task-auto": { task: auto.task, calls: auto.calls } }, pending: [] });
-    vi.stubGlobal("EventSource", FakeSource);
-    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitFor(() => expect(document.querySelector("[data-lf-ops-sub]")?.textContent ?? "").toContain("自动巡检测试"), { timeout: 4_000 });
-    await live();
-
-    const steps = () => document.querySelector("[data-lf-ops] .steps") as HTMLElement;
-    expect(steps().getAttribute("data-lf-ops-following")).toBe("true");
-    Object.defineProperty(steps(), "scrollHeight", { configurable: true, get: () => 6_000 });
-    Object.defineProperty(steps(), "clientHeight", { configurable: true, get: () => 600 });
-
-    let seq = 0;
-    const emitCall = (trace: string) => {
-      eventsSource()!.emit("device", {
-        device_event: {
-          device: "dev-this-0001",
-          event: {
-            v: 1,
-            plane: "task",
-            seq: ++seq,
-            ts: new Date().toISOString(),
-            type: "call.started",
-            payload: { trace, task_id: "task-auto", tool: "terminal.write", title: `新操作 ${trace}`, args_summary: `echo ${trace}`, started_at_ms: Date.now() }
-          }
-        }
-      });
-    };
-
-    const traces = () =>
-      [...document.querySelectorAll("[data-lf-ops] .steps [data-lf-call]")].map((el) => el.getAttribute("data-lf-call"));
-    // The newest operation is first in the list and the list follows at the top, not the bottom.
-    expect(traces()[0]).toBe("tr-a2");
-    expect(traces().slice(1, 3)).toEqual(["tr-long-39", "tr-long-38"]);
-    expect(traces()[traces().length - 1]).toBe("tr-a1");
-    expect(steps().scrollTop).toBe(0);
-    expect(steps().getAttribute("data-lf-ops-following")).toBe("true");
-
-    // New calls arrive at the top while following and keep the list pinned there.
-    act(() => emitCall("tr-live-1"));
-    await waitFor(() => expect(document.querySelector('[data-lf-call="tr-live-1"]')).toBeTruthy(), { timeout: 4_000 });
-    await waitFor(() => expect(traces()[0]).toBe("tr-live-1"), { timeout: 4_000 });
-    await waitFor(() => expect(steps().scrollTop).toBe(0), { timeout: 4_000 });
-    expect(steps().getAttribute("data-lf-ops-following")).toBe("true");
-
-    // Scrolling down to read older history must not be yanked back to the top by a new call.
-    steps().scrollTop = 120;
-    fireEvent.scroll(steps());
-    await waitFor(() => expect(steps().getAttribute("data-lf-ops-following")).toBe("false"), { timeout: 4_000 });
-    act(() => emitCall("tr-live-2"));
-    await waitFor(() => expect(document.querySelector('[data-lf-call="tr-live-2"]')).toBeTruthy(), { timeout: 4_000 });
-    expect(traces()[0]).toBe("tr-live-2");
-    expect(steps().scrollTop).toBe(120);
-    expect(steps().getAttribute("data-lf-ops-following")).toBe("false");
-
-    // Returning to the top resumes following the newest call.
-    steps().scrollTop = 0;
-    fireEvent.scroll(steps());
-    await waitFor(() => expect(steps().getAttribute("data-lf-ops-following")).toBe("true"), { timeout: 4_000 });
-    act(() => emitCall("tr-live-3"));
-    await waitFor(() => expect(document.querySelector('[data-lf-call="tr-live-3"]')).toBeTruthy(), { timeout: 4_000 });
-    await waitFor(() => expect(steps().scrollTop).toBe(0), { timeout: 4_000 });
-    expect(traces()[0]).toBe("tr-live-3");
-
-    // Changing the filter starts again at the newest card.
-    steps().scrollTop = 100;
-    fireEvent.scroll(steps());
-    await waitFor(() => expect(steps().getAttribute("data-lf-ops-following")).toBe("false"), { timeout: 4_000 });
-    fireEvent.click(document.querySelector('[data-lf-ops-filter="terminal"]')!);
-    await waitFor(() => expect(steps().getAttribute("data-lf-ops-following")).toBe("true"), { timeout: 4_000 });
-    await waitFor(() => expect(steps().scrollTop).toBe(0), { timeout: 4_000 });
-  });
-
-  it("keeps following at the top when a scroll event reports the old top after the list grew", async () => {
-    const now = Date.now();
-    const auto = autoFixture(now);
-    auto.calls.push(...Array.from({ length: 20 }, (_, index) => ({
-      trace: `tr-race-${index}`,
-      task_id: "task-auto",
-      tool: "terminal.write",
-      title: `竞态操作 ${index + 1}`,
-      args_summary: `echo ${index + 1}`,
-      state: "done" as const,
-      started_at_ms: now - 3_000 + index,
-      ended_at_ms: now - 2_900 + index,
-      ms: 100,
-      session_id: "sess-auto-term"
-    })));
-    seed("task-auto");
-    makeWorkbench({ tasks: [auto.task], details: { "task-auto": { task: auto.task, calls: auto.calls } }, pending: [] });
-    vi.stubGlobal("EventSource", FakeSource);
-    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitFor(() => expect(document.querySelector("[data-lf-ops-sub]")?.textContent ?? "").toContain("自动巡检测试"), { timeout: 4_000 });
-    await live();
-
-    const steps = () => document.querySelector("[data-lf-ops] .steps") as HTMLElement;
-    let height = 6_000;
-    Object.defineProperty(steps(), "scrollHeight", { configurable: true, get: () => height });
-    Object.defineProperty(steps(), "clientHeight", { configurable: true, get: () => 600 });
-    let seq = 0;
-    const emitCall = (trace: string) => {
-      eventsSource()!.emit("device", {
-        device_event: {
-          device: "dev-this-0001",
-          event: {
-            v: 1,
-            plane: "task",
-            seq: ++seq,
-            ts: new Date().toISOString(),
-            type: "call.started",
-            payload: { trace, task_id: "task-auto", tool: "terminal.write", title: `新操作 ${trace}`, args_summary: `echo ${trace}`, started_at_ms: Date.now() }
-          }
-        }
-      });
-    };
-    act(() => emitCall("tr-race-live-1"));
-    await waitFor(() => expect(document.querySelector('[data-lf-call="tr-race-live-1"]')).toBeTruthy(), { timeout: 4_000 });
-    await waitFor(() => expect(steps().scrollTop).toBe(0), { timeout: 4_000 });
-    expect(steps().getAttribute("data-lf-ops-following")).toBe("true");
-
-    // The card list grows before the scroll event from the previous pin is delivered: the old
-    // top is still the newest view, so following must stay on and re-pin to the top.
-    height = 7_000;
-    fireEvent.scroll(steps());
-    await waitFor(() => expect(steps().scrollTop).toBe(0), { timeout: 4_000 });
-    expect(steps().getAttribute("data-lf-ops-following")).toBe("true");
-
-    // A real downward move still pauses following and is not yanked back to the top.
-    steps().scrollTop = 100;
-    fireEvent.scroll(steps());
-    await waitFor(() => expect(steps().getAttribute("data-lf-ops-following")).toBe("false"), { timeout: 4_000 });
-    expect(steps().scrollTop).toBe(100);
-  });
-
-  it("switches tasks from the topbar task picker", async () => {
-    const now = Date.now();
-    const demo = demoFixture(now);
-    const auto = autoFixture(now);
-    seed("task-demo");
-    makeWorkbench({
-      tasks: [demo.task, auto.task],
-      details: { "task-demo": { task: demo.task, calls: demo.calls }, "task-auto": { task: auto.task, calls: auto.calls } },
-      pending: [demo.approval]
-    });
-    vi.stubGlobal("EventSource", FakeSource);
-    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitForApproval();
-    fireEvent.click(document.querySelector("[data-lf-task-picker]")!);
-    expect(document.querySelector("[data-lf-task-picker]")?.getAttribute("aria-expanded")).toBe("true");
-    await waitFor(() => expect(document.querySelector("[data-lf-task-menu]")).toBeTruthy(), { timeout: 4_000 });
-    fireEvent.click(document.querySelector('[data-lf-task-pick="task-auto"]')!);
-    await waitFor(() => expect(document.querySelector("[data-lf-ops-sub]")?.textContent ?? "").toContain("自动巡检测试"), { timeout: 4_000 });
-    expect(document.querySelector("[data-lf-task-chip]")?.textContent).toContain("自动巡检测试");
-  });
-
-  it("follows a newly started AI task over an auto-selected running task, but keeps a manually picked one", async () => {
-    const now = Date.now();
-    const old = autoFixture(now);
-    const oldTask = { ...old.task, task_id: "task-old", title: "发布自动化巡检", started_at_ms: now - 10_000 };
-    const newTask = {
-      task_id: "task-new",
-      title: "COM3 串口验证",
-      state: "running",
-      origin: "auto",
-      plan: null,
-      started_at_ms: now - 1_000,
-      updated_at_ms: now - 500,
-      last_activity_ms: now - 500,
-      client: { name: "work-dsh-mcp" }
-    };
-    const thirdTask = { ...newTask, task_id: "task-third", title: "新的 AI 任务", started_at_ms: now - 100 };
-    seed("task-old");
-    makeWorkbench({
-      tasks: [oldTask],
-      details: {
-        "task-old": { task: oldTask, calls: old.calls },
-        "task-new": { task: newTask, calls: [] },
-        "task-third": { task: thirdTask, calls: [] }
-      },
-      pending: []
-    });
-    vi.stubGlobal("EventSource", FakeSource);
-    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitFor(() => expect(document.querySelector("[data-lf-task-chip]")?.textContent ?? "").toContain("发布自动化巡检"), { timeout: 4_000 });
-    await live();
-
-    let seq = 0;
-    const emitStarted = (entry: { task_id: string; title: string; state: string; origin: string; started_at_ms: number; last_activity_ms: number; client: { name: string } }) => {
-      eventsSource()!.emit("device", {
-        device_event: {
-          device: "dev-this-0001",
-          event: { v: 1, plane: "task", seq: ++seq, ts: new Date().toISOString(), type: "task.started", payload: entry }
-        }
-      });
-    };
-
-    // A second AI's task starts while the auto-selected task is still running: follow the new task.
-    act(() => emitStarted(newTask));
-    await waitFor(() => expect(document.querySelector("[data-lf-task-chip]")?.textContent ?? "").toContain("COM3 串口验证"), { timeout: 4_000 });
-
-    // Explicitly picking the old task pins it; a third task starting must not steal the view.
-    fireEvent.click(document.querySelector("[data-lf-task-picker]")!);
-    await waitFor(() => expect(document.querySelector("[data-lf-task-menu]")).toBeTruthy(), { timeout: 4_000 });
-    fireEvent.click(document.querySelector('[data-lf-task-pick="task-old"]')!);
-    await waitFor(() => expect(document.querySelector("[data-lf-task-chip]")?.textContent ?? "").toContain("发布自动化巡检"), { timeout: 4_000 });
-    act(() => emitStarted(thirdTask));
-    fireEvent.click(document.querySelector("[data-lf-task-picker]")!);
-    await waitFor(() => expect(document.querySelector('[data-lf-task-pick="task-third"]')).toBeTruthy(), { timeout: 4_000 });
-    expect(document.querySelector("[data-lf-task-chip]")?.textContent ?? "").toContain("发布自动化巡检");
-  });
-
-  it("collapses the AI-ops pane to a slim strip whose toggle expands it again", async () => {
-    seed();
-    mountDemo();
-    await waitForApproval();
-    await live();
-    const toggle = () => document.querySelector("[data-lf-ops-toggle]") as HTMLButtonElement;
-    expect(toggle().getAttribute("aria-expanded")).toBe("true");
-    expect(toggle().getAttribute("aria-label")).toBe("收起");
-    fireEvent.click(toggle());
-    await waitFor(() => expect(document.querySelector("[data-lf-body]")?.classList.contains("ops-collapsed")).toBe(true), { timeout: 4_000 });
-    expect(document.querySelector("[data-lf-ops]")?.classList.contains("ops-closed")).toBe(true);
-    expect(toggle().getAttribute("aria-expanded")).toBe("false");
-    expect(toggle().getAttribute("aria-label")).toBe("展开");
-    fireEvent.click(toggle());
-    await waitFor(() => expect(toggle().getAttribute("aria-expanded")).toBe("true"), { timeout: 4_000 });
-    expect(document.querySelector("[data-lf-body]")?.classList.contains("ops-collapsed")).toBe(false);
-    expect(document.querySelector("[data-lf-ops]")?.classList.contains("ops-closed")).toBe(false);
-    expect(toggle().getAttribute("aria-label")).toBe("收起");
-  });
-
-  it("shows the empty no-task state with access entry and an honest idle desktop (no fabricated sessions)", async () => {
-    seed();
-    makeWorkbench({ tasks: [], details: {}, pending: [] });
-    vi.stubGlobal("EventSource", FakeSource);
-    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitFor(() => expect(document.querySelector("[data-lf-ops-empty]")).toBeTruthy(), { timeout: 4_000 });
-    expect(document.querySelector("[data-lf-ops-empty]")?.textContent ?? "").toContain("当前没有 AI 任务");
-    expect(document.querySelector("[data-lf-ops-empty]")?.textContent ?? "").toContain("查看接入方式");
+    // Idle stage: honest copy, access entry, no fabricated session windows.
+    const idleText = textOf('[data-lf-idle="true"]');
+    for (const needle of ["当前没有 AI 任务", "等待 AI 操作", "AI 全自动执行 · 操作员只读观察", "接入与策略", "查看接入方式"]) {
+      expect(idleText, `idle stage ${needle}`).toContain(needle);
+    }
     expect(document.querySelector("[data-lf-window]")).toBeNull();
-    expect(document.querySelector('[data-lf-desktop-idle="true"]')?.textContent ?? "").toContain("等待 AI 操作");
-    expect(document.querySelector('[data-lf-desktop-idle="true"]')?.textContent ?? "").not.toContain("New session");
-    expect(document.querySelector('[data-lf-desktop-idle="true"]')?.textContent ?? "").not.toContain("Sessions on this machine");
-    expect(document.querySelector('[data-lf-dock]')?.getAttribute("data-lf-dock-mode")).toBe("local");
-    expect(document.querySelector("[data-lf-window-tab]")).toBeNull();
-    expect(document.querySelector("[data-lf-live-chip]")).toBeNull();
+    expect(document.querySelector("[data-lf-main-window]")).toBeNull();
+    expect(document.querySelector("[data-lf-live-strip]")).toBeNull();
+
+    // Recent tasks newest first: the aborted demo task keeps its failure count, ends never invent calls.
+    const recent = [...document.querySelectorAll("[data-lf-ops-recent-task]")].map((el) => ({
+      id: el.getAttribute("data-lf-ops-recent-task"),
+      text: (el.textContent ?? "").replace(/\s+/g, " ").trim()
+    }));
+    expect(recent.map((row) => row.id)).toEqual(["task-release", "task-verify", "task-auto", "task-demo"]);
+    expect(recent[0]!.text).toContain("发布前校验");
+    expect(recent[0]!.text).toContain("完成");
+    expect(recent[0]!.text).toContain("runs.exec");
+    expect(recent[2]!.text).toContain("自动巡检测试");
+    expect(recent[3]!.text).toContain("修复 checkout 布局");
+    expect(recent[3]!.text).toContain("已中止");
+    expect(recent[3]!.text).toContain("含 1 次失败");
+
+    const opsText = textOf("[data-lf-ops]");
+    for (const needle of ["最近任务", "4 条", "查看全部运行记录", "Runs 只保留运行元数据", "查看接入方式", "AI 自动执行 · 操作员仅观察 · 当前无需操作"]) {
+      expect(opsText, `idle sidebar ${needle}`).toContain(needle);
+    }
+
+    // The local Dock: Terminal/Files/Runs/Screen, never a bare 运行.
+    expect(attrOf("[data-lf-dock]", "data-lf-dock-mode")).toBe("local");
+    expect([...document.querySelectorAll("[data-lf-dock-btn]")].map((el) => el.getAttribute("data-lf-dock-btn"))).toEqual([
+      "local-terminal",
+      "local-files",
+      "local-runs",
+      "local-screen"
+    ]);
+    expect(attrOf('[data-lf-dock-btn="local-screen"]', "aria-label")).toContain("只读");
+    expect(document.body.textContent ?? "").toContain("Dock · 本机工具");
+
+    // No task reads/streams in idle, no human controls, no operator writes.
+    expect(server.paths()).not.toContain("/api/local/approvals");
+    expect(server.paths().filter((path) => path.startsWith("/api/local/tasks/")).length).toBe(0);
+    expect(observeSources().length).toBe(0);
+    assertNoHumanControls();
+    assertNoOperatorWrites(server);
   });
 
-  it("renders pushed observation frames (browser image + terminal text) and Mission Control", async () => {
-    seed();
-    mountDemo();
-    await waitForApproval();
-    await live();
-    await waitFor(() => expect(observeSource()).toBeTruthy(), { timeout: 4_000 });
-    const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3r9wAAAABJRU5ErkJggg==";
+  it("empty: no tasks at all keeps an honest idle stage and an empty sidebar", async () => {
+    const { server } = await mount("empty");
+    await waitFor(() => expect(document.querySelector('[data-lf-idle="true"]')).toBeTruthy(), { timeout: 4_000 });
+    await waitFor(() => expect(document.querySelector("[data-lf-ops-empty]")).toBeTruthy(), { timeout: 4_000 });
+    expect(textOf("[data-lf-ops-empty]")).toContain("当前没有 AI 任务");
+    expect(textOf("[data-lf-ops-empty]")).toContain("等待 AI 客户端通过 MCP 接入本机");
+    expect(document.querySelectorAll("[data-lf-ops-recent-task]").length).toBe(0);
+    expect(document.querySelector("[data-lf-window]")).toBeNull();
+    expect(textOf("[data-lf-stage-sub]")).toBe("空闲 · 等待 AI 任务");
+    assertNoHumanControls();
+    assertNoOperatorWrites(server);
+  });
+
+  it("A multi: one main stage, a 3-card live strip, Run facts/tail and no human controls", async () => {
+    const { server, now } = await mount("multi");
+    await waitFor(() => expect(document.querySelector('[data-lf-desktop="true"]')).toBeTruthy(), { timeout: 4_000 });
+    await waitFor(() => expect(document.querySelectorAll("[data-lf-live-card]").length).toBe(3), { timeout: 4_000 });
+    await waitFor(() => expect(attrOf("[data-lf-ops]", "data-lf-ops-task")).toBe("task-demo"), { timeout: 4_000 });
+
+    // Topbar global status and the one rail destination.
+    await waitFor(() => expect(textOf("[data-lf-live-chip]")).toContain("4 个任务运行中"), { timeout: 4_000 });
+    expect(attrOf("[data-lf-live-chip]", "data-lf-live-tone")).toBe("operating");
+    expect(document.querySelectorAll("[data-lf-rail] [aria-current='page']").length).toBe(1);
+    expect(attrOf("[data-lf-rail] [aria-current='page']", "data-lf-rail-btn")).toBe("workbench");
+    expect(document.querySelectorAll("[aria-current='page']").length).toBe(1);
+    const railText = textOf("[data-lf-rail]");
+    for (const label of ["AI 工作台", "本机", "接入与策略"]) expect(railText).toContain(label);
+    expect(textOf("[data-lf-topbar]")).toContain("修复 checkout 布局");
+
+    await feedMainTail(RUN_TAIL_LIVE, false, now);
+    await waitFor(() => expect(textOf("[data-lf-run-tail]")).toContain("等待跳转 /checkout/success"), { timeout: 4_000 });
+
+    // Sidebar (A): current task, 5 standard steps, 3 recent calls, no-action footer.
+    expect(attrOf("[data-lf-ops]", "data-lf-ops-state")).toBe("multi");
+    const opsText = textOf("[data-lf-ops]");
+    for (const needle of ["AI 操作", "全自动", "当前任务", "修复 checkout 布局", "步骤 3 / 5", "最近调用", "AI 自动执行 · 操作员仅观察 · 当前无需操作"]) {
+      expect(opsText, `A sidebar ${needle}`).toContain(needle);
+    }
+    const steps = [...document.querySelectorAll("[data-lf-plan] [data-lf-step]")];
+    expect(steps.length).toBe(5);
+    expect(steps.map((el) => el.getAttribute("data-lf-step-state"))).toEqual(["done", "done", "active", "pending", "pending"]);
+    for (const plan of MAIN_PLAN) expect(steps.map((el) => (el.textContent ?? "").trim()).some((text) => text.includes(plan))).toBe(true);
+    expect(document.querySelectorAll("[data-lf-recent-call]").length).toBe(3);
+    expect(textOf("[data-lf-ops-recent-calls]")).toContain("files.write");
+    expect(textOf("[data-lf-ops-recent-calls]")).toContain("已完成");
+
+    // Stage + live strip: 3 other running tasks in order, honest wait for a browser-only task.
+    expect(attrOf("[data-lf-stage]", "data-lf-stage-mode")).toBe("multi");
+    expect(textOf("[data-lf-stagebar]")).toContain("操作显示");
+    expect(textOf("[data-lf-stage-sub]")).toBe("多任务 · 主舞台显示当前活跃任务");
+    for (const needle of ["直播条", "其他 3 个任务", "点击任务切换并固定 · 恢复跟随在舞台栏"]) {
+      expect(textOf("[data-lf-live-strip]"), `live strip ${needle}`).toContain(needle);
+    }
+    expect([...document.querySelectorAll("[data-lf-live-card]")].map((el) => el.getAttribute("data-lf-live-task"))).toEqual(["task-auto", "task-verify", "task-release"]);
+    const autoCard = textOf('[data-lf-live-task="task-auto"]');
+    for (const needle of ["运行中", "自动巡检测试", "runs.exec", "npm run test:unit", "等待最新输出"]) expect(autoCard, `auto card ${needle}`).toContain(needle);
+    expect(autoCard).toMatch(/运行中\s*\d\d:\d\d/);
+    const verifyCard = textOf('[data-lf-live-task="task-verify"]');
+    for (const needle of ["运行中", "核对 checkout 页面", "browser.eval", "填写卡号", "等待最新输出"]) expect(verifyCard, `verify card ${needle}`).toContain(needle);
+    const releaseCard = textOf('[data-lf-live-task="task-release"]');
+    for (const needle of ["运行中", "发布前校验", "runs.exec", "npm run verify:release", "等待最新输出"]) expect(releaseCard, `release card ${needle}`).toContain(needle);
+
+    // Main Run window: title, read-only pill, command, facts, action, observed tail, footer + Runs link.
+    expect(document.querySelector('[data-lf-main-window="runs"]')).toBeTruthy();
+    const title = textOf("[data-lf-window-title]");
+    expect(title).toContain("运行 #5");
+    expect(title).toContain("修复 checkout 布局");
+    expect(attrOf("[data-lf-main-window='runs']", "data-lf-failure")).toBeNull();
+    const mainText = textOf('[data-lf-main-window="runs"]');
+    for (const needle of [
+      "只读观察", "运行中", "npm run test:e2e -- --grep checkout", "开始", "首行输出", "0.4s", "已输出", "已通过", "2 / 3",
+      "AI 正在执行：", "端到端测试", "runs.exec", "输出持续写入", "Running 3 tests using 1 worker", "✓ 打开结算页 (2.1s)",
+      "✓ 填写卡号 (1.4s)", "提交订单 ...", "等待跳转 /checkout/success…", "最近 80 行 / 16 KiB；Runs 只保留运行元数据", "在 Runs 中查看记录"
+    ]) {
+      expect(mainText, `A Run window ${needle}`).toContain(needle);
+    }
+
+    // Task Dock: Run + window overview only (the main task used files.* and runs.*).
+    expect(attrOf("[data-lf-dock]", "data-lf-dock-mode")).toBe("task");
+    expect([...document.querySelectorAll("[data-lf-dock-btn]")].map((el) => el.getAttribute("data-lf-dock-btn"))).toEqual(["run", "mission"]);
+    expect(attrOf('[data-lf-dock-btn="run"]', "aria-pressed")).toBe("true");
+
+    assertNoHumanControls();
+    assertNoOperatorWrites(server);
+  });
+
+  it("A live strip: session-filtered tails from observe streams, never a stream for a browser-only task", async () => {
+    const { server } = await mount("multi");
+    await waitFor(() => expect(document.querySelectorAll("[data-lf-live-card]").length).toBe(3), { timeout: 4_000 });
+    await waitFor(() => expect(attrOf("[data-lf-ops]", "data-lf-ops-task")).toBe("task-demo"), { timeout: 4_000 });
+
+    // Sessions arrive over /events (rather than in the summary, which is counts-only).
     act(() => {
-      observeSource()!.emit("observe.ready", {
-        source: "local",
-        device_id: "dev-this-0001",
-        task_id: "task-demo",
-        state: "running",
-        paused: false,
-        sessions: [
-          { session_id: "sess-browser-1", kind: "browser", tool: "browser.open", state: "running" },
-          { session_id: "sess-term-1", kind: "terminal", tool: "terminal.write", state: "waiting_approval" }
-        ],
-        pending_approvals: 1,
-        fps: 2,
-        max_frame_bytes: 524288
-      });
-      observeSource()!.emit("observe.frame", { task_id: "task-demo", session_id: "sess-browser-1", kind: "browser", tool: "browser.open", state: "running", seq: 1, at_ms: Date.now(), frame: { format: "image", mime: "image/png", data: tinyPng, bytes: 68, width: 1, height: 1 } });
-      observeSource()!.emit("observe.frame", { task_id: "task-demo", session_id: "sess-term-1", kind: "terminal", tool: "terminal.write", state: "waiting_approval", seq: 2, at_ms: Date.now(), frame: { format: "text", text: "$ npm run build\n✓ built in 4.20s", lines: 2, bytes: 34 } });
+      emitDevice("task.session", { task_id: "task-auto", session_id: "run:run-auto-1", kind: "run", tool: "runs.exec", state: "open", target: "run-auto-1", call: "tr-a2", started_at_ms: Date.now() - 7_000 });
+      emitDevice("task.session", { task_id: "task-release", session_id: "run:run-release-1", kind: "run", tool: "runs.exec", state: "open", target: "run-release-1", call: "tr-p2", started_at_ms: Date.now() - 2_000 });
     });
-    await waitFor(() => expect(document.querySelector('[data-lf-window="browser"] img.obs-frame')).toBeTruthy(), { timeout: 4_000 });
-    expect(document.querySelector('[data-lf-window="browser"] img.obs-frame')?.getAttribute("src") ?? "").toContain("data:image/png;base64,");
-    await waitFor(() => expect(document.querySelector('[data-lf-window="terminal"] [data-lf-obs="terminal"]')?.textContent ?? "").toContain("built in 4.20s"), { timeout: 4_000 });
-    expect(document.querySelector('[data-lf-window="browser"] .obs-status')).toBeTruthy();
-    fireEvent.click(document.querySelector("[data-lf-mission-open]")!);
-    await waitFor(() => expect(document.querySelector('[data-lf-mission="true"]')).toBeTruthy(), { timeout: 4_000 });
-    expect(document.querySelector('[data-lf-mission="true"]')?.textContent ?? "").toContain("窗口总览");
+    await waitFor(() => expect(observeSourceFor("task-auto")).toBeTruthy(), { timeout: 4_000 });
+    await waitFor(() => expect(observeSourceFor("task-release")).toBeTruthy(), { timeout: 4_000 });
+
+    // Bounded C1b: main + auto + release = 3 streams; verify is browser-only, so no stream for it.
+    expect(observeSources().length).toBeLessThanOrEqual(4);
+    expect(observeSourceFor("task-verify")).toBeUndefined();
+
+    const at = Date.now();
+    act(() => {
+      observeSourceFor("task-auto")!.emit("observe.frame", runFrame("task-auto", "run:run-auto-1", "tr-a2", "running", "running", AUTO_TAIL, at));
+      observeSourceFor("task-release")!.emit("observe.frame", runFrame("task-release", "run:run-release-1", "tr-p2", "running", "running", RELEASE_TAIL, at));
+    });
+    await waitFor(() => expect(textOf('[data-lf-live-tail="task-auto"]')).toContain(AUTO_TAIL), { timeout: 4_000 });
+    await waitFor(() => expect(textOf('[data-lf-live-tail="task-release"]')).toContain(RELEASE_TAIL), { timeout: 4_000 });
+    expect(textOf('[data-lf-live-task="task-verify"]')).toContain("等待最新输出");
+
+    assertNoHumanControls();
+    assertNoOperatorWrites(server);
+  });
+
+  it("follow/pin: clicking a live card pins it, Esc and 恢复跟随 restore follow (never pause), and the picker pins too", async () => {
+    const { server } = await mount("multi");
+    await waitFor(() => expect(document.querySelectorAll("[data-lf-live-card]").length).toBe(3), { timeout: 4_000 });
+    await waitFor(() => expect(attrOf("[data-lf-ops]", "data-lf-ops-task")).toBe("task-demo"), { timeout: 4_000 });
+
+    expect(attrOf("[data-lf-follow]", "aria-checked")).toBe("true");
+    expect(attrOf("[data-lf-follow]", "data-lf-follow-state")).toBe("on");
+    expect(document.querySelector("[data-lf-follow-on]")).toBeNull();
+    expect(textOf("[data-lf-stagebar]")).toContain("跟随 AI");
+    expect(textOf("[data-lf-stagebar]")).toContain("已开启");
+
+    // Clicking a live-strip card switches the main stage, pins it (follow off) and shows 恢复跟随.
+    fireEvent.click(document.querySelector('[data-lf-live-task="task-auto"]')!);
+    await waitFor(() => expect(attrOf("[data-lf-ops]", "data-lf-ops-task")).toBe("task-auto"), { timeout: 4_000 });
+    expect(attrOf("[data-lf-follow]", "aria-checked")).toBe("false");
+    expect(attrOf("[data-lf-follow]", "data-lf-follow-state")).toBe("off");
+    await waitFor(() => expect(document.querySelector('[data-lf-follow-on="true"]')).toBeTruthy(), { timeout: 4_000 });
+    const pinnedStage = textOf("[data-lf-stagebar]");
+    expect(pinnedStage).toContain("固定 · 自动巡检测试");
+    expect(pinnedStage).toContain("恢复跟随");
+    expect(attrOf("[data-lf-ops]", "data-lf-ops-state")).toBe("multi");
+
+    // Esc restores follow when the stage is fixed; it never pauses the AI.
     fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => expect(document.querySelector('[data-lf-mission="true"]')).toBeNull(), { timeout: 4_000 });
-  });
+    await waitFor(() => expect(attrOf("[data-lf-follow]", "aria-checked")).toBe("true"), { timeout: 4_000 });
+    expect(document.querySelector("[data-lf-follow-on='true']")).toBeNull();
+    expect(textOf("[data-lf-stagebar]")).not.toContain("固定 ·");
+    assertNoOperatorWrites(server);
 
-  it("moves, closes, restores, minimizes and maximizes real desktop windows", async () => {
-    seed();
-    mountDemo();
-    await waitForApproval();
-    await live();
-    const browserWin = () => document.querySelector('[data-lf-window="browser"]');
-    expect(browserWin()?.getAttribute("data-lf-win-offset")).toBe("0,0");
-    const bar = browserWin()?.querySelector('[data-lf-win-drag="true"]') as HTMLElement;
-    expect(bar).toBeTruthy();
-    fireEvent.pointerDown(bar, { button: 0, pointerId: 7, clientX: 100, clientY: 100 });
-    fireEvent.pointerMove(bar, { pointerId: 7, clientX: 148, clientY: 132 });
-    fireEvent.pointerUp(bar, { pointerId: 7, clientX: 148, clientY: 132 });
-    await waitFor(() => expect(browserWin()?.getAttribute("data-lf-win-offset")).toBe("48,32"), { timeout: 4_000 });
+    // The topbar task picker switches client-side and pins the picked task (no server write).
+    fireEvent.click(document.querySelector("[data-lf-task-picker]")!);
+    await waitFor(() => expect(document.querySelector("[data-lf-task-menu]")).toBeTruthy(), { timeout: 4_000 });
+    fireEvent.click(document.querySelector('[data-lf-task-pick="task-demo"]')!);
+    await waitFor(() => expect(attrOf("[data-lf-ops]", "data-lf-ops-task")).toBe("task-demo"), { timeout: 4_000 });
+    expect(attrOf("[data-lf-follow]", "aria-checked")).toBe("false");
+    expect(textOf("[data-lf-task-chip]")).toContain("修复 checkout 布局");
+    expect(textOf("[data-lf-stagebar]")).toContain("固定 · 修复 checkout 布局");
 
-    fireEvent.click(document.querySelector('[data-lf-window="terminal"] [data-lf-win-close="true"]')!);
-    await waitFor(() => expect(document.querySelector('[data-lf-window="terminal"]')).toBeNull(), { timeout: 4_000 });
-    expect(document.querySelector('[data-lf-dock-btn="terminal"]')?.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(document.querySelector('[data-lf-dock-btn="terminal"]')!);
-    await waitFor(() => expect(document.querySelector('[data-lf-window="terminal"]')).toBeTruthy(), { timeout: 4_000 });
-
-    fireEvent.click(document.querySelector('[data-lf-window="browser"] [data-lf-win-min="true"]')!);
-    await waitFor(() => expect(document.querySelector('[data-lf-window="browser"]')).toBeNull(), { timeout: 4_000 });
-    fireEvent.click(document.querySelector('[data-lf-dock-btn="browser"]')!);
-    await waitFor(() => expect(document.querySelector('[data-lf-window="browser"]')).toBeTruthy(), { timeout: 4_000 });
-
-    fireEvent.click(document.querySelector('[data-lf-window="browser"] [data-lf-win-max="true"]')!);
-    await waitFor(() => expect(document.querySelector('[data-lf-window="browser"]')?.getAttribute("data-lf-win-maximized")).toBe("true"), { timeout: 4_000 });
-    fireEvent.click(document.querySelector('[data-lf-window="browser"] [data-lf-win-max="true"]')!);
-    await waitFor(() => expect(document.querySelector('[data-lf-window="browser"]')?.getAttribute("data-lf-win-maximized")).toBe("false"), { timeout: 4_000 });
-  });
-
-  it("resizes windows from edges and corners, clamps them, drags the resized box and keeps it across maximize", async () => {
-    seed();
-    mountDemo();
-    await waitForApproval();
-    await live();
-    const browserWin = () => document.querySelector('[data-lf-window="browser"]') as HTMLElement;
-    const stage = document.querySelector("[data-lf-stage-surface]") as HTMLElement;
-    Object.defineProperty(stage, "getBoundingClientRect", { configurable: true, value: () => domRect(0, 0, 1000, 700) });
-    Object.defineProperty(browserWin(), "getBoundingClientRect", { configurable: true, value: () => domRect(200, 100, 600, 400) });
-    const handle = (edge: string) => browserWin().querySelector(`[data-lf-win-resize="${edge}"]`) as HTMLElement;
-    const dragHandle = (edge: string, fromX: number, fromY: number, toX: number, toY: number, pointerId: number) => {
-      const el = handle(edge);
-      fireEvent.pointerDown(el, { button: 0, pointerId, clientX: fromX, clientY: fromY });
-      fireEvent.pointerMove(el, { pointerId, clientX: toX, clientY: toY });
-      fireEvent.pointerUp(el, { pointerId, clientX: toX, clientY: toY });
-    };
-    expect(browserWin().querySelectorAll("[data-lf-win-resize]").length).toBe(8);
-    expect(browserWin().getAttribute("data-lf-win-box")).toBeNull();
-
-    // SE grows from the CSS default; the box becomes explicit and the drag offset normalizes.
-    dragHandle("se", 800, 500, 900, 550, 11);
-    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-box")).toBe("200,100,700,450"), { timeout: 4_000 });
-    expect(browserWin().getAttribute("data-lf-win-offset")).toBe("0,0");
-
-    // NW moves the origin and shrinks width/height with the opposite edges fixed.
-    dragHandle("nw", 200, 100, 260, 130, 12);
-    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-box")).toBe("260,130,640,420"), { timeout: 4_000 });
-
-    // SE past the opposite corner stops at the 240x160 minimum.
-    dragHandle("se", 900, 550, 0, 0, 13);
-    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-box")).toBe("260,130,240,160"), { timeout: 4_000 });
-
-    // SE past the stage edge stops at the stage bounds.
-    dragHandle("se", 500, 290, 3000, 3000, 14);
-    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-box")).toBe("260,130,740,570"), { timeout: 4_000 });
-
-    // A resized window drags as a box (no anchored-size snap-back or offset).
-    const bar = browserWin().querySelector('[data-lf-win-drag="true"]') as HTMLElement;
-    fireEvent.pointerDown(bar, { button: 0, pointerId: 15, clientX: 400, clientY: 160 });
-    fireEvent.pointerMove(bar, { pointerId: 15, clientX: 350, clientY: 140 });
-    fireEvent.pointerUp(bar, { pointerId: 15, clientX: 350, clientY: 140 });
-    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-box")).toBe("210,110,740,570"), { timeout: 4_000 });
-
-    // Maximize removes the handles and fills the stage; restore keeps the resized box.
-    fireEvent.click(browserWin().querySelector('[data-lf-win-max="true"]')!);
-    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-maximized")).toBe("true"), { timeout: 4_000 });
-    expect(browserWin().querySelectorAll("[data-lf-win-resize]").length).toBe(0);
-    expect(browserWin().getAttribute("data-lf-win-box")).toBe("210,110,740,570");
-    fireEvent.click(browserWin().querySelector('[data-lf-win-max="true"]')!);
-    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-maximized")).toBe("false"), { timeout: 4_000 });
-    expect(browserWin().getAttribute("data-lf-win-box")).toBe("210,110,740,570");
-    expect(browserWin().querySelectorAll("[data-lf-win-resize]").length).toBe(8);
-  });
-
-  it("clamps resized boxes and dragged windows back into the stage when the stage shrinks", async () => {
-    seed();
-    mountDemo();
-    await waitForApproval();
-    await live();
-    const stage = document.querySelector("[data-lf-stage-surface]") as HTMLElement;
-    const browserWin = () => document.querySelector('[data-lf-window="browser"]') as HTMLElement;
-    const terminalWin = () => document.querySelector('[data-lf-window="terminal"]') as HTMLElement;
-    let stageRect = domRect(0, 0, 1000, 700);
-    let terminalRect = domRect(0, 0, 0, 0);
-    Object.defineProperty(stage, "getBoundingClientRect", { configurable: true, value: () => stageRect });
-    Object.defineProperty(browserWin(), "getBoundingClientRect", { configurable: true, value: () => domRect(200, 100, 600, 400) });
-    Object.defineProperty(terminalWin(), "getBoundingClientRect", { configurable: true, value: () => terminalRect });
-    const handle = browserWin().querySelector('[data-lf-win-resize="se"]') as HTMLElement;
-    fireEvent.pointerDown(handle, { button: 0, pointerId: 21, clientX: 800, clientY: 500 });
-    fireEvent.pointerMove(handle, { pointerId: 21, clientX: 900, clientY: 550 });
-    fireEvent.pointerUp(handle, { pointerId: 21, clientX: 900, clientY: 550 });
-    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-box")).toBe("200,100,700,450"), { timeout: 4_000 });
-
-    // The viewport shrinks: the explicit box is clamped inside the smaller stage.
-    stageRect = domRect(0, 0, 500, 400);
-    fireEvent(window, new Event("resize"));
-    await waitFor(() => expect(browserWin().getAttribute("data-lf-win-box")).toBe("0,0,500,400"), { timeout: 4_000 });
-
-    // A dragged (offset) window left beyond the wide stage's right edge is pulled inside as a box.
-    stageRect = domRect(0, 0, 1000, 700);
-    terminalRect = domRect(700, 100, 600, 400);
-    fireEvent(window, new Event("resize"));
-    await waitFor(() => expect(terminalWin().getAttribute("data-lf-win-box")).toBe("400,100,600,400"), { timeout: 4_000 });
-    expect(terminalWin().getAttribute("data-lf-win-offset")).toBe("0,0");
-    // A box already inside the stage is left where it is.
-    expect(browserWin().getAttribute("data-lf-win-box")).toBe("0,0,500,400");
-  });
-
-  it("opens Mission Control with Alt+M and toggles follow/window focus from the stage tabs", async () => {
-    seed();
-    mountDemo();
-    await waitForApproval();
-    await live();
-    fireEvent.keyDown(window, { key: "m", altKey: true });
-    await waitFor(() => expect(document.querySelector('[data-lf-mission="true"]')).toBeTruthy(), { timeout: 4_000 });
-    fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => expect(document.querySelector('[data-lf-mission="true"]')).toBeNull(), { timeout: 4_000 });
-    fireEvent.click(document.querySelector('[data-lf-window-tab="terminal"]')!);
-    await waitFor(() => expect(document.querySelector("[data-lf-dock]")?.getAttribute("data-lf-dock-active")).toBe("terminal"), { timeout: 4_000 });
-    expect(document.querySelector("[data-lf-follow]")?.getAttribute("aria-checked")).toBe("false");
+    // The follow switch resumes following; no task state is written.
     fireEvent.click(document.querySelector("[data-lf-follow]")!);
-    await waitFor(() => expect(document.querySelector("[data-lf-follow]")?.getAttribute("aria-checked")).toBe("true"), { timeout: 4_000 });
+    await waitFor(() => expect(attrOf("[data-lf-follow]", "aria-checked")).toBe("true"), { timeout: 4_000 });
+    expect(document.querySelector("[data-lf-follow-on='true']")).toBeNull();
+    assertNoHumanControls();
+    assertNoOperatorWrites(server);
   });
 
-  it("defaults to English and switches 中/EN both ways, persisting the choice", async () => {
-    resetLocaleForTest("en");
-    seed();
-    makeWorkbench({ tasks: [], details: {}, pending: [] });
-    vi.stubGlobal("EventSource", FakeSource);
-    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitFor(() => expect(document.querySelector('[data-lf-desktop-idle="true"]')?.textContent ?? "").toContain("Waiting for AI operations"), { timeout: 4_000 });
-    expect(document.querySelector("[data-lf-ops]")?.textContent ?? "").toContain("No AI task");
-    expect(document.querySelector('[data-lf-locale="en"]')?.getAttribute("aria-pressed")).toBe("true");
-    expect(document.body.textContent ?? "").toContain("Operation display");
-    fireEvent.click(document.querySelector('[data-lf-locale="zh"]')!);
-    await waitFor(() => expect(document.querySelector('[data-lf-desktop-idle="true"]')?.textContent ?? "").toContain("等待 AI 操作"), { timeout: 4_000 });
-    expect(document.querySelector("[data-lf-ops]")?.textContent ?? "").toContain("当前没有 AI 任务");
-    expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe("zh");
-    fireEvent.click(document.querySelector('[data-lf-locale="en"]')!);
-    await waitFor(() => expect(document.querySelector('[data-lf-desktop-idle="true"]')?.textContent ?? "").toContain("Waiting for AI operations"), { timeout: 4_000 });
-    expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe("en");
+  it("B single: execution film, filters, run facts and film review with no human controls", async () => {
+    const { server, now } = await mount("single");
+    await waitFor(() => expect(document.querySelector('[data-lf-desktop="true"]')).toBeTruthy(), { timeout: 4_000 });
+    await waitFor(() => expect(attrOf("[data-lf-ops]", "data-lf-ops-task")).toBe("task-demo"), { timeout: 4_000 });
+    await waitFor(() => expect(textOf("[data-lf-live-chip]")).toContain("AI 正在操作"), { timeout: 4_000 });
+    await feedMainTail(RUN_TAIL_LIVE, false, now);
+    await waitFor(() => expect(textOf("[data-lf-run-tail]")).toContain("等待跳转 /checkout/success"), { timeout: 4_000 });
+
+    expect(attrOf("[data-lf-ops]", "data-lf-ops-state")).toBe("single");
+    expect(attrOf("[data-lf-stage]", "data-lf-stage-mode")).toBe("single");
+    expect(textOf("[data-lf-stage-sub]")).toBe("单任务 · 主舞台显示当前运行");
+    expect(document.querySelectorAll("[data-lf-live-strip]").length).toBe(0);
+
+    // Sidebar (B): quota, step counter, call filters, the 6-card feed and the compact plan.
+    const opsText = textOf("[data-lf-ops]");
+    for (const needle of ["AI 操作", "全自动", "修复 checkout 布局", "任务会话 5 / 128", "步骤 3 / 5", "AI 计划"]) {
+      expect(opsText, `B sidebar ${needle}`).toContain(needle);
+    }
+    const filters = [...document.querySelectorAll("[data-lf-ops-filter]")].map((el) => ({
+      key: el.getAttribute("data-lf-ops-filter"),
+      text: (el.textContent ?? "").replace(/\s+/g, "")
+    }));
+    expect(filters.map((row) => row.key)).toEqual(["all", "files", "runs"]);
+    expect(filters.map((row) => row.text)).toEqual(["调用6", "文件5", "运行1"]);
+    expect(document.querySelectorAll("[data-lf-ops-calls] [data-lf-call]").length).toBe(6);
+    expect(textOf("[data-lf-ops-feed-note]")).toContain("另 4 次已完成运行已收进执行胶片");
+
+    // Execution film: 5 runs (#1..#5), newest last; clicking #1 reviews its record in the main window.
+    const filmItems = [...document.querySelectorAll("[data-lf-film-item]")];
+    expect(filmItems.map((el) => el.getAttribute("data-lf-film-run"))).toEqual(["run-1", "run-2", "run-3", "run-4", "run-5"]);
+    expect(attrOf('[data-lf-film-run="run-5"]', "data-lf-film-current")).toBe("true");
+    const mainBefore = textOf('[data-lf-main-window="runs"]');
+    for (const needle of ["运行 #5", "只读观察", "运行中", "已通过", "2 / 3", "首行输出", "0.4s", "退出码", "尚未退出", "心跳", "已收", "流式输出", "已贴底", "stdout · stderr"]) {
+      expect(mainBefore, `B Run window ${needle}`).toContain(needle);
+    }
+    // The next 1s clock tick turns the fresh keep-alive into a normal heartbeat.
+    await waitFor(() => expect(textOf('[data-lf-main-window="runs"]')).toContain("正常"), { timeout: 3_000 });
+    fireEvent.click(document.querySelector('[data-lf-film-run="run-1"]')!);
+    await waitFor(() => expect(textOf("[data-lf-window-title]")).toContain("运行 #1"), { timeout: 4_000 });
+    await waitFor(() => expect(textOf('[data-lf-main-window="runs"]')).toContain("退出码"), { timeout: 4_000 });
+    const run1 = textOf('[data-lf-main-window="runs"]');
+    for (const needle of ["git status --short", "完成", "退出码", "0.1s", "无观察尾部（Runs 只保留运行元数据）", "在 Runs 中查看记录"]) {
+      expect(run1, `run #1 record ${needle}`).toContain(needle);
+    }
+    expect(attrOf('[data-lf-film-run="run-1"]', "data-lf-film-current")).toBe("true");
+
+    // Filters narrow the feed without inventing calls.
+    fireEvent.click(document.querySelector('[data-lf-ops-filter="runs"]')!);
+    await waitFor(() => expect(document.querySelectorAll("[data-lf-ops-calls] [data-lf-call]").length).toBe(1), { timeout: 4_000 });
+    fireEvent.click(document.querySelector('[data-lf-ops-filter="files"]')!);
+    await waitFor(() => expect(document.querySelectorAll("[data-lf-ops-calls] [data-lf-call]").length).toBe(5), { timeout: 4_000 });
+    fireEvent.click(document.querySelector('[data-lf-ops-filter="all"]')!);
+    await waitFor(() => expect(document.querySelectorAll("[data-lf-ops-calls] [data-lf-call]").length).toBe(6), { timeout: 4_000 });
+
+    // Dock: only Run + overview; the task has no browser/terminal window.
+    expect([...document.querySelectorAll("[data-lf-dock-btn]")].map((el) => el.getAttribute("data-lf-dock-btn"))).toEqual(["run", "mission"]);
+
+    assertNoHumanControls();
+    assertNoOperatorWrites(server);
   });
 
-  it("renders the active AI desktop in English by default and re-renders in Chinese after the switch", async () => {
-    resetLocaleForTest("en");
-    seed();
-    mountDemo();
-    await waitForApproval();
-    await waitFor(() => expect(eventsSource()).toBeTruthy(), { timeout: 4_000 });
+  it("failure: a failed run keeps the task running, shows exit 1, the error tail and 含失败 1", async () => {
+    const { server, now } = await mount("failure");
+    await waitFor(() => expect(document.querySelector('[data-lf-desktop="true"]')).toBeTruthy(), { timeout: 4_000 });
+    await waitFor(() => expect(attrOf("[data-lf-ops]", "data-lf-ops-task")).toBe("task-demo"), { timeout: 4_000 });
+    await feedMainTail(RUN_TAIL_FAIL, true, now);
+    await waitFor(() => expect(document.querySelector('[data-lf-main-window="runs"][data-lf-failure="true"]')).toBeTruthy(), { timeout: 4_000 });
+    await waitFor(() => expect(textOf('[data-lf-main-window="runs"]')).toContain("退出码 1"), { timeout: 4_000 });
+    await waitFor(() => expect(textOf("[data-lf-run-tail]")).toContain("Error: expected URL /checkout/success"), { timeout: 4_000 });
+    await waitFor(() => expect(textOf("[data-lf-live-chip]")).toContain("1 个任务运行中 · 最近运行失败"), { timeout: 4_000 });
+
+    expect(attrOf("[data-lf-live-chip]", "data-lf-live-tone")).toBe("warn");
+    expect(attrOf("[data-lf-ops]", "data-lf-ops-state")).toBe("failure");
+    const opsText = textOf("[data-lf-ops]");
+    for (const needle of ["含失败 1", "修复 checkout 布局", "运行中", "含失败", "步骤 2 / 5 完成", "第 3 步失败", "历史运行", "npm run build", "npm run lint"]) {
+      expect(opsText, `failure sidebar ${needle}`).toContain(needle);
+    }
+    expect([...document.querySelectorAll("[data-lf-ops] [data-lf-step]")].map((el) => el.getAttribute("data-lf-step-state"))).toEqual([
+      "done", "done", "failed", "pending", "pending"
+    ]);
+    const mainText = textOf('[data-lf-main-window="runs"]');
+    for (const needle of [
+      "只读观察", "失败 · 退出码 1", "npm run test:e2e -- --grep checkout", "退出于", "断言", "实际停留", "/checkout?step=payment",
+      "Error: expected URL /checkout/success", "✗ 提交订单 (3.2s)", "Runs 只保留运行元数据", "在 Runs 中查看记录", "操作员无需在此页操作"
+    ]) {
+      expect(mainText, `failure Run window ${needle}`).toContain(needle);
+    }
+    expect(document.querySelector("[data-lf-failure-summary]")).toBeTruthy();
+    expect([...document.querySelectorAll("[data-lf-dock-btn]")].map((el) => el.getAttribute("data-lf-dock-btn"))).toEqual(["run", "mission"]);
+    assertNoHumanControls();
+    assertNoOperatorWrites(server);
+  });
+
+  it("disconnect: keeps the last-known frame frozen with no green state and recovers on reconnect", async () => {
+    const { server, now } = await mount("multi");
+    await waitFor(() => expect(document.querySelectorAll("[data-lf-live-card]").length).toBe(3), { timeout: 4_000 });
+    await waitFor(() => expect(attrOf("[data-lf-ops]", "data-lf-ops-task")).toBe("task-demo"), { timeout: 4_000 });
+    await feedMainTail(RUN_TAIL_LIVE, false, now);
+    await waitFor(() => expect(textOf("[data-lf-run-tail]")).toContain("等待跳转 /checkout/success"), { timeout: 4_000 });
+
+    act(() => {
+      eventsSource()!.fail();
+    });
+    await waitFor(() => expect(textOf("[data-lf-live-chip]")).toContain("实时连接中断 · 正在重连"), { timeout: 4_000 });
+    expect(attrOf("[data-lf-live-chip]", "data-lf-live-tone")).toBe("stale");
+    await waitFor(() => expect(document.querySelector('[data-lf-disconnect="true"]')).toBeTruthy(), { timeout: 4_000 });
+    const banner = textOf('[data-lf-disconnect="true"]');
+    for (const needle of ["实时连接中断 · 正在重连", "最后更新", "最后已知 4 个任务运行中", "自动重连 · 无需操作"]) {
+      expect(banner, `disconnect banner ${needle}`).toContain(needle);
+    }
+    expect(attrOf("[data-lf-ops]", "data-lf-ops-state")).toBe("disconnect");
+    const opsText = textOf("[data-lf-ops]");
+    for (const needle of ["已断开", "修复 checkout 布局", "运行中", "实时连接中断", "步骤 2 / 5 完成（最后已知）", "历史运行"]) {
+      expect(opsText, `disconnect sidebar ${needle}`).toContain(needle);
+    }
+    const mainText = textOf('[data-lf-main-window="runs"]');
+    for (const needle of ["最后状态 · 运行中", "开始", "计时停于", "最后画面 · 非实时", "最后画面取自断线前最后一条实时事件，只读保留；连上后自动回到实时", "查看历史运行记录"]) {
+      expect(mainText, `disconnect Run window ${needle}`).toContain(needle);
+    }
+    // Sidebar 停于 and Run 计时停于 name the same frozen elapsed.
+    const opsStop = /停于 (\d\d:\d\d)/.exec(opsText);
+    const mainStop = /计时停于 (\d\d:\d\d)/.exec(mainText);
+    expect(opsStop?.[1]).toMatch(/^00:\d\d$/);
+    expect(mainStop?.[1]).toBe(opsStop?.[1]);
+    // No green dot/live caption in the stage while disconnected.
+    expect(document.querySelectorAll("[data-lf-live-strip] .dx-dot-ok, [data-lf-stage-surface] .dx-dot-ok, [data-lf-main-window='runs'] .dx-dot-ok").length).toBe(0);
+    expect(textOf("[data-lf-stage]")).not.toContain("直播中");
+    for (const card of [...document.querySelectorAll("[data-lf-live-card]")]) {
+      expect(card.textContent ?? "").toContain("最后已知");
+    }
+    // Frozen: the last-known timer/frame texts do not move while the feed is down.
+    const frozenBefore = [textOf("[data-lf-stagebar]"), textOf("[data-lf-ops]"), textOf('[data-lf-main-window="runs"]')];
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_200));
+    });
+    const frozenAfter = [textOf("[data-lf-stagebar]"), textOf("[data-lf-ops]"), textOf('[data-lf-main-window="runs"]')];
+    expect(frozenAfter).toEqual(frozenBefore);
+    // The follow switch is frozen, not actionable.
+    expect(attrOf("[data-lf-follow]", "aria-disabled")).toBe("true");
+    expect(attrOf("[data-lf-follow]", "aria-checked")).toBe("true");
+    assertNoHumanControls();
+    assertNoOperatorWrites(server);
+
+    // Reconnect: the feed recovers and the four running tasks are live again.
     act(() => {
       eventsSource()!.emit("snapshot", { lines: [], running: [] });
     });
-    await waitFor(() => expect(document.querySelector("[data-lf-live-chip]")?.textContent ?? "").toContain("AI is working"), { timeout: 4_000 });
-    await waitFor(() => expect(document.querySelector("[data-lf-approval]")?.textContent ?? "").toContain("Allow once"), { timeout: 4_000 });
-    expect(document.querySelector("[data-lf-approval]")?.textContent ?? "").toContain("Deny");
-    expect(document.querySelector('[data-lf-window="browser"]')?.textContent ?? "").toContain("Browser session");
-    expect(document.querySelector('[data-lf-window="terminal"]')?.textContent ?? "").toContain("Terminal session #1");
-    expect(document.querySelector("[data-lf-stage]")?.textContent ?? "").toContain("Operation display");
-    expect(document.querySelector('[data-lf-locale="en"]')?.getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() => expect(textOf("[data-lf-live-chip]")).toContain("4 个任务运行中"), { timeout: 6_000 });
+    await waitFor(() => expect(document.querySelector('[data-lf-disconnect="true"]')).toBeNull(), { timeout: 4_000 });
+    expect(textOf("[data-lf-live-chip]")).not.toContain("实时连接中断");
+    expect(textOf("[data-lf-live-strip]")).toContain("运行中");
+    assertNoOperatorWrites(server);
+  });
+
+  it("windows: task windows switch from the stage tabs and Dock, close/minimize, and 窗口总览 lists them", async () => {
+    const { server } = await mount("windows");
+    await waitFor(() => expect(attrOf("[data-lf-ops]", "data-lf-ops-task")).toBe("task-demo"), { timeout: 4_000 });
+    await waitFor(() => expect(document.querySelector('[data-lf-window-tab="browser"]')).toBeTruthy(), { timeout: 4_000 });
+    expect([...document.querySelectorAll("[data-lf-window-tab]")].map((el) => el.getAttribute("data-lf-window-tab"))).toEqual(["runs", "browser", "terminal"]);
+    expect([...document.querySelectorAll("[data-lf-dock-btn]")].map((el) => el.getAttribute("data-lf-dock-btn"))).toEqual(["run", "browser", "terminal", "mission"]);
+
+    // Stage tabs switch the main window; only the view changes.
+    fireEvent.click(document.querySelector('[data-lf-window-tab="browser"]')!);
+    await waitFor(() => expect(attrOf("[data-lf-main-window]", "data-lf-main-window")).toBe("browser"), { timeout: 4_000 });
+    expect(textOf("[data-lf-window-title]")).toContain("浏览器会话");
+    fireEvent.click(document.querySelector('[data-lf-window-tab="terminal"]')!);
+    await waitFor(() => expect(attrOf("[data-lf-main-window]", "data-lf-main-window")).toBe("terminal"), { timeout: 4_000 });
+    expect(textOf("[data-lf-window-title]")).toContain("终端会话");
+
+    // Closing hides the window (view-only); the Dock reopens it.
+    fireEvent.click(document.querySelector("[data-lf-window-close]")!);
+    await waitFor(() => expect(document.querySelector('[data-lf-window-hidden="true"]')).toBeTruthy(), { timeout: 4_000 });
+    expect(attrOf("[data-lf-main-window]", "data-lf-main-window")).toBe("terminal");
+    fireEvent.click(document.querySelector('[data-lf-dock-btn="terminal"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-main-window="terminal"][data-lf-window-visible="true"]')).toBeTruthy(), { timeout: 4_000 });
+
+    // Minimizing hides it too; Dock reopens.
+    fireEvent.click(document.querySelector("[data-lf-window-min]")!);
+    await waitFor(() => expect(document.querySelector('[data-lf-window-hidden="true"]')).toBeTruthy(), { timeout: 4_000 });
+    fireEvent.click(document.querySelector('[data-lf-dock-btn="terminal"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-main-window="terminal"][data-lf-window-visible="true"]')).toBeTruthy(), { timeout: 4_000 });
+
+    // 窗口总览 lists the task windows; clicking one switches the main window and closes the overlay.
+    fireEvent.click(document.querySelector('[data-lf-dock-btn="mission"]')!);
+    await waitFor(() => expect(document.querySelector("[data-lf-overview]")).toBeTruthy(), { timeout: 4_000 });
+    expect([...document.querySelectorAll("[data-lf-overview-card]")].map((el) => el.getAttribute("data-lf-overview-card"))).toEqual(["runs", "browser", "terminal"]);
+    fireEvent.click(document.querySelector('[data-lf-overview-card="runs"]')!);
+    await waitFor(() => expect(attrOf("[data-lf-main-window]", "data-lf-main-window")).toBe("runs"), { timeout: 4_000 });
+    expect(document.querySelector("[data-lf-overview]")).toBeNull();
+
+    // Esc closes 窗口总览 first and leaves follow on; it never pauses, takes over or changes the task.
+    fireEvent.click(document.querySelector('[data-lf-dock-btn="mission"]')!);
+    await waitFor(() => expect(document.querySelector("[data-lf-overview]")).toBeTruthy(), { timeout: 4_000 });
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(document.querySelector("[data-lf-overview]")).toBeNull(), { timeout: 4_000 });
+    expect(attrOf("[data-lf-follow]", "aria-checked")).toBe("true");
+    expect(attrOf("[data-lf-ops]", "data-lf-ops-task")).toBe("task-demo");
+
+    assertNoHumanControls();
+    assertNoOperatorWrites(server);
+  });
+
+  it("defaults to English and switches 中/EN both ways, persisting the choice (idle)", async () => {
+    resetLocaleForTest("en");
+    await mount("empty");
+    await waitFor(() => expect(textOf('[data-lf-idle="true"]')).toContain("Waiting for AI operations"), { timeout: 4_000 });
+    expect(textOf("[data-lf-ops]")).toContain("No AI task");
+    expect(attrOf('[data-lf-locale="en"]', "aria-pressed")).toBe("true");
+    expect(document.body.textContent ?? "").toContain("Operation display");
     fireEvent.click(document.querySelector('[data-lf-locale="zh"]')!);
-    await waitFor(() => expect(document.querySelector("[data-lf-approval]")?.textContent ?? "").toContain("允许一次"), { timeout: 4_000 });
-    expect(document.querySelector('[data-lf-window="browser"]')?.textContent ?? "").toContain("浏览器会话");
-    expect(document.querySelector('[data-lf-window="terminal"]')?.textContent ?? "").toContain("终端会话 #1");
-    expect(document.querySelector("[data-lf-stage]")?.textContent ?? "").toContain("操作显示");
+    await waitFor(() => expect(textOf('[data-lf-idle="true"]')).toContain("等待 AI 操作"), { timeout: 4_000 });
+    expect(textOf("[data-lf-ops]")).toContain("当前没有 AI 任务");
+    expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe("zh");
+    fireEvent.click(document.querySelector('[data-lf-locale="en"]')!);
+    await waitFor(() => expect(textOf('[data-lf-idle="true"]')).toContain("Waiting for AI operations"), { timeout: 4_000 });
+    expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe("en");
   });
 
-});
+  it("renders the active desktop in English and re-renders in Chinese after the switch", async () => {
+    resetLocaleForTest("en");
+    await mount("multi");
+    await waitFor(() => expect(document.querySelectorAll("[data-lf-live-card]").length).toBe(3), { timeout: 4_000 });
+    await waitFor(() => expect(textOf("[data-lf-live-chip]")).toContain("4 tasks running"), { timeout: 4_000 });
+    expect(attrOf('[data-lf-locale="en"]', "aria-pressed")).toBe("true");
+    const enOps = textOf("[data-lf-ops]");
+    for (const needle of ["AI Ops", "Automatic", "Current task", "Recent calls", "AI runs automatically · Operator observes only · No action needed"]) {
+      expect(enOps, `EN ops ${needle}`).toContain(needle);
+    }
+    const enStage = textOf("[data-lf-stage]");
+    for (const needle of ["Operation display", "Multi-task · main stage shows the active task", "Follow AI", "On", "Live strip", "3 other tasks", "Waiting for latest output"]) {
+      expect(enStage, `EN stage ${needle}`).toContain(needle);
+    }
+    expect(textOf("[data-lf-topbar]").replace(/中文|修复 checkout 布局/g, "")).not.toMatch(/[\u4e00-\u9fff]/);
 
-describe("task session quota in the ops sidebar", () => {
-  const quotaTask = (now: number, origin: "auto" | "api", count: number) => {
-    const base = autoFixture(now);
-    const sessions = Array.from({ length: count }, (_, index) => ({
-      id: `quota-session-${index}`,
-      kind: "terminal",
-      tool: "terminal.create",
-      state: "open",
-      started_at_ms: now - 5_000
-    }));
-    return { ...base.task, origin, session_limit: 128, sessions };
-  };
-
-  it("shows the live count, warns near the limit and says an auto task rotates", async () => {
-    const now = Date.now();
-    const task = quotaTask(now, "auto", 103);
-    seed("task-auto");
-    makeWorkbench({ tasks: [task], details: { "task-auto": { task, calls: [] } }, pending: [] });
-    vi.stubGlobal("EventSource", FakeSource);
-    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitFor(() => expect(document.querySelector('[data-lf-session-quota="true"]')).toBeTruthy(), { timeout: 4_000 });
-    const quota = document.querySelector('[data-lf-session-quota="true"]')!;
-    expect(quota.getAttribute("data-lf-session-quota-state")).toBe("near");
-    expect(quota.textContent ?? "").toContain("会话 103/128");
-    expect(quota.textContent ?? "").toContain("下一次会话调用将自动转到新任务");
-    expect(document.querySelector("[data-lf-session-quota-full]")).toBeNull();
-  });
-
-  it("at the limit shows the full notice with an end entry for an explicit task", async () => {
-    const now = Date.now();
-    const task = quotaTask(now, "api", 128);
-    seed("task-auto");
-    makeWorkbench({ tasks: [task], details: { "task-auto": { task, calls: [] } }, pending: [] });
-    vi.stubGlobal("EventSource", FakeSource);
-    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitFor(() => expect(document.querySelector("[data-lf-session-quota-full]")).toBeTruthy(), { timeout: 4_000 });
-    const quota = document.querySelector('[data-lf-session-quota="true"]')!;
-    expect(quota.getAttribute("data-lf-session-quota-state")).toBe("full");
-    expect(quota.textContent ?? "").toContain("会话 128/128");
-    const full = document.querySelector("[data-lf-session-quota-full]")!;
-    expect(full.textContent ?? "").toContain("会话配额已满");
-    expect(full.textContent ?? "").toContain("结束此任务后再开始新任务");
-    fireEvent.click(full.querySelector("[data-lf-session-quota-end]")!);
-    await waitFor(() => expect(document.querySelector("[data-lf-end-dialog]")).toBeTruthy(), { timeout: 4_000 });
-    expect(document.querySelector("[data-lf-end-dialog]")?.textContent ?? "").toContain("结束任务");
+    fireEvent.click(document.querySelector('[data-lf-locale="zh"]')!);
+    await waitFor(() => expect(textOf("[data-lf-live-chip]")).toContain("4 个任务运行中"), { timeout: 4_000 });
+    expect(textOf("[data-lf-ops]")).toContain("AI 操作");
+    expect(textOf("[data-lf-stagebar]")).toContain("操作显示");
+    expect(textOf("[data-lf-stagebar]")).toContain("跟随 AI");
+    assertNoHumanControls();
   });
 });
 

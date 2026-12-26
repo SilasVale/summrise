@@ -1,0 +1,95 @@
+/*
+ * 2.2.14 desktop workbench shell: only the shared frame around the new ops sidebar and stage.
+ * The topbar and rail are the existing D chrome; these rules keep the 52/68/320 skeleton and
+ * lift the rail labels to the 11px floor the new design uses. Palette and tokens come from
+ * local.css / d.css / dNavPages.css; no new palette is introduced here.
+ */
+
+.app .body.dx-body {
+  grid-template-columns: 68px 320px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  min-width: 0;
+  background: #fff;
+}
+
+/* The new workbench is specified at 11px minimum for every visible label. */
+.app .dx-body .rnav-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.15;
+  max-width: 62px;
+}
+.app .dx-body button.rnav {
+  width: 58px;
+  padding: 8px 2px 7px;
+  gap: 5px;
+}
+
+/* Global status chip in the topbar: one pill for all running tasks, failure, connection or idle. */
+.app .livechip[data-lf-live-tone="idle"] {
+  color: #4f5360;
+}
+.app .livechip[data-lf-live-tone="idle"] .d {
+  background: #a3a7b2;
+  box-shadow: 0 0 0 3px rgba(163, 167, 178, 0.16);
+}
+.app .livechip[data-lf-live-tone="stale"] {
+  color: #8f5400;
+  border-color: #f2d6a8;
+  background: #fff8ec;
+}
+.app .livechip[data-lf-live-tone="stale"] .d {
+  background: #c5c8d0;
+  box-shadow: 0 0 0 3px rgba(197, 200, 208, 0.18);
+}
+
+@media (max-width: 1000px) {
+  .app .body.dx-body {
+    grid-template-columns: 56px 288px minmax(0, 1fr);
+  }
+  .app .dx-body button.rnav {
+    width: 48px;
+  }
+}
+@media (max-width: 860px) {
+  .app .body.dx-body {
+    grid-template-columns: 56px 252px minmax(0, 1fr);
+  }
+}
+@media (max-width: 760px) {
+  .app .body.dx-body {
+    grid-template-columns: 48px minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .app .dx-body .rail {
+    grid-row: 1 / span 2;
+  }
+  .app .dx-body .dx-ops {
+    grid-column: 2;
+    grid-row: 1;
+    max-height: 42vh;
+    overflow-y: auto;
+  }
+  .app .dx-body .dx-stage {
+    grid-column: 2;
+    grid-row: 2;
+    min-height: 0;
+  }
+}
+@media (max-width: 620px) {
+  .app .body.dx-body {
+    grid-template-columns: 44px minmax(0, 1fr);
+  }
+  .app .dx-body .rail {
+    width: 44px;
+  }
+  .app .dx-body button.rnav {
+    width: 40px;
+    padding: 6px 0;
+  }
+  .app .dx-body .rnav-label {
+    display: none;
+  }
+}

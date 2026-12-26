@@ -85,6 +85,7 @@ import { aiErrorSentence, useAiCopy } from "./localAiCopy";
 import { useLocale, useTr } from "./locale";
 import {
   aiDefaultWindow,
+  aiCurrentCallView,
   aiFollowTarget,
   aiLiveStatus,
   aiMergeApprovals,
@@ -92,9 +93,9 @@ import {
   aiMergeTaskList,
   aiMergeTaskRead,
   aiMergeTaskReadUnderEvents,
-  aiNextTaskSelection,
   aiPendingApprovals,
   aiRecentTasks,
+  aiTasksNewestFirst,
   aiTaskView,
   aiTaskWindows,
   aiWindowTab,
@@ -105,14 +106,21 @@ import {
 } from "./localAiModel";
 import { useLocalFeed } from "./localFeed";
 import { observeWanted, useTaskObserve } from "./useTaskObserve";
+import { useTaskTails } from "./useTaskTails";
 import { overlayRemoteTask, useRemoteObserve } from "./useRemoteObserve";
 import { DWorkbench, type DDecisionError, type DLocalTool, type DWorkbenchProps } from "./DWorkbench";
+import { DDesktopWorkbench } from "./DDesktopWorkbench";
+import { desktopFollowTarget, desktopRunningTasks, desktopTopbarStatus } from "./dDesktopModel";
+import type { DDesktopProps } from "./dDesktopTypes";
 import { DLocalToolsDrawer } from "./DLocalToolsDrawer";
 import { DMachineSystemPage, DMachineToolsPage } from "./DMachinePages";
 import { DPageShell, type DPageTabRow } from "./DNavPages";
 import "./local.css";
 import "./d.css";
 import "./dNavPages.css";
+import "./dDesktopShell.css";
+import "./dDesktopOps.css";
+import "./dDesktopStage.css";
 
 const defaultFetch: FetchLike = (input, init) => fetch(input, init);
 
@@ -523,7 +531,14 @@ export function LocalApp({
   const [pauseBusy, setPauseBusy] = useState(false);
   const [pauseError, setPauseError] = useState<string | null>(null);
   const [opsOpen, setOpsOpen] = useState(true);
-  const [follow, setFollow] = useState(true);
+  // Follow selects the main stage task automatically (3s hysteresis, busy hold). An explicit
+  // selection (live-strip card, task picker) pins the task and turns follow off; `恢复跟随` or
+  // Esc turns it back on. The stored pin restores a fixed task across reloads while it exists.
+  const [follow, setFollow] = useState(() => {
+    const pin = readSelectedTaskPin();
+    return pin === null || pin !== readSelectedTaskId();
+  });
+  const [desktopWindow, setDesktopWindow] = useState<AiWindowKind | null>(null);
   const [lockedWindow, setLockedWindow] = useState<AiWindowKind | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [missionOpen, setMissionOpen] = useState(false);
@@ -543,10 +558,16 @@ export function LocalApp({
   const tasksSeq = useRef(0);
   const taskDetailSeq = useRef(0);
   const approvalsSeq = useRef(0);
-  const taskFallbackApplied = useRef(false);
-  const seenActiveTaskIds = useRef<string[]>([]);
   // A task picked explicitly in the task picker is pinned; an auto-selected task is not.
-  const selectionPinnedTaskId = useRef<string | null>(readSelectedTaskPin());
+  const selectionPinnedTaskId = useRef<string | null>(null);
+  const pinnedBootstrapped = useRef(false);
+  if (!pinnedBootstrapped.current) {
+    pinnedBootstrapped.current = true;
+    const pin = readSelectedTaskPin();
+    selectionPinnedTaskId.current = pin !== null && pin === readSelectedTaskId() ? pin : null;
+  }
+  const followSwitchedAt = useRef<number | null>(null);
+  const hadActiveSelection = useRef(false);
   const lastRecoveries = useRef(live.recoveries);
 
   const loadTasks = useCallback(async () => {
@@ -638,41 +659,6 @@ export function LocalApp({
     void loadApprovals(selectedTaskId);
   }, [selectedTaskId, loadTaskDetail, loadApprovals]);
 
-  // The first successful task read picks the selected task: the stored id when it is still
-  // current, else the newest running/handed-over task, else none. A page opened before any AI
-  // client was connected has no selection yet; a task that begins afterwards is picked up the
-  // same way. A *new* active task also takes over from an ended selection (e.g. the stored id
-  // is yesterday's completed task), while a user's explicit visit to an old task is left alone
-  // until the next task begins.
-  useEffect(() => {
-    if (tasksRead.state !== "ok") return;
-    const next = aiNextTaskSelection({
-      selectedTaskId,
-      state: ai,
-      seenActiveTaskIds: seenActiveTaskIds.current,
-      pinned: selectionPinnedTaskId.current !== null && selectionPinnedTaskId.current === selectedTaskId
-    });
-    seenActiveTaskIds.current = next.seenActiveTaskIds;
-    if (next.changed && next.selectedTaskId !== null) {
-      selectionPinnedTaskId.current = null;
-      writeSelectedTaskPin(null);
-      setSelectedTaskId(next.selectedTaskId);
-      writeSelectedTaskId(next.selectedTaskId);
-      return;
-    }
-    const current = selectedTaskId !== null ? ai.tasks[selectedTaskId] ?? null : null;
-    if (current !== null) return;
-    if (!taskFallbackApplied.current) {
-      taskFallbackApplied.current = true;
-      const stored = readSelectedTaskId();
-      if (stored !== null && ai.tasks[stored] !== undefined) {
-        setSelectedTaskId(stored);
-        writeSelectedTaskId(stored);
-        return;
-      }
-    }
-  }, [tasksRead, ai, selectedTaskId]);
-
   // Remote machines are read-only observation: task summaries are pushed over the group stream
   // (bounded `/api/group/tasks` only on reconnect/error), observation frames come from
   // `/api/group/observe`, and every control that changes a task is absent for a remote target.
@@ -706,7 +692,11 @@ export function LocalApp({
       writeSelectedTaskId(taskId);
       selectionPinnedTaskId.current = taskId;
       writeSelectedTaskPin(taskId);
-      setFollow(true);
+      // An explicit pick pins the task (fixed stage); `恢复跟随` resumes automatic main-stage
+      // selection. A cleared selection returns to follow.
+      setFollow(taskId === null);
+      followSwitchedAt.current = null;
+      if (taskId !== null) hadActiveSelection.current = true;
       setLockedWindow(null);
     },
     [selected.remote, remote.selectTask]
@@ -885,6 +875,18 @@ export function LocalApp({
     () => (selected.remote ? remote.tasks.filter((task) => task.id !== remote.selectedTaskId) : recentTasks),
     [selected.remote, remote.tasks, remote.selectedTaskId, recentTasks]
   );
+  // All known tasks newest first: the desktop live strip, idle recent list and follow selection
+  // read this one list (local device tasks, or the read-only group list on a remote machine).
+  const localAllTasks = useMemo(() => aiTasksNewestFirst(ai), [ai]);
+  const desktopTasks = selected.remote ? remote.tasks : localAllTasks;
+  const localRunningTasks = useMemo(() => desktopRunningTasks(localAllTasks), [localAllTasks]);
+  // Bounded client-side live tails (C1b): at most three non-main running tasks each hold one
+  // observe stream and keep only the newest output line. Never opens a stream per history row.
+  const tailTargets = useMemo(
+    () => (selected.remote ? [] : localRunningTasks.filter((task) => task.id !== selectedTaskId).slice(0, 3)),
+    [selected.remote, localRunningTasks, selectedTaskId]
+  );
+  const tails = useTaskTails({ targets: tailTargets, enabled: onboarded && !selected.remote });
   const remoteHistory = useMemo(
     () =>
       remote.approvals
@@ -907,8 +909,94 @@ export function LocalApp({
     else setObserveLiveSinceMs(null);
   }, [pageObservation.phase, taskForPage?.id]);
 
+  // Main-stage selection. With follow on, desktopFollowTarget picks the task the AI is working
+  // on (running call / recent observation / newest activity) and keeps a busy stage stable for
+  // at least 3s; an explicit pin (follow off) is left alone. A fresh load with no running task
+  // shows the idle state instead of restoring yesterday's ended task; a task that ends while
+  // the page is open keeps its final frame (the ended card) until another task starts.
+  useEffect(() => {
+    if (tasksRead.state !== "ok" || selected.remote) return;
+    if (follow) {
+      const current = selectedTaskId !== null ? ai.tasks[selectedTaskId] ?? null : null;
+      const currentBusy =
+        current !== null &&
+        (aiCurrentCallView(taskView)?.state === "running" ||
+          (pageObservation.updatedAtMs !== null && nowMs - pageObservation.updatedAtMs < 3000));
+      const next = desktopFollowTarget({
+        selectedTaskId,
+        tasks: localAllTasks,
+        follow: true,
+        nowMs,
+        switchedAtMs: followSwitchedAt.current,
+        currentBusy
+      });
+      if (next.changed && next.taskId !== null && next.taskId !== selectedTaskId) {
+        followSwitchedAt.current = next.switchedAtMs;
+        selectionPinnedTaskId.current = null;
+        writeSelectedTaskPin(null);
+        setSelectedTaskId(next.taskId);
+        writeSelectedTaskId(next.taskId);
+        return;
+      }
+      if (next.changed && next.switchedAtMs !== null) followSwitchedAt.current = next.switchedAtMs;
+    } else if (selectionPinnedTaskId.current !== null && ai.tasks[selectionPinnedTaskId.current] === undefined) {
+      // The pinned task is gone (device restart / retention): fall back to following.
+      selectionPinnedTaskId.current = null;
+      writeSelectedTaskPin(null);
+      setFollow(true);
+      return;
+    }
+    const current = selectedTaskId !== null ? ai.tasks[selectedTaskId] ?? null : null;
+    if (current === null) return;
+    const active = current.state === "running" || current.state === "handed_over";
+    if (active) {
+      hadActiveSelection.current = true;
+      return;
+    }
+    if (localRunningTasks.length === 0 && !hadActiveSelection.current) {
+      // Fresh load, nothing running: idle (recent tasks), not a stale ended stage.
+      setSelectedTaskId(null);
+      writeSelectedTaskId(null);
+    }
+  }, [
+    tasksRead.state,
+    selected.remote,
+    follow,
+    selectedTaskId,
+    ai,
+    taskView,
+    pageObservation.updatedAtMs,
+    nowMs,
+    localAllTasks,
+    localRunningTasks.length
+  ]);
+
   const taskWindows = useMemo(() => (taskForPage !== null ? aiTaskWindows(taskForPage) : []), [taskForPage]);
   const windowTabs: AiWindowKind[] = taskForPage !== null ? taskWindows : [];
+  // Desktop main window: Run is the default hero; clicking a window tab or the Dock switches
+  // the view only (never the task pin/follow state). Reset when the selected task changes.
+  const desktopFocusedWindow: AiWindowKind =
+    desktopWindow !== null && (desktopWindow === "runs" || windowTabs.includes(desktopWindow)) ? desktopWindow : "runs";
+  useEffect(() => {
+    setDesktopWindow(null);
+  }, [taskForPage?.id]);
+  const desktopTasksState = selected.remote
+    ? remote.tasksState === "idle"
+      ? "connecting"
+      : remote.tasksState
+    : tasksRead.state;
+  const desktopStatus = useMemo(
+    () =>
+      desktopTopbarStatus({
+        tasks: desktopTasks,
+        selected: taskForPage,
+        feedLive,
+        tasksState: desktopTasksState,
+        remote: selected.remote,
+        locale
+      }),
+    [desktopTasks, taskForPage, feedLive, desktopTasksState, selected.remote, locale]
+  );
   const followTarget = useMemo(
     () => (taskForPage !== null ? aiFollowTarget(taskForPage, taskForPage.calls, follow ? null : lockedWindow) : null),
     [taskForPage, follow, lockedWindow]
@@ -931,12 +1019,15 @@ export function LocalApp({
             : "terminal";
 
   // The only local timer is the UI clock for elapsed times / countdowns; it issues no request.
+  // It runs whenever any task is active (the live strip and follow need the current time), and
+  // stops in idle/ended views.
+  const anyRunningTask = desktopRunningTasks(desktopTasks).length > 0;
   useEffect(() => {
-    if (taskForPage === null || taskForPage.state !== "running") return;
+    if (!anyRunningTask && (taskForPage === null || taskForPage.state !== "running")) return;
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [taskForPage]);
+  }, [anyRunningTask, taskForPage]);
 
   // An approval past its TTL is reconciled once with one bounded approvals read (never polled,
   // never re-sent): the pending card turns expired and the read records the decided/expired row.
@@ -1233,11 +1324,19 @@ export function LocalApp({
     [taskForPage, selected.remote, route, activeMachineKey, go]
   );
   const onToggleFollow = useCallback(() => {
-    setFollow((current) => {
-      if (!current) setLockedWindow(null);
-      return !current;
-    });
-  }, []);
+    if (selected.remote) return;
+    const next = !follow;
+    if (next) {
+      selectionPinnedTaskId.current = null;
+      writeSelectedTaskPin(null);
+      setLockedWindow(null);
+      followSwitchedAt.current = null;
+    } else if (selectedTaskId !== null) {
+      selectionPinnedTaskId.current = selectedTaskId;
+      writeSelectedTaskPin(selectedTaskId);
+    }
+    setFollow(next);
+  }, [follow, selected.remote, selectedTaskId]);
 
   const goTab = (tab: LocalTab) => {
     setMissionOpen(false);
@@ -1298,64 +1397,51 @@ export function LocalApp({
     go({ kind: "fleet", page }, mode);
   };
 
-  // Global keyboard shortcuts: Alt+M toggles Mission Control, Alt+1..5 focuses a window,
-  // Esc closes the topmost dialog/Mission Control and otherwise pauses the running task.
+  // Global keyboard: Esc closes the topmost overlay first; with no overlay open on the desktop
+  // workbench it restores follow when the stage is fixed (DESIGN-SPEC §6.2). Esc never pauses,
+  // takes over or changes a task. The old Alt+M / Alt+1..3 window shortcuts are gone with the
+  // pannable-window model (the stage is view-only; window tabs and the Dock switch views).
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey) return;
+      if (event.key !== "Escape") return;
       const target = event.target as HTMLElement | null;
       if (target !== null && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
-        if (event.key !== "Escape") return;
+        return;
       }
-      if (event.altKey && !event.shiftKey) {
-        const key = event.key.toLowerCase();
-        if (key === "m") {
-          if (taskForPage !== null && taskWindows.length > 0) {
-            event.preventDefault();
-            setMissionOpen((open) => !open);
-          }
-          return;
-        }
-        const map: Record<string, AiWindowKind> = { "1": "browser", "2": "terminal", "3": "runs" };
-        const window = map[key];
-        if (window !== undefined) {
+      if (endDialogOpen) {
+        if (!endBusy) {
           event.preventDefault();
-          focusWindow(window);
+          setEndDialogOpen(false);
         }
         return;
       }
-      if (event.key === "Escape") {
-        if (endDialogOpen) {
-          if (!endBusy) {
-            event.preventDefault();
-            setEndDialogOpen(false);
-          }
-          return;
-        }
-        if (missionOpen) {
-          event.preventDefault();
-          setMissionOpen(false);
-          return;
-        }
-        if (localTools !== null) {
-          event.preventDefault();
-          setLocalTools(null);
-          return;
-        }
-        if (panel !== null) {
-          event.preventDefault();
-          setPanel(null);
-          return;
-        }
-        if (taskForPage !== null && taskForPage.state === "running" && !pausedForTask && !pauseBusy && !selected.remote) {
-          event.preventDefault();
-          void runPause("all", null, true);
-        }
+      if (missionOpen) {
+        event.preventDefault();
+        setMissionOpen(false);
+        return;
+      }
+      if (localTools !== null) {
+        event.preventDefault();
+        setLocalTools(null);
+        return;
+      }
+      if (panel !== null) {
+        event.preventDefault();
+        setPanel(null);
+        return;
+      }
+      if (!selected.remote && !follow && document.querySelector("[data-lf-desktop]") !== null) {
+        event.preventDefault();
+        selectionPinnedTaskId.current = null;
+        writeSelectedTaskPin(null);
+        followSwitchedAt.current = null;
+        setFollow(true);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [taskForPage, taskWindows, endDialogOpen, endBusy, missionOpen, localTools, panel, pausedForTask, pauseBusy, selected.remote, focusWindow, runPause]);
+  }, [endDialogOpen, endBusy, missionOpen, localTools, panel, selected.remote, follow]);
 
   // Navigation redesign: rail destinations are inline pages. The workbench keeps its task/window
   // state; 本机/群组/接入与策略 switch the page inside the same shell and never open a page-like
@@ -1368,11 +1454,7 @@ export function LocalApp({
     if (route.kind !== "machine" || route.tab === "tools" || route.tab === "machine") {
       go({ kind: "machine", machine: contextMachine.key, tab: "terminal" }, "switch");
     }
-    if (taskForPage !== null) {
-      setFollow(true);
-      setLockedWindow(null);
-    }
-  }, [route, contextMachine.key, go, taskForPage]);
+  }, [route, contextMachine.key, go]);
 
   const goMachine = useCallback(
     (tab: "tools" | "machine", machine = contextMachine.key) => {
@@ -1844,7 +1926,7 @@ export function LocalApp({
     liveStatus,
     operatorPaused: ai.operatorPaused,
     feedLive,
-    tasksState: selected.remote ? (remote.tasksState === "idle" ? "connecting" : remote.tasksState) : tasksRead.state,
+    tasksState: desktopTasksState,
     remote: selected.remote,
     observation: pageObservation,
     observeLiveSinceMs,
@@ -1902,6 +1984,17 @@ export function LocalApp({
     onNavAccess: goAccess,
     pageContent
   };
+  // The desktop AI workbench receives the whole task list, bounded live tails and the global
+  // status; its stage switches windows in place (view only) instead of navigating to 本机 tools.
+  const desktopProps: DDesktopProps = {
+    ...wbProps,
+    allTasks: desktopTasks,
+    tails,
+    desktopStatus,
+    focusedWindow: desktopFocusedWindow,
+    onFocusWindow: (window) => setDesktopWindow(window),
+    onOpenTaskRun: () => setDesktopWindow("runs")
+  };
 
   return (
     <div
@@ -1914,7 +2007,7 @@ export function LocalApp({
       data-lf-status-refresh-ms={refreshMs}
     >
       {skipLink}
-      <DWorkbench {...wbProps} />
+      {pageContent != null ? <DWorkbench {...wbProps} /> : <DDesktopWorkbench {...desktopProps} />}
       {bannerNodes}
 
       {localTools !== null && (

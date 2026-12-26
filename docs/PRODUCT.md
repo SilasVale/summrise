@@ -10,6 +10,22 @@
 > and hostless group rules remain. The navigation shape is amended by
 > [design/2026-12-21-navigation-redesign.md](design/2026-12-21-navigation-redesign.md).
 >
+> **2026-12-26 v2.2.14 update — read-only desktop AI workbench (shipped; amends the page and
+> workbench paragraphs below).** The operator-directed desktop redesign removed every human-control
+> entry from the AI workbench: no pause/resume, approve/reject, takeover/handback, end, cancel or
+> retry, and no screen/mouse/keyboard input (no CUA). The operator observes, switches the view
+> (follow/pin, window tabs, Dock, 窗口总览, local tools) and reads failure/disconnect/idle states;
+> the AI executes automatically. The backend Task API, approval policy, pause, takeover/handover
+> and end routes remain for compatibility and rollback, and the automated default (`ask_tools`
+> empty, browser actions allow) is the supported configuration; a policy that still lists
+> `ask_tools` parks a call until it times out because the workbench offers no per-call
+> confirmation. The old draggable-window AI-ops workbench is replaced by the A/B/C desktop design:
+> see [design/2026-12-26-desktop-workbench.md](design/2026-12-26-desktop-workbench.md) and the
+> operator-approved boards plus 10/10 review under
+> `/mnt/build/lanes24/lf-evidence/2.2.14-mockup/v2/`. Statements below describing approval cards,
+> pause, takeover/handover, end dialogs, Mission Control or a draggable window stage are the
+> 2.2.13-and-earlier page record; the Task/API model they describe remains at the backend level.
+>
 > **2026-12-21 navigation redesign; page design completed in v2.2.8 (2026-12-22).** The page has
 > four labelled rail destinations — **AI 工作台**, **本机**, **群组** (only while joined) and
 > **接入与策略** — with 本机, 群组 and 接入与策略 rendered as inline pages in the main shell, not
@@ -69,14 +85,15 @@
 
 > **Summrise is the local-first capability hub for AI on your own machines: one MCP endpoint with
 > hands that work on install, plugins when one is missing, a local page that shows the AI's Task as
-> it runs and lets its owner approve one call, pause it or take the keyboard back, and a private
-> group of your own machines when the work spans more than one machine.**
+> it runs — the operator watches, switches the view and opens local tools while the AI executes
+> automatically — and a private group of your own machines when the work spans more than one
+> machine.**
 
 The second half is the product. Every tool in this space can give an agent a shell; what almost none
-do is make handing a real machine over **something a person can watch, approve and reverse**, on the
-operator's own machine and without a public service to log in to. A hub that cannot be watched is a
-remote shell with branding; a page that cannot extend the hub is a monitoring page. Summrise is the
-two halves in one runtime, installed on every machine it operates.
+do is make handing a real machine over **something a person can watch, audit and bound with policy**,
+on the operator's own machine and without a public service to log in to. A hub that cannot be
+watched is a remote shell with branding; a page that cannot extend the hub is a monitoring page.
+Summrise is the two halves in one runtime, installed on every machine it operates.
 
 ## Who it is for
 
@@ -115,16 +132,16 @@ object the hub organizes; the final design adds the operator-facing AI-operation
 | **Session** | the live object a stateful tool returns and a window shows: a terminal (PTY, SSH, serial), a browser page, or a run | "it said it ran it" with no evidence; or calling a Files/Screen view a Session |
 | **Record** | the audit row every call leaves, the token scope that allowed it and the events the page reads; local calls audit at the device, group calls at the caller and target device | an action nobody can attribute, or a permission nobody can revoke |
 | **Reachability** | how the operator gets to the device: the local page the machine serves at `127.0.0.1`, and — when joined — the other group machines on the operator's private network. Every group call is direct from caller to target, one hop; no machine is required to be the host. No public origin and no sign-in | a device unreachable exactly when it is wanted, or a page that depends on someone else's server |
-| **Task** | one unit of AI work on a machine: `task_id`, title, optional plan, state (`running`, `handed_over`, `completed`, `aborted`, `expired`), holder and AI client. It creates/uses Sessions and contains Calls; approval, observation, pause, takeover and handover revolve around it | work that cannot be watched, approved, paused or handed back; the topbar cannot answer "what is the AI doing here?" |
+| **Task** | one unit of AI work on a machine: `task_id`, title, optional plan, state (`running`, `handed_over`, `completed`, `aborted`, `expired`), holder and AI client. It creates/uses Sessions and contains Calls; approval, observation, pause, takeover and handover are modelled around it at the API level | work that cannot be watched or inspected; the topbar cannot answer "what is the AI doing here?" |
 | **Plan / Step** | optional ordered steps (at most 12, each title ≤80 characters) declared by the Task; step 1 may map to several Calls via `_meta.summrise.plan_step`. An AI declaration, not a fact | a fabricated `3/5` or a checklist nobody can check; no plan means no fraction |
 | **Call** | one tools/call: one action card and one audit begin/end pair; carries tool, scrubbed argument summary, trace, duration, result, task, session and optional plan step | an action that is invisible until it is too late; or action titles invented by the AI |
 | **Client (AI client)** | an AI client connected over MCP (DeepSeek Harness, Claude Desktop, …), identified by `initialize.clientInfo` + token | attributing an action by a display name that a client can claim freely; `clientInfo` is attribution, never identity proof |
 | **Holder** | owner of a Task, Session or working transaction: an AI client (token + caller), the local page operator (`panel`), the install door or a mesh peer | one caller reading or closing another's work; the page auto-attaching to a foreign session |
 | **Authorization** | standing permission: which tools a token names, which machines it reaches, whether destructive calls are allowed, and policy `Allow / Deny / Ask` | a permission nobody can revoke, or a policy a token can bypass |
-| **Approval** | the local operator's decision on one specific Call — `允许一次` or `拒绝` — decided only on the executing machine's local page; one-time, same arguments, never reusable | an AI approving itself, an approval replayed or repurposed, or a token silently waiving the operator's confirmation |
+| **Approval** | a backend operation on one specific Call (`允许一次` / `拒绝`) on the executing machine's local API, one-time, same arguments, never reusable. The 2.2.14 workbench renders no approval control; the supported automation default keeps `ask_tools` empty so no approval is created. An explicit `ask_tools` policy still parks the call until its bounded wait expires | an AI approving itself, an approval replayed or repurposed, or a call silently parked with no confirmation surface |
 | **Observation** | a read-only subscription showing an AI Task's Sessions to the local page (and group members' pages); frames are pushed from source events, never a screen-poll loop; nothing persisted | disguising audit summaries as a live screen, or an observation channel that can type, click or take ownership |
-| **Pause** | the local operator pauses a Task or all local AI; new AI Calls are refused with a named error; only the operator resumes | an AI that resumes itself, or an operator who must wait for idle expiry to stop it |
-| **Takeover / Handover / Handback** | explicit atomic transfer of selected AI Sessions to the local page holder so the operator continues in the same window; handback returns them; the AI cannot reclaim or self-restore | "take the keyboard back" only in theory; or two holders driving one Session |
+| **Pause** | a backend operation on the executing machine's local API pauses a Task or all local AI; new AI Calls are refused with a named error; an operator resumes it through the API. The 2.2.14 workbench renders no pause/resume control | an AI that resumes itself, or an operator who must wait for idle expiry to stop it |
+| **Takeover / Handover / Handback** | explicit atomic transfer of selected AI Sessions to the local page holder so the operator continues in the same window; handback returns them; the AI cannot reclaim or self-restore. A backend operation; the 2.2.14 workbench renders no takeover/handback control | "take the keyboard back" only in theory; or two holders driving one Session |
 | **Transaction (`txn`)** | internal working/authorization machinery only; **never visible to the AI or the page** and never a client concept | a leaked implementation word confusing users, or legacy compatibility constraining the Task API |
 
 **A group is not a sixth noun.** A group is a set of machines that share one signed group state
@@ -157,9 +174,11 @@ explicit non-empty list of machines (for a fleet token) and whether destructive 
 it can be revoked in one action. An install token is this machine's local AI credential; a fleet
 token (`srm_…`) is the group credential verified by the target on every call. A Call that hits
 `Ask` or the target's approval policy creates a **pending approval on the target machine** without
-executing; the local page shows a `等待确认` card and the operator chooses `允许一次` or `拒绝` within
-a bounded wait. There is no always-allow or remembered approval, no AI self-approval, and no
-approval on a group peer's page for another machine's Call. Token minting does not decide per-call
+executing; the backend waits for a one-time decision within a bounded wait. There is no
+always-allow or remembered approval, no AI self-approval, and no approval on a group peer's page
+for another machine's Call. The 2.2.14 workbench renders no per-call confirmation: Access lists
+pending records and their history for information, and the supported configuration is the
+automated default (`ask_tools` empty) so no call asks. Token minting does not decide per-call
 approval; the record shows every call, decision and handover. Group token metadata does not track
 per-call use: Access says "Not tracked — see Activity".
 
@@ -179,11 +198,13 @@ Six promises, in the order an operator feels them. Each names the code that keep
    first; a missing capability is a plugin away, and its tools appear behind the same doors, under
    the same token scope and approval policy, in the same record. *(the MCP surface; the plugin host;
    `plugins.*`.)*
-3. **Record, approve and brake — handing it over stays reversible.** Every Call leaves an audit row
+3. **Record, inspect and bound — handing it over stays governed.** Every Call leaves an audit row
    and an action card; a token names its tools, its machines and destructive consent, and is revoked
-   in one action. A Task belongs to its holder; the local operator can watch it read-only, approve
-   one waiting Call, pause it, take the keyboard over through an explicit handover, hand it back or
-   end it; the AI cannot self-approve, self-resume or reclaim a Session. Disconnects are detected
+   in one action. A Task belongs to its holder; the 2.2.14 workbench lets the operator watch it
+   read-only, switch the view and open local tools while the AI executes automatically. The backend
+   retains pause, approval, takeover/handover and end operations; the workbench renders no control
+   for them and the automated default creates no approval wait. The AI cannot self-approve,
+   self-resume or reclaim a Session. Disconnects are detected
    immediately from the connection, not by a heartbeat or a poll; in-flight work and pending
    approvals cancel at once with no side effect, the Task stays resumable, and idle expiry is only
    last-resort cleanup. A Task may attribute at most 128 Sessions (closed records included); a
@@ -233,48 +254,52 @@ the page shape is:
   machine selector, no gear, no Mission Control entry, no `…` menu and no shortcut hint; there is
   no horizontal rail or mobile bottom bar. Exactly one `aria-current="page"` marks the active
   destination; the workbench's window strip is a tablist and never uses it.
-- **The topbar** spans the width: brand and machine breadcrumb, `任务 / <title>` task chip, pending
-  chip (`等待确认 N`), status pill, live chip (`AI 正在操作` + elapsed, `AI 已暂停`, `AI 已断开`,
-  `只读观察`), pause (`暂停` / `恢复`), group chip and avatar menu.
-- **AI 工作台** is the workbench. The **AI-ops sidebar (320px)** is a workspace pane, not a
-  destination: task picker/recent tasks, plan and steps (`3/5`, `下一步`; no plan shows
-  calls/waiting counts, never `3/5`), Call action cards, approval cards (`等待确认`, argument
-  summary, countdown, `允许一次` / `拒绝`, `仅本次调用 · 参数不可改`), pause, `接手操作`,
-  handback/end, and AI clients. It also shows the task's session attribution against the
-  per-task cap (`Sessions N/128`, Chinese `会话 N/128`): from 80% (103) a near-limit warning
-  says whether the next session call rotates an automatic task or that an explicit task must
-  be ended and begun anew; at the cap a full notice carries the same guidance and, on the
-  local page, an end entry into the end dialog (remote read-only observation never shows the
-  end button). A flat (no-plan) call feed lists the newest call first and
-  follows the top; scrolling down to read older calls pauses following until the reader returns
-  to the top. A plan keeps its planned step order and lists its unplanned calls newest-first
-  below it. With **no AI Task** it shows `当前没有 AI 任务` plus recent tasks and `查看接入方式`;
-  the Dock is the way into local Terminal/Screen/Files/Runs. With a local AI task, `本机工具`
-  opens the local-tools drawer beside the stage.
-- **The stage is task-scoped.** For the current AI Task it shows only that task's observable
-  objects: **Browser** (a browser page Session), **Terminal** (a terminal Session) and **Run**
-  (the task's own `runs.exec` execution), as tabs/windows with a Dock, Mission Control and
-  `跟随 AI` follow/lock. Files and Screen are local tools, not task windows: calls such as
-  `files.*`, other `runs.*` reads and `screen.*` stay on their call cards, and the stagebar's
-  `本机工具` opens the local-tools drawer (Terminal · Files · Runs · Screen; Terminal hidden after
-  handover) to operate them beside the task. A task with no observable object keeps an honest
-  empty stage and highlights its current call. Observation windows are labelled
-  `只读观察 · 终端会话 #1` / `浏览器会话` and have no editable cursor or input; after takeover, the
-  handed-over Terminal/Browser window becomes interactive (`你已接手`). A solo task window fills
-  the stage; the accepted Browser + Terminal pair keeps its 1600×896 composition, stacks Browser
-  over Terminal on a medium-width stage, and becomes a Terminal-above-Browser deck on the narrow
-  stacked page. The task **Run** window shows one `运行 #N` tab per `runs.exec` execution (the
-  finished call's `run_id`, its run task session and its observed frame are one entry) and the
-  task's observed output tail. A running `runs.exec` call is attributed to the task as soon as it
-  is accepted: the Run window opens on it, shows its command, and follows the latest observed
-  output tail while the command is still running (before the first bytes it says no output yet,
-  not that output waits for exit). Call cards distinguish an executed failure from a refusal: a closed
-  failure reason carried by a live `call.denied` event (for example `executed_failure` for a
-  nonzero `runs.exec` exit) renders as `Failed` / `失败`, matching the task snapshot, while
-  approval/policy denials stay `Denied` and pause/end/handover refusals stay `Refused`. The
-  local **Runs** page/window is the machine's run history and keeps
-  metadata only (it never claims output bodies). Window selection is not navigation, and the
-  page has no second nav.
+- **The topbar** spans the width: brand and machine breadcrumb, a `任务 / <title>` picker when a
+  task is selected, one global status chip (`N 个任务运行中`, `AI 正在操作`,
+  `1 个任务运行中 · 最近运行失败`, `空闲 · 无任务运行中`, `实时连接中断 · 正在重连`, or the remote
+  `只读观察 · …` form), the language switch and the avatar menu. It has no pause, approval, group
+  or Local chip; the 2.2.14 workbench removed those controls.
+- **AI 工作台** is a read-only operation desktop: one main Run window, an optional right-hand
+  live strip of up to three other running tasks, an execution film of the current task's runs and
+  a task Dock. The operator observes, switches the view and opens local tools; the AI is
+  automatic. The workbench renders no pause/resume, approve/reject, takeover/handback, end,
+  cancel or retry control, and it has no screen/mouse/keyboard input (no CUA; the read-only
+  Screen view is not a control surface). The backend Task API, approval policy, pause,
+  takeover/handover and end routes remain for API compatibility and rollback; the runtime keeps
+  the automated policy default (`ask_tools` empty, browser actions allow), and a policy that
+  still lists `ask_tools` parks a call until it times out because the workbench offers no
+  per-call confirmation (design record: `docs/design/2026-12-26-desktop-workbench.md`). The
+  **operations sidebar (320px)** shows the current task (`运行中` / `含失败`), the per-task session
+  attribution against the 128 cap (`Sessions N/128`, Chinese `会话 N/128`), the standard plan
+  steps (`步骤 3 / 5`; state words, not controls), the calls feed or the three most recent calls,
+  and the footer `AI 自动执行 · 操作员仅观察 · 当前无需操作`; a flat (no-plan) feed lists calls
+  newest-first. With no running task it shows `空闲`, the recent tasks and `查看接入方式`. It
+  never renders approval cards, pause, takeover/handback, end, cancel or retry.
+- **The stage is task-scoped and view-only.** The main window is the task's **Run** (`运行 #N`,
+  `只读观察`), with command, run facts (start, first observed output, observed output bytes,
+  parsed Playwright passed/total, exit code and duration when known), the current action, the
+  bounded live output tail (up to 80 lines / 16 KiB), and the honest footer
+  `最近 80 行 / 16 KiB；Runs 只保留运行元数据` + `在 Runs 中查看记录`. The execution film lists the
+  task's `runs.exec` runs (`#1`…) and selects an older run in the Run window; Runs keeps run
+  metadata only. A task that used Browser/Terminal gets read-only view tabs for those observed
+  sessions (no editable input, no takeover/handover). The right-hand **live strip** shows the
+  other running tasks (up to three, plus `+N · 查看全部`): state and timer, task name, current
+  tool/action, one latest output line, and `含失败` when applicable; a task with no observed text
+  line says `等待最新输出` instead of inventing one. The **task Dock** is `运行` + `窗口总览`, plus
+  `Browser`/`Terminal` only when the task has those windows; `本机工具` in the stagebar opens the
+  existing local-tools drawer (Terminal · Files · Runs · Screen; Screen read-only). The idle Dock
+  is 本机 Terminal / Files / Runs / Screen.
+- **Follow, fixed and states.** `跟随 AI` (a switch in the stagebar) keeps the main stage on the
+  task the AI is working on: a running task with an in-flight call, then newest activity, held
+  for three seconds while busy (hysteresis), with manual pinning overriding it. Clicking a
+  live-strip card or the task picker selects and pins that task (`固定 · <task>` +
+  `恢复跟随`); `恢复跟随` or `Esc` (with no overlay open) returns to follow. `Esc` never pauses
+  or changes a task. A selected task that ends during the session keeps its final frame and
+  says `已结束`; a fresh load with no running task is idle. Disconnect freezes timers, drops the
+  green live dot, shows `实时连接中断 · 正在重连` with the last-update age and
+  `最后已知 N 个任务运行中`, and reconnects automatically. A failed run keeps its failure
+  summary and fragment (`失败 · 退出码 1`) while the task remains `运行中` with `含失败`; an ended
+  task with failures reads `已中止 · 含 1 次失败`; there is no task-level `failed` state.
 - **本机** is an inline page on the same shell, with two tabs. **工具** is the tool catalogue (grouped
   by capability, searchable, tagged by default-policy action `需确认` / `修改` / `只读` /
   `未标注`), the installed plugins (list, add, remove, restart) and long-term memory (search and
@@ -282,15 +307,15 @@ the page shape is:
   and app status, the app restart behind an explicit consequence confirmation, live `host.facts`,
   and the background process list with protected rows and a confirmed kill. A remote group machine
   shows one read-only notice and makes no API call; its settings and system actions belong to its
-  own local page. Manually operating Terminal/Screen/Files/Runs is not a 本机 tab: those are
-  workbench windows/local tools.
+  own local page. Manually operating Terminal/Screen/Files/Runs is not a 本机 tab: those are the
+  workbench's local tools (the drawer and idle Dock); task windows are read-only observation.
 - **群组** is an inline page only while joined, with **总览**, **机器** and **活动** tabs. It reuses
   the read-only group components: what the group is doing (group facts, machine list with presence
   as observed by this machine, pending changes, recovery state, invite), the members with role,
   presence and reachability, and group activity from reachable machines — not a complete record;
   local-only history stays on the machine. `群组管理` opens the group panel (invites, promote,
-  recovery, rename, leave). Group pages never approve, pause, take over or end a remote Task:
-  those happen only on the task machine's local page.
+  recovery, rename, leave). Group pages observe remote Tasks read-only; the 2.2.14 workbench
+  exposes no approve, pause, takeover or end control on any page.
 - **接入与策略** is an inline page available whether or not this machine is joined. It has four
   parts: **AI clients** (name/version as display attribution, credential kind, last seen, recent
   Task, state), **tokens** (install token path; fleet token mint/reveal/revoke with an explicit
@@ -298,7 +323,9 @@ the page shape is:
   Activity"), **tool profile** (`core` default / `full` per AI credential), **confirmation
   policy** (ask tools, browser actions allow/ask/inherit, per client or default; audited; the AI
   cannot change it) and the **four endpoints** (`/mcp`, `/mcp/all`, `/api/local/mcp`,
-  `/api/group/mcp`), plus pending approvals where this machine is the target and their history.
+  `/api/group/mcp`), plus pending approval records and their history. In 2.2.14 these records
+  are informational only (the workbench offers no per-call confirmation), so the automated
+  default with an empty `ask_tools` list is the supported configuration.
   Admin-only token changes stay gated; on a local-only machine the group-token card says why it is
   empty. The avatar menu's `AI 接入与令牌` opens this page. `#fleet/access` redirects to `#access`.
 - **Files and Runs fill their host.** Embedded in a window or the local-tools drawer they are
@@ -313,15 +340,18 @@ the page shape is:
   one-time code from an admin. Create and join stay reachable from the group panel (account menu
   → 群组面板) and the onboarding card. A removed machine keeps its local data and local pages,
   shows a removed notice, and can re-join only with a fresh invite from an admin.
-- **Group facts live on the page, not in a separate destination.** The topbar group chip opens the
-  群组 page; `群组管理` and the account menu open the group panel as a sheet: group ID, name, your
+- **Group facts live on the page, not in a separate destination.** The rail's 群组 destination
+  and the account menu open the 群组 page; `群组管理` and the account menu open the group panel as
+  a sheet: group ID, name, your
   role, admins, members, sync state and last merged time, recovery-anchor fingerprint, token
   epoch, both MCP endpoints, and Invite a machine, Promote member, Admin changes, Recovery, Rename
   group and Leave group. The group panel and its sheets are sheets, not destinations.
 - **States, narrow screens and offline:** every state has words and a next action — onboarding,
-  local-only, no task, running, waiting for confirmation, paused, AI detached, handed over,
-  ended/expired, read-only remote, in sync, out of sync, pending change, recovery needed, removed,
-  empty error with Retry, token reveal, narrow/offline. At ≤1000px the rail drops its labels and
+  local-only, idle, single task, multiple tasks, failed run (`含失败`), disconnect/reconnecting,
+  ended, read-only remote, in sync, out of sync, pending change, recovery needed, removed, empty
+  error with Retry, token reveal, narrow/offline. The 2.2.14 workbench has no
+  waiting-for-confirmation, paused or handed-over operator state; those backend states are not
+  presented as controls. At ≤1000px the rail drops its labels and
   narrows to 56px; at ≤860px the rail is 48px and the topbar wraps while the ops column stacks
   above the stage; at ≤620px the rail is 44px. 本机, 群组 and 接入与策略 scroll inside the shell
   beside the rail. No horizontal page scroll, no mobile bottom bar, no second navigation rail and
@@ -344,9 +374,10 @@ the page shape is:
 ## What the product is not
 
 - **Not a cloud IDE or sandbox.** The work happens on the machine the work belongs to.
-- **Not remote desktop.** A person does not watch a person; an AI client brings a Task, a person
-  can watch it read-only, approve a Call, pause, and take the keyboard over through an explicit
-  handover when needed.
+- **Not remote desktop.** A person does not watch a person; an AI client brings a Task and the
+  operator watches it read-only. The 2.2.14 workbench renders no approve, pause, takeover,
+  handback, end or cancel control; the runtime keeps those backend operations for automation
+  policy and rollback, not as a page workflow.
 - **Not multi-tenant SaaS.** One operator, a handful of machines, each enrolled deliberately.
 - **Not a public service or hosted console.** There is no public operator page, public login,
   public MCP origin or vendor-operated control plane. The landing page is distribution and
@@ -359,8 +390,9 @@ the page shape is:
   plainly.
 - **Not an agent-team / chat / cloud orchestrator.** Summrise does not plan, launch, schedule or
   coordinate agents, teams or conversation threads, and has no hosted control plane. The AI client
-  brings the Task and its optional plan; Summrise gives the operator the surface around that Task:
-  watch, approve one call, pause, take over, hand back, end, and a record of what happened.
+  brings the Task and its optional plan; Summrise gives the operator a read-only desktop around
+  that Task — watch, switch the view, open local tools and read the record of what happened — with
+  the AI executing automatically.
 - **Not a browser or phone operator page, and not a highly available or multi-group service.** The
   app is the desktop shell; a machine belongs to at most one group. Group state is replicated and
   merged by the members, so no machine is a single point of authority for membership or routing: a
@@ -418,10 +450,10 @@ one is a constraint on a change, not a mood.
 
 1. **The product is the subject.** A screen shows the machine, the Task, the capability or the call
    before it explains anything about itself. Chrome recedes; group chrome recedes too.
-2. **One primary action, one accent.** The ink accent marks the action you want taken; confirmation
-   is the one reserved exception (`允许一次` in orange `#c2410c` with white text on a waiting-confirm
-   card). If two things carry the accent, one of them is wrong. Destructive actions are never the
-   accent fill.
+2. **One primary action, one accent.** The ink accent marks the action you want taken. A
+   destructive management confirmation is the one reserved exception (orange `#c2410c` with white
+   text); the 2.2.14 read-only workbench has no confirmation CTA. If two things carry the accent,
+   one of them is wrong. Destructive actions are never the accent fill.
 3. **One type scale, one spacing rhythm.** The `--fs-*` scale, 14px body; space comes from a named
    scale, so two screens built at different times still line up.
 4. **Progressive disclosure.** 本机 → capability → tool → call, or 群组 → machine → capability →
@@ -430,11 +462,12 @@ one is a constraint on a change, not a mood.
    and a tool's form appears when asked for. At 1200×800 the first screen already holds the current
    state and the one next action, in at most four blocks, without scrolling.
 5. **States are visible without hovering.** Focus, hover, current, disabled, empty, loading,
-   waiting, waiting for confirmation, paused, AI detached, handed over, offline, failed,
+   idle, single task, multiple tasks, failed run, disconnect/reconnecting, ended, offline,
    local-only, in sync, out of sync, pending admin change, recovery needed, removed, read-only.
    Every state has words and a next action; an empty state teaches the first step; a read that does
    not answer within its bound becomes a named error with Retry, not an unbounded skeleton. The
-   topbar states `AI 正在操作`, `AI 已暂停`, `AI 已断开` and `只读观察` immediately from events,
+   topbar states `N 个任务运行中`, `AI 正在操作`, `1 个任务运行中 · 最近运行失败`,
+   `空闲 · 无任务运行中`, `实时连接中断 · 正在重连` and `只读观察 · …` immediately from events,
    never from a guess or a poll.
 6. **Motion explains change, and nothing else.** 120–180 ms; with `prefers-reduced-motion`, the
    product is still complete.
@@ -442,12 +475,14 @@ one is a constraint on a change, not a mood.
    policy language. An error names the next action. The final page chrome is coherent Chinese with
    technical nouns preserved; one copy table owns the AI-operations strings.
 8. **The keyboard is a first-class surface.** Every action is reachable by Tab, focus is visible,
-   and Escape closes a sheet or dialog. The page opens keyboard order on **Skip to content** (the
-   first Tab stop on onboarding and on the shell; it focuses the main content and leaves the hash
-   alone). The window strip is a tablist; mission control is a focus-trapped dialog; a newly arrived
-   pending approval is announced without moving focus.
+   and Escape closes a sheet or dialog (and restores follow when the stage is fixed, with no
+   overlay open; Escape never pauses a task). The page opens keyboard order on **Skip to content**
+   (the first Tab stop on onboarding and on the shell; it focuses the main content and leaves the
+   hash alone). The window tabs are a tablist; `窗口总览` is a focus-trapped dialog.
 9. **Trust is stated, not implied.** "Installing a plugin runs its code with this machine's
-   privileges" appears where the install happens. Approval says `仅本次调用 · 参数不可改`.
+   privileges" appears where the install happens. The 2.2.14 automated default is stated on the
+   Access policy page: `ask_tools` empty and browser actions allowed; the workbench has no
+   per-call confirmation.
 10. **Deletion is part of the design.** Every addition names what it replaces. The default answer
     to "and also" is no.
 11. **Measured, not argued.** Contrast and type are a Rust test for the shared token contract; the
@@ -464,8 +499,8 @@ one is a constraint on a change, not a mood.
     to touch is a finding.
 12. **One destination, one question.** A destination answers exactly one question its operator
     arrived with, and its name is that question: **AI 工作台** asks what the AI is doing right now
-    and what the operator can do about it (the 320px AI-ops sidebar beside the stage — a workspace
-    pane, not a destination — with Terminal/Screen/Files/Runs as its windows and local tools);
+    and how the operator can view it (the 320px read-only operations sidebar beside the stage — a
+    workspace pane, not a destination — with the Run/Browser/Terminal task windows and local tools);
     **本机** asks what this machine offers AI and how it is running (tabs **工具** and **机器**);
     when joined, **群组** asks what the group is doing (tabs **总览**, **机器** and **活动**); and
     **接入与策略** asks who may connect, with which tools, under which confirmation policy and
@@ -485,21 +520,22 @@ one is a constraint on a change, not a mood.
     that offers a one-click return. A second path to the same task is deleted, not documented; a
     legacy address may resolve to the canonical one, but it is never a second control on screen.
     `device/console-page/web/src/surfaceLinkWasm.test.ts` holds the canonical address round-trip.
-15. **White ground; ink is the functional accent, orange is brand and confirmation only.**
+15. **White ground; ink is the functional accent, orange is brand and semantic warning only.**
     (Operator decision D1, Option D.) The page ground is `#ffffff` with neutral lines and
     `#fafafa`/`#f3f4f6` surfaces. **Ink `#121214` is the functional accent**: AI running/active/
-    selected/focus, progress, non-confirm primary buttons, active navigation/window/tab, AI cursor
-    and labels, selected step, Mission Control ring. The Summrise **light mark's orange arc
-    `#e8590c` is brand only** (logo); **orange is reserved for confirmation**: the waiting-confirm
-    card's amber/orange tint, the `等待确认` tag, the `允许一次` primary CTA `#c2410c` with white text
-    (AA), pending badges and the approve card. Small semantic colours (online/live green, confirm
-    amber, failure red) appear only where meaning requires and always with text labels; state is
-    never encoded by colour alone. There is **no blue functional accent and no blue-purple stage**:
-    the stage is neutral silver/white glass, the Dock is monochrome ink/grey, and real Browser/
-    Terminal/Files/Runs content keeps its own colours. Focus ring is ink 2px + offset; the active
-    card is an ink border with neutral tint + `进行中`; selected Mission Control is an ink border +
-    ink ring. No beige, no new brand tint, no dark mode, no dark tile. The earlier orange-functional
-    palette and the blue-white C reference are superseded.
+    selected/focus, progress, non-destructive primary buttons, active navigation/window/tab, AI
+    cursor and labels, selected step, `窗口总览` ring. The Summrise **light mark's orange arc
+    `#e8590c` is brand only** (logo). The 2.2.14 workbench has no confirmation CTA; orange/amber is
+    reserved for the stale/reconnecting and failure badges, always with text, and failure red is a
+    labelled semantic colour. Small semantic colours (online/live green, stale amber, failure red)
+    appear only where meaning requires and always with text labels; state is never encoded by
+    colour alone. There is **no blue functional accent and no blue-purple stage**: the stage is
+    neutral silver/white glass, the Dock is monochrome ink/grey, and real Browser/Terminal/Files/
+    Runs content keeps its own colours. Focus ring is ink 2px + offset; the active card is an ink
+    border with neutral tint + `进行中`; selected `窗口总览` is an ink border + ink ring. No beige, no
+    new brand tint, no dark mode, no dark tile. The earlier orange-functional palette and the
+    blue-white C reference are superseded; Access policy controls keep their existing management
+    styling.
 16. **The page is local; there is no sign-in.** The operator page is served on loopback by this
     machine and gated to its own origin; the local OS account is the operator boundary. There is
     no sign-in page, operator token, operator session cookie, public console origin or vendor cloud
@@ -507,13 +543,13 @@ one is a constraint on a change, not a mood.
     login.
 17. **The group is a layer, not a second product.** One page and one rail: AI 工作台, 本机 and
     接入与策略 always; 群组 only while joined. Group facts live on the page or in the group panel
-    (topbar chip, panel, 群组 总览/机器/活动, 接入与策略), and the group panel is the only place
+    (rail destination, panel, 群组 总览/机器/活动, 接入与策略), and the group panel is the only place
     for group management. The local page never reads the group when not joined; a failed group
     read never blanks a local page or tab, and a group state that is out of sync or does not answer
     becomes a named state or error with Retry — never an unbounded "Reading the fleet…" skeleton.
     The page calls a target directly; it never opens `/mcp/all` and never uses an AI token. Group
-    member pages observe remote Tasks read-only and never approve, pause, take over or end a
-    remote machine; a remote machine's 本机 page is a read-only notice.
+    member pages observe remote Tasks read-only; no page in 2.2.14 renders approve, pause, takeover
+    or end controls; a remote machine's 本机 page is a read-only notice.
 18. **The desktop shell stays the OS's.** The main window uses the native Windows titlebar — drag,
     minimise, maximise, close and resize are the OS's, and page content starts below the caption
     area; no page-drawn caption or hidden-titlebar overlay. The tray is minimal — Open Summrise ·
@@ -533,16 +569,16 @@ Numbers read from the world, not from the repository:
 - share of Calls bound to a Task (explicit or auto ad-hoc) rather than an unattributed action;
 - share of Sessions that end with a recorded Call rather than an unattributed action;
 - plugin installs that reach a healthy `tools/list`, and the time to get there;
-- calls that needed the operator to take over, and whether the takeover worked (the operator
-  continued in the same window and could hand back or end);
+- backend pause/takeover operations and whether they took effect (not exposed by the 2.2.14
+  workbench; expected to stay at zero under the automated default);
 - approvals: allowed-once, denied, expired, cancelled and unavailable counts; whether an allowed
   Call ran exactly once with the same arguments, and whether any Call ran after a denial or a
-  disconnect;
+  disconnect. Under the automated default (`ask_tools` empty) no approval wait is created;
 - observation: how often a page watched a Task read-only, frame lag/drop (`observe.lagged`), and
   whether any frame stream outlived its page, task, session or holder;
-- disconnects: how quickly `AI 已断开` appeared and whether in-flight work and approvals stopped
-  without side effects; how often resume (`task.list` / `_meta.task`) succeeded; how often idle
-  expiry or capacity eviction (not user action) ended a Task;
+- disconnects: how quickly `实时连接中断 · 正在重连` appeared and whether in-flight work and
+  approval waits stopped without side effects; how often resume (`task.list` / `_meta.task`)
+  succeeded; how often idle expiry or capacity eviction (not user action) ended a Task;
 - install and upgrade success on a real machine, and incidents within 24 h of an upgrade;
 - how many devices run the current release, and how many can say what they run;
 - audit completeness: calls that left a row, and calls that did not — including group calls that
@@ -564,6 +600,9 @@ public listener.
 - `docs/design/2026-12-18-mcp-api.md` — the final MCP/UI design and contract home: Task language,
   Task API, events and connections, lean tool profiles, approvals, observation,
   pause/takeover/handover, the page direction and the delivery boundary.
+- `docs/design/2026-12-26-desktop-workbench.md` — the 2.2.14 read-only desktop workbench record:
+  the A/B/C boards, the operations sidebar, live strip, execution film, Dock, follow/pin, the
+  removal of every human-control entry from the workbench, and the C1b/C2 data decisions.
 - `docs/design/2026-12-19-final-ui-mcp-acceptance.md` — the closeout final acceptance checklist
   (local `PASS`/`PARTIAL`, `[R]` rows `NOT RUN`; overall PARTIAL / NOT RELEASABLE; the 2.2.1
   canary did not re-verify any row).

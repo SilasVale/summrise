@@ -11,6 +11,11 @@ explorations, forward/rules notes, program ledger) were removed from the working
 
 ## Current (2026-12-17)
 
+- [2026-12-26-desktop-workbench.md](2026-12-26-desktop-workbench.md) — the 2.2.14 read-only desktop
+  AI workbench: A multi-task / B single-task / C failure–disconnect–idle boards, the 320px
+  operations sidebar, live strip, execution film, Dock, follow/pin, and the removal of every
+  human-control entry from the workbench. It amends the AI 工作台 body of the 2.2.8 navigation
+  redesign; the four rail destinations and the inline 本机/群组/接入与策略 pages are unchanged.
 - [2026-12-17-local-first-group-architecture.md](2026-12-17-local-first-group-architecture.md) —
   the approved local-first page + self-hosted group architecture. Supersedes the hub-entry/public
   console operator surface of the earlier capability-hub plan.
