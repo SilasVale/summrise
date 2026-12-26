@@ -127,7 +127,9 @@ test("an unreachable API is a clear stderr error and exit 2", async () => {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = server.address().port;
   await new Promise((resolve) => server.close(resolve));
-  const result = await runCli(["stop", "--port", String(port), "--timeout", "2"]);
+  // Windows retries a refused loopback connect for ~2 s, so a 2 s timeout raced the refusal
+  // into the timeout branch; allow the refusal to arrive so this pins the unreachable message.
+  const result = await runCli(["stop", "--port", String(port), "--timeout", "10"]);
   assert.equal(result.code, 2);
   assert.equal(result.stdout, "");
   assert.match(result.stderr, /cannot reach the local Summrise API at http:\/\/127\.0\.0\.1:\d+/);

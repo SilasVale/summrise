@@ -220,6 +220,11 @@ def summary_status(body: dict) -> str:
 
 
 def main(argv: Optional[list] = None) -> int:
+    # Windows pipes default to the ANSI code page (cp1252/cp936), which mangles the em dash and
+    # any non-ASCII text a script captures; the CLI's contract is UTF-8 output on every platform.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(
         prog="operator-stop",
         description="Stop, resume or inspect all AI work on this machine through the local Summrise operator API.",
