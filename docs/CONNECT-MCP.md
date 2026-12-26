@@ -18,61 +18,23 @@
 > Evidence: `/mnt/build/lanes24/lf-evidence/2.2.14-release/`; page design
 > `docs/design/2026-12-26-desktop-workbench.md`.
 
-> **Prior update (2026-12-25, current canary `v2.2.13`; rollback `2.2.12`; `2.2.11`, `2.2.10`,
-> `2.2.9`, `2.2.8`, `2.2.7`, `2.2.6` and `2.2.5` also retained).** The hostless cutover was executed on
-> 2026-12-20 and the own fleet door is the hostless hub's `http://127.0.0.1:7737/mcp/all` (a fleet
-> token names an explicit machine list). **2.2.13 is an AI-call/desktop coordination follow-up:**
-> captured `runs.exec` output is decoded with the active Windows console output code page (CP936
-> and PowerShell CLIXML no longer mojibake; the recorded result, previews, replay, `runs.status` and
-> the Run window share the decoding); a running `runs.exec` is attributed to its task at accept
-> time and its output follows live in `runs.status` and the desktop Run window; a
-> `server/discover` protocol-era probe is answered `-32601` without an Activity refusal row. No MCP
-> protocol/tool-profile change, group-state/data-layout migration, new dependency or DSH restart;
-> existing tokens are unchanged. **2.2.12 is the prior Activity-diagnostics and token-scope
-> release:** group audit rows add `credential_name`, `error_kind`, `run_id` and `exit_code`; Activity
-> shows duration, token name, failure/refusal reasons and run id, and loads older pages through
-> `GET /api/group/audit?limit=200&before_ms=`; Access shows token tool scope against the 60-tool
-> default and warns on stale mint-time snapshots; new fleet tokens default to the 60 AI tools without
-> the four internal controls. **2.2.11 is a task/session-cap and
-> automatic-task rotation release:** a Task may attribute at most 128 Sessions (was 32); a bare
-> session-creating call on a full current automatic task retires it as `expired` and continues in a
-> fresh automatic task, while explicit/inherited/paused/handed-over/in-flight tasks keep
-> `too_many_sessions` naming the limit. `task.status`, `task.list` summaries and task events carry
-> additive `session_limit`; the page shows `Sessions N/128` with near/full guidance and an end entry
-> at the cap. **2.2.10 and 2.2.9 are page-only follow-ups:** 2.2.10 maps an executed failure
-> (`executed_failure` on a live `call.denied`) to `Failed` while approval/policy denials stay
-> `Denied` and pause/end/handover refusals stay `Refused`; 2.2.9 gives one `运行 #N` tab per
-> execution, compact Run tabs, an honest running-call note and newest-first flat AI-ops feeds with
-> top follow. **2.2.8 completed the approved page design. 2.2.7/2.2.6 were page follow-ups; F4
-> fixed in 2.2.5:** standard MCP `tools/list` cannot carry a machine argument, so a multi-machine
-> token without `arguments.device` lists the gateway's own catalogue when its device is in scope,
-> else the first in-scope machine's; `tools/call` still picks the target with `arguments.device`,
-> now advertised as an `enum` of in-scope machine ids. `params.arguments.device` on `tools/list`
-> still chooses another machine's catalogue. **Routine calls execute by default:** `ask_tools`
-> defaults to empty, so terminal/files/runs/browser calls run without a per-call approval card;
-> token scope / `allow_destructive` remains the authorization gate, an operator-configured
-> `ask_tools` or `browser_actions=ask` still asks on the target local page (`允许一次`/`拒绝`), and
-> every call stays audited and visible. The local page defaults to English with a 中/EN switch. F1
-> (group/direct call deadline unit mismatch) was fixed in 2.2.4 (`c73f1aa6`) and verified on the
-> real 84T gate; F3 is an open follow-up; acceptance was executed on 2026-12-20 and operator-signed
-> as **accepted canary, PARTIAL / WAIVED** (R-3 NOT RUN; waivers in
-> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`). See
-> `docs/design/2026-12-18-mcp-api.md` §6 and `docs/RELEASE.md`. On `tools/call` pass
-> `arguments.device` alongside the tool arguments; a standard `tools/list` needs no selector. The
-> 2.2.4 and earlier records below are retained as history where they differ.
+> **Prior updates (2026-12-25, v2.2.13 and earlier; historical):** preserved in
+> [docs/history/2026-12-26-prior-state.md](history/2026-12-26-prior-state.md).
 
 **Status: final client contract, shipped in the operator-directed `v2.2.1` canary; final code
 `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de` with tag `v2.2.1` (release
-`489217009`).** The design home is
+`489217009`), and carried through 2.2.14.** The design home is
 [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (rewritten under operator decision
 D11; earlier annotations are superseded background). Decisions D1–D11 are in
-`/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/DECISIONS.md`; acceptance rows are in
+`/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/DECISIONS.md`; the historical closeout
+acceptance rows are in
 [`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md)
-(closeout record: local rows `PASS`/`PARTIAL`, `[R]` rows `NOT RUN`, overall **PARTIAL / NOT
-RELEASABLE**; the canary did not re-verify any row). The hostless group base merged to `main` at
-`5ef77ce9` is included in the 2.2.1 canary, but the hostless migration/cutover (R-2/S5) was
-**not** executed; vm2 stays in legacy host mode and `v2.2.0` (`b4bf79e1`) remains in history with
-its mirror/assets for rollback. Current state:
+(local rows `PASS`/`PARTIAL`, `[R]` rows `NOT RUN`, overall **PARTIAL / NOT RELEASABLE**; the
+2.2.1 canary did not re-verify any row). The hostless group base merged to `main` at `5ef77ce9`
+shipped in the 2.2.1 canary, and the hostless migration/cutover (R-2/S5) was executed on
+2026-12-20: vm2 is a hostless hub (`role: node`) and group `Local` has 3/3 machines online. The
+2026-12-20 acceptance is signed **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN); 2.2.14 is
+the current release. Current state:
 [status document](design/2026-12-17-local-first-status.md), [RELEASE.md](RELEASE.md).
 
 There is no public MCP origin and no operator sign-in. An AI client on a Summrise machine talks to
@@ -107,8 +69,8 @@ Accept: application/json, text/event-stream
 ```
 
 - **Port and token.** `<port>` is the value in `<data>\device.port` (e.g. `18090` on published
-  canary builds; compiled default `7737`). `<data>/token` (default `C:\ProgramData\Summrise\token`)
-  is the install token: 64 hex characters, protected to the service account and administrators,
+  canary builds; compiled default `7737`). `<data>/token` (on a Windows install `<install>\data\token`; earlier releases used
+  `C:\ProgramData\Summrise\token`) is the install token: 64 hex characters, protected to the service account and administrators,
   read at startup. Treat it as this machine's password: the page never prints it, and it must not go
   into a URL, repository, shell history or screenshot.
 - **Transport.** MCP `2025-06-18` over streamable HTTP; JSON answers, no `Mcp-Session-Id` header;
@@ -374,12 +336,13 @@ bypassed by approval. A Call that hits `Ask` or the approval policy creates a pe
 the **target machine** without executing; the Call waits at most `min(call deadline, 60 s)` (TTL
 floor 500 ms).
 
-- **Default policy (next candidate):** `ask_tools` is **empty** — routine terminal/files/runs/
+- **Default policy:** `ask_tools` is **empty** — routine terminal/files/runs/
   browser calls execute automatically under the token's scope; browser actions
   (`browser.open/navigate/eval/click/type`) default `allow`; read-only tools never ask (closed
-  `READ_ONLY_TOOLS`; adding one is `invalid_policy`). The 2.2.1 canary asked the five tools
-  `terminal.write`, `runs.exec`, `files.write`, `files.mkdir`, `host.restart` by default; an
-  operator-configured `ask_tools` entry still asks. A missing policy file uses the automatic
+  `READ_ONLY_TOOLS`; adding one is `invalid_policy`). Before 2.2.3 (the 2.2.1 canary) the default
+  asked the five tools `terminal.write`, `runs.exec`, `files.write`, `files.mkdir`, `host.restart`;
+  since 2.2.3 an operator-configured `ask_tools` entry still asks. A missing policy file uses the
+  automatic
   defaults; a corrupt or unreadable file fails closed to the old five tools plus
   `browser_actions: "ask"` (never less asking).
   The operator edits the default or a specific verified credential (`install`, `token:<record>`,
@@ -387,8 +350,12 @@ floor 500 ms).
   `allow`/`ask`/`inherit`, revision CAS. Changes are audited `approval.policy.updated`; the AI
   cannot change the policy; a corrupt policy falls back to built-in defaults (more asking, never
   less).
-- **Flow:** `/events` pushes `approval.requested`; the local page shows the `等待确认` card with the
-  tool, scrubbed argument summary, session and countdown; the operator clicks `允许一次` or `拒绝`.
+- **Flow:** `/events` pushes `approval.requested`; an approval-capable local page (the pre-2.2.14
+  UI, an API-driven operator or tests) shows the `等待确认` card with the tool, scrubbed argument
+  summary, session and countdown, and the operator clicks `允许一次` or `拒绝`. **The 2.2.14
+  workbench renders no approval card**, so a call that asks while only that page is connected is
+  not decided; the supported default keeps `ask_tools` empty (the 2026-12-27 hardening plan tracks
+  failing an Ask fast with `approval_unavailable` instead of parking).
   Allow executes **once** with the same exact arguments and returns the result. Deny, expiry,
   disconnect, task end/pause/handover or an absent page is a structured refusal with no side
   effect. Pending approvals cancel immediately on caller disconnect (no 30-min wait) and when the
@@ -482,8 +449,8 @@ remote Tasks read-only and cannot act on them.
 
 - **Install token** — local `/mcp` only; read from `<data>/token`; no `srm_…` token or grant is
   accepted at local `/mcp`.
-- **Fleet token (`srm_…`)** — the group credential, minted/revoked by a group admin in **Fleet →
-  Access** (or the group panel), scoped to an explicit non-empty list of group machines, a tool
+- **Fleet token (`srm_…`)** — the group credential, minted/revoked by a group admin in **接入与策略**
+  (or the group panel), scoped to an explicit non-empty list of group machines, a tool
   set, destructive consent and optional expiry. Shown once; stored only as a hash; the target
   verifies it from its merged group state on every call. Removing a machine tombstones tokens
   scoped to it; an admin removal or leave advances the token epoch and all old fleet tokens must be
@@ -631,16 +598,16 @@ hostless store is `<data>/group-audit.jsonl` with one rotated generation (`group
       Authorization: Bearer <the 64 hex characters in <data>/token>
 ```
 
-Replace `<port>` with `<data>\device.port` and the bearer with the install token (on a default
-Windows install, `C:\ProgramData\Summrise\token`). Keep the header out of the repository or have
+Replace `<port>` with `<data>\device.port` and the bearer with the install token (on a Windows
+install, `<install>\data\token`; earlier releases used `C:\ProgramData\Summrise\token`). Keep the header out of the repository or have
 the deployment inject it from a secret. Tools appear under `mcp__summrise-device__<tool>`.
 
 For a joined group, the same client points at `http://127.0.0.1:<port>/mcp/all` with a fleet token
-(`srm_…`), minted in **Fleet → Access**; every tool call names its target in `device` unless the
+(`srm_…`), minted in **接入与策略** (or the group panel); every tool call names its target in `device` unless the
 token names exactly one machine. The target verifies the caller, token, epoch and scope directly.
-The final Task API and `/mcp/all` are in the 2.2.1 canary; the hostless cutover (R-2/S5)
-is not executed, and full acceptance is not verified (**PARTIAL / NOT RELEASABLE**; `R-1`..`R-6`
-NOT RUN).
+The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.14;
+the hostless cutover was executed on 2026-12-20 and the 2026-12-20 acceptance is signed **accepted
+canary, PARTIAL / WAIVED** (`R-3` NOT RUN).
 
 ## Security and limits
 
@@ -661,17 +628,18 @@ NOT RUN).
   per task; observation 8 connections / 4 per task / 16 sessions, ≤2 fps, browser frame ≤512 KiB,
   terminal/run ≤16 KiB; task slots 20 (8 per holder), ended retention 64; internal
   `txn.*`/`browser.cast` hidden and refused at call time on AI doors.
-- **Implementation shipped in the 2.2.1 canary.** The final Task API, profiles, approvals,
-  observation and page are in the 2.2.1 canary; verification is recorded in the closeout
-  acceptance checklist (overall **PARTIAL / NOT RELEASABLE**; `[R]` rows NOT RUN; the canary did
-  not re-verify any row).
+- **Implementation shipped in the 2.2.1 canary and carried through 2.2.14.** The final Task
+  API, profiles, approvals, observation and page shipped in the 2.2.1 canary; the 2.2.1 closeout
+  checklist is historical (local rows `PASS`/`PARTIAL`, `[R]` rows NOT RUN, overall PARTIAL / NOT
+  RELEASABLE; the canary did not re-verify any row), and the 2026-12-20 acceptance is signed
+  **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN).
 
 ## A quick check
 
 With the install token and endpoint in the shell (on the machine itself):
 
 ```bash
-TOKEN="$(cat <data>/token)"    # C:\ProgramData\Summrise\token on a default Windows install
+TOKEN="$(cat <data>/token)"    # <install>\data\token on a Windows install
 ENDPOINT='http://127.0.0.1:<port>/mcp'
 ```
 

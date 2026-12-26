@@ -1,0 +1,794 @@
+#!/usr/bin/env python3
+"""Read a pilot evidence directory and fill the pilot report.
+
+The external pilot (docs/PILOT.md, hardening plan B2/B4) records one run as a
+small directory of JSON files plus screenshots and a redacted transcript:
+
+    versions.json   what ran: pilot version, version installed from, rollback
+                    target, client and machine facts
+    timings.json    ISO-8601 (or epoch-ms) timestamps for the measured steps
+    calls.json      one entry per tool call with its outcome
+    checks.json     the operator's ok / failed / not-run checks for the script
+    feedback.json   operator confidence and the feedback form answers
+    evidence/       screenshots, redacted transcript and audit excerpt (not read)
+
+Usage:
+    scripts/pilot-report <evidence-dir> [--out PATH] [--dry-run] [--strict]
+    scripts/pilot-report --sample <new-dir>
+    scripts/pilot-report --help
+
+The tool prints the metrics as a Markdown table, fills the report template with
+the recorded checks and feedback, flags missing or inconsistent evidence and
+scans the manifest JSON and any transcript/audit text files for obvious secrets
+(without printing the matched value). It reads and writes only local files and
+never uploads anything. `--dry-run` prints the report without writing it.
+
+Exit codes: 0 report produced (warnings allowed); 1 --strict and required
+evidence is missing or incomplete; 2 bad usage or unreadable input.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import re
+import sys
+from pathlib import Path
+
+REQUIRED_FILES = (
+    "versions.json",
+    "timings.json",
+    "calls.json",
+    "checks.json",
+    "feedback.json",
+)
+REQUIRED_KEYS = {
+    "versions.json": ("pilot_version", "rollback_target"),
+    "timings.json": ("task_begin", "first_success"),
+    "calls.json": ("calls",),
+    "checks.json": (
+        "install_ok",
+        "first_task_ok",
+        "workbench_live_ok",
+        "failure_state_ok",
+        "disconnect_recovery_ok",
+        "break_glass_stop_ok",
+        "break_glass_resume_ok",
+        "data_preserved_ok",
+    ),
+    "feedback.json": ("confidence", "answers"),
+}
+OUTCOMES = ("success", "failure", "refusal", "error")
+ANSWER_LABELS = {
+    "install": "Install / upgrade",
+    "group": "Group create / join",
+    "client": "AI client connection",
+    "first_task": "First task and time to first success",
+    "workbench": "Workbench live observation",
+    "failure": "Failure state",
+    "disconnect": "Disconnect and recovery",
+    "break_glass": "Break-glass stop / resume",
+    "rollback": "Rollback readiness and data preservation",
+    "privacy": "Privacy and evidence handling",
+    "improvements": "What must change before more than a personal preview",
+}
+REPORT_NAME = "PILOT-REPORT.md"
+
+# Tripwires, not a guarantee: the operator still reviews the evidence by hand. A finding never
+# prints the matched value, only the file and the key/kind, so a secret cannot leak through the
+# report.
+SECRET_KEY_RE = re.compile(r"(?i)(token|secret|cookie|password|authorization|bearer)")
+SECRET_VALUE_RES = (
+    ("srm token", re.compile(r"\bsrm_[0-9a-fA-F]{16,}\b")),
+    ("64-hex value", re.compile(r"\b[0-9a-fA-F]{64}\b")),
+    ("bearer value", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{8,}")),
+    ("cookie header", re.compile(r"(?i)\b(?:set-)?cookie\s*:")),
+)
+TEXT_SUFFIXES = (".json", ".jsonl", ".txt", ".md", ".log", ".csv")
+TEXT_SCAN_CAP = 2 * 1024 * 1024
+
+
+# ---------------------------------------------------------------------------
+# Reading and formatting helpers
+# ---------------------------------------------------------------------------
+
+
+def read_json(path):
+    """Return (data, error): data is None when the file is missing/unreadable."""
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return None, "missing"
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        return None, str(error)
+    if not isinstance(data, dict):
+        return None, "top-level JSON value is not an object"
+    return data, None
+
+
+def parse_time(value):
+    """Return (datetime, had_explicit_offset) or (None, False). Numeric values are epoch ms."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return dt.datetime.fromtimestamp(float(value) / 1000.0, tz=dt.timezone.utc), True
+        except (OverflowError, OSError, ValueError):
+            return None, False
+    if not isinstance(value, str) or not value.strip():
+        return None, False
+    text = value.strip()
+    had_offset = text.endswith(("Z", "z")) or bool(re.search(r"[+-]\d\d:?\d\d$", text))
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None, False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed, had_offset
+
+
+def pair_seconds(timings, start_key, end_key, warnings):
+    """Seconds between two timestamps, or None (with a warning when parsing failed)."""
+    start = timings.get(start_key)
+    end = timings.get(end_key)
+    if start is None or end is None:
+        return None
+    start_at, start_offset = parse_time(start)
+    end_at, end_offset = parse_time(end)
+    if start_at is None or end_at is None:
+        warnings.append(
+            f"timings.json: cannot parse {start_key}/{end_key} ({start!r}/{end!r}); timing skipped"
+        )
+        return None
+    if start_offset != end_offset:
+        warnings.append(
+            f"timings.json: {start_key}/{end_key} mix offset and offset-less timestamps; "
+            "the duration may be off"
+        )
+    seconds = (end_at - start_at).total_seconds()
+    if seconds < 0:
+        warnings.append(f"timings.json: {end_key} is before {start_key} ({seconds:.1f} s); ignored")
+        return None
+    return round(seconds, 1)
+
+
+def fmt_seconds(seconds):
+    if seconds is None:
+        return "—"
+    if seconds >= 60:
+        minutes, rest = divmod(seconds, 60)
+        return f"{seconds:.1f} s ({int(minutes)}m {rest:.0f}s)"
+    return f"{seconds:.1f} s"
+
+
+def bool_text(value):
+    if value is True:
+        return "ok"
+    if value is False:
+        return "FAILED"
+    if value is None:
+        return "not recorded"
+    return str(value)
+
+
+def as_text(value):
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, list):
+        return "; ".join(as_text(item) for item in value)
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return str(value).strip().replace("\n", " ")
+
+
+def check_cell(value):
+    if value is True:
+        return "ok"
+    if value is False:
+        return "FAILED"
+    if value is None:
+        return "not recorded"
+    return str(value)
+
+
+# ---------------------------------------------------------------------------
+# Secret tripwires
+# ---------------------------------------------------------------------------
+
+
+def scan_value(value, path, locate, findings):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            child = f"{path}.{key}" if path else str(key)
+            if SECRET_KEY_RE.search(str(key)):
+                findings.append((locate, child, "secret-like key"))
+            scan_value(item, child, locate, findings)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            scan_value(item, f"{path}[{index}]", locate, findings)
+    elif isinstance(value, str):
+        for kind, pattern in SECRET_VALUE_RES:
+            if pattern.search(value):
+                findings.append((locate, path or "(value)", kind))
+
+
+def scan_manifest(data, locate, findings):
+    scan_value(data, "", locate, findings)
+
+
+def scan_text(path, locate, findings):
+    try:
+        if path.stat().st_size > TEXT_SCAN_CAP:
+            return
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    for kind, pattern in SECRET_VALUE_RES:
+        if pattern.search(text):
+            findings.append((locate, "(file text)", kind))
+
+
+def scan_transcripts(evidence_dir, findings):
+    """Scan top-level transcript/audit text files for obvious secrets (bounded)."""
+    for entry in sorted(evidence_dir.iterdir()):
+        if not entry.is_file() or entry.suffix.lower() not in TEXT_SUFFIXES:
+            continue
+        if entry.name in REQUIRED_FILES or entry.name == REPORT_NAME:
+            continue
+        lowered = entry.name.lower()
+        if "transcript" in lowered or "audit" in lowered:
+            scan_text(entry, entry.name, findings)
+
+
+def other_evidence_files(evidence_dir):
+    """Files in the evidence dir the tool does not read (screenshots, transcript, ...)."""
+    found = []
+    for entry in sorted(evidence_dir.rglob("*")):
+        if not entry.is_file():
+            continue
+        relative = entry.relative_to(evidence_dir).as_posix()
+        if relative in REQUIRED_FILES or relative == REPORT_NAME:
+            continue
+        found.append(relative)
+    return found
+
+
+def redact_text(text):
+    """Replace secret-like values before they can reach the report.
+
+    The tripwires warn the operator; the report itself must not echo a value that tripped one
+    (for example a token pasted into a feedback answer).
+    """
+    for _kind, pattern in SECRET_VALUE_RES:
+        text = pattern.sub("<redacted>", text)
+    return text
+
+
+# ---------------------------------------------------------------------------
+# Report
+# ---------------------------------------------------------------------------
+
+
+def build_report(evidence_dir, data, read_errors, sample):
+    versions = data["versions.json"] or {}
+    timings = data["timings.json"] or {}
+    calls_doc = data["calls.json"] or {}
+    checks = data["checks.json"] or {}
+    feedback = data["feedback.json"] or {}
+
+    warnings = []
+    missing_files = []
+    missing_keys = []
+    for name in REQUIRED_FILES:
+        if data[name] is None:
+            reason = read_errors.get(name, "missing")
+            missing_files.append(name)
+            warnings.append(f"missing evidence file: {name} ({reason})")
+            continue
+        for key in REQUIRED_KEYS[name]:
+            if key not in data[name] or data[name][key] is None:
+                missing_keys.append(f"{name}:{key}")
+                warnings.append(f"missing required key: {name}: {key}")
+    if data["calls.json"] is not None and not isinstance(calls_doc.get("calls"), list):
+        missing_keys.append("calls.json:calls (not a list)")
+        warnings.append("calls.json: calls must be a list")
+
+    # Timings.
+    upgrade_seconds = pair_seconds(timings, "upgrade_start", "upgrade_end", warnings)
+    if upgrade_seconds is None:
+        upgrade_seconds = pair_seconds(timings, "install_start", "install_end", warnings)
+    first_task_seconds = pair_seconds(timings, "task_begin", "first_success", warnings)
+    disconnect_seconds = pair_seconds(timings, "disconnect_at", "recovery_at", warnings)
+    stop_seconds = pair_seconds(timings, "stop_start", "stop_end", warnings)
+    resume_seconds = pair_seconds(timings, "resume_start", "resume_end", warnings)
+
+    # Versions and environment.
+    pilot_version = versions.get("pilot_version") or "—"
+    install_from = versions.get("install_from")
+    rollback_target = versions.get("rollback_target") or "—"
+    baseline = f"from {install_from}" if install_from else "fresh install"
+    version_cell = f"pilot `{pilot_version}` ({baseline}); rollback target `{rollback_target}`"
+    client = versions.get("client")
+    if isinstance(client, dict):
+        client_cell = f"{client.get('name', '—')} {client.get('version', '')}".strip()
+    else:
+        client_cell = "—"
+        warnings.append("versions.json: client {name, version} is not recorded")
+    env_parts = []
+    if versions.get("os"):
+        env_parts.append(str(versions["os"]))
+    if versions.get("port"):
+        env_parts.append(f"port {versions['port']}")
+    if versions.get("recorded_at"):
+        env_parts.append(f"recorded {versions['recorded_at']}")
+    env_cell = "; ".join(env_parts) if env_parts else "—"
+
+    # Install / upgrade.
+    install_parts = [f"{install_from} → {pilot_version}" if install_from else "fresh install"]
+    install_parts.append(bool_text(checks.get("install_ok")))
+    if upgrade_seconds is not None:
+        install_parts.append(fmt_seconds(upgrade_seconds))
+    install_parts.append(f"data preserved: {bool_text(checks.get('data_preserved_ok'))}")
+    install_cell = "; ".join(install_parts)
+
+    # Calls.
+    calls_list = calls_doc.get("calls")
+    if isinstance(calls_list, list):
+        counts = {name: 0 for name in OUTCOMES}
+        unknown = 0
+        tools = []
+        for entry in calls_list:
+            if not isinstance(entry, dict):
+                unknown += 1
+                warnings.append("calls.json: a call entry is not an object; counted as unknown")
+                continue
+            outcome = entry.get("outcome")
+            if outcome in counts:
+                counts[outcome] += 1
+            else:
+                unknown += 1
+                if unknown == 1:
+                    warnings.append(
+                        f"calls.json: call without a known outcome ({outcome!r}); counted as unknown"
+                    )
+            tool = entry.get("tool")
+            if isinstance(tool, str) and tool and tool not in tools:
+                tools.append(tool)
+        parts = [
+            f"{counts['success']} success",
+            f"{counts['failure']} failure",
+            f"{counts['refusal']} refusal",
+            f"{counts['error']} error",
+        ]
+        if unknown:
+            parts.append(f"{unknown} unknown")
+        calls_cell = f"{len(calls_list)} total — " + ", ".join(parts)
+        tools_cell = ", ".join(tools) if tools else "—"
+    else:
+        calls_cell = "—"
+        tools_cell = "—"
+
+    # Groups.
+    mode = checks.get("group_mode")
+    group_ok = checks.get("group_ok")
+    if group_ok is True:
+        group_cell = f"ok ({mode})" if mode else "ok"
+    elif group_ok is False:
+        group_cell = f"FAILED ({mode})" if mode else "FAILED"
+    elif mode == "standalone":
+        group_cell = "not covered (standalone)"
+        warnings.append("group not covered: group_mode is standalone; create/join was not exercised")
+    else:
+        group_cell = "not recorded"
+
+    # Break-glass and rollback.
+    stop_cell = bool_text(checks.get("break_glass_stop_ok"))
+    if stop_seconds is not None:
+        stop_cell += f" ({fmt_seconds(stop_seconds)})"
+    resume_cell = bool_text(checks.get("break_glass_resume_ok"))
+    if resume_seconds is not None:
+        resume_cell += f" ({fmt_seconds(resume_seconds)})"
+    break_glass_cell = f"stop {stop_cell} / resume {resume_cell}"
+
+    ready = bool_text(checks.get("rollback_ready_ok"))
+    if "rollback_drill" in checks:
+        drill_value = checks.get("rollback_drill")
+        if drill_value is None:
+            drill = "not attempted (readiness check only)"
+            warnings.append(
+                "rollback drill not attempted: this report records the readiness check only"
+            )
+        else:
+            drill = bool_text(drill_value)
+    else:
+        drill = "not recorded"
+        warnings.append(
+            "checks.json: rollback_drill is not recorded "
+            "(set it to null for 'not attempted', or true/false for a drill)"
+        )
+    rollback_cell = f"readiness {ready}; drill {drill}"
+
+    # Feedback.
+    confidence = feedback.get("confidence")
+    if isinstance(confidence, bool) or not isinstance(confidence, int) or not 1 <= confidence <= 5:
+        if confidence is not None:
+            warnings.append(
+                f"feedback.json: confidence must be an integer 1-5 (got {confidence!r})"
+            )
+        confidence_cell = "not recorded"
+    else:
+        confidence_cell = f"{confidence} / 5"
+    recommend = feedback.get("would_recommend")
+    if recommend is True:
+        recommend_cell = "yes"
+    elif recommend is False:
+        recommend_cell = "no"
+    elif recommend is None:
+        recommend_cell = "not recorded"
+    else:
+        recommend_cell = str(recommend)
+    stop_hit = feedback.get("stop_condition_hit")
+    if stop_hit is True:
+        stop_cell_fb = "**YES** — see the feedback and notes"
+        warnings.append("stop_condition_hit is true: the operator stopped the script; read the notes")
+    elif stop_hit is False:
+        stop_cell_fb = "no"
+    elif stop_hit is None:
+        stop_cell_fb = "not recorded"
+    else:
+        stop_cell_fb = str(stop_hit)
+
+    # Failed checks.
+    for key, value in checks.items():
+        if key != "sample" and value is False:
+            warnings.append(f"failed check: {key}")
+
+    # Secret tripwires.
+    findings = []
+    for name in REQUIRED_FILES:
+        if data[name] is not None:
+            scan_manifest(data[name], name, findings)
+    scan_transcripts(evidence_dir, findings)
+    for locate, path, kind in findings:
+        warnings.append(
+            f"possible secret ({kind}) in {locate} at {path}; redact it before sharing the evidence"
+        )
+
+    evidence_files = other_evidence_files(evidence_dir)
+    missing_required = bool(missing_files or missing_keys)
+    stop_hit_bool = stop_hit is True
+
+    lines = []
+    lines.append(f"# Pilot report — {evidence_dir.name}")
+    lines.append("")
+    if sample:
+        lines.append("> **SAMPLE DATA** — written by `scripts/pilot-report --sample`; not a real pilot run.")
+        lines.append("")
+    lines.append(
+        "> Pilot readings only: the external pilot is an OWNER item (B4). This report is input to "
+        "the operator's sign-off; it does not change the 2026-12-20 acceptance verdict (`accepted "
+        "canary, PARTIAL / WAIVED`) or any `R-1`..`R-6` row. See `docs/PILOT.md` and "
+        "`docs/design/2026-12-27-acceptance-addendum.md`."
+    )
+    lines.append("")
+    lines.append(
+        f"Generated by `scripts/pilot-report` from `{evidence_dir}` on "
+        f"{dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}."
+    )
+    lines.append("")
+    if missing_required:
+        gaps = ", ".join(missing_files + missing_keys)
+        lines.append(f"**Evidence completeness:** incomplete — missing or empty: {gaps}.")
+    else:
+        lines.append("**Evidence completeness:** complete (all five evidence files and required keys present).")
+    lines.append(f"**Stop condition hit:** {stop_cell_fb}.")
+    lines.append("")
+
+    lines.append("## Metrics")
+    lines.append("")
+    lines.append("| Metric | Reading |")
+    lines.append("|---|---|")
+    rows = [
+        ("Pilot / baseline", version_cell),
+        ("Environment / client", f"{env_cell}; client {client_cell}"),
+        ("Install / upgrade", install_cell),
+        (
+            "Time to first successful task",
+            fmt_seconds(first_task_seconds)
+            + (" (from `task_begin` to the first successful tool result)" if first_task_seconds is not None else ""),
+        ),
+        ("Calls", calls_cell),
+        ("Tools exercised", tools_cell),
+        ("Group create / join", group_cell),
+        ("Workbench live observation", bool_text(checks.get("workbench_live_ok"))),
+        ("Failure state", bool_text(checks.get("failure_state_ok"))),
+        (
+            "Disconnect recovery",
+            bool_text(checks.get("disconnect_recovery_ok"))
+            + (f" ({fmt_seconds(disconnect_seconds)})" if disconnect_seconds is not None else ""),
+        ),
+        ("Break-glass stop / resume", break_glass_cell),
+        ("Rollback", rollback_cell),
+        ("Operator confidence", confidence_cell),
+        ("Would recommend the canary", recommend_cell),
+        ("Stop condition hit", stop_cell_fb),
+    ]
+    for label, value in rows:
+        lines.append(f"| {label} | {value} |")
+    lines.append("")
+
+    if checks:
+        lines.append("## Checks recorded")
+        lines.append("")
+        lines.append("| Check | Result |")
+        lines.append("|---|---|")
+        for key, value in checks.items():
+            if key == "sample":
+                continue
+            if key == "rollback_drill" and value is None:
+                cell = "not attempted"
+            else:
+                cell = check_cell(value)
+            lines.append(f"| `{key}` | {cell} |")
+        lines.append("")
+    else:
+        lines.append("## Checks recorded")
+        lines.append("")
+        lines.append("No checks file was readable; nothing was recorded.")
+        lines.append("")
+
+    lines.append("## Feedback")
+    lines.append("")
+    lines.append(
+        f"- **Operator confidence:** {confidence_cell} (1 = not usable for real work, "
+        "5 = confident for real daily work)"
+    )
+    lines.append(f"- **Would recommend the canary:** {recommend_cell}")
+    lines.append(f"- **Stop condition hit:** {stop_cell_fb}")
+    lines.append("")
+    answers = feedback.get("answers")
+    if isinstance(answers, dict) and answers:
+        for key, value in answers.items():
+            label = ANSWER_LABELS.get(key, key)
+            text = as_text(value)
+            lines.append(f"- **{label}** (`{key}`): {text if text else '—'}")
+        lines.append("")
+    elif isinstance(answers, dict):
+        lines.append("No feedback answers were recorded.")
+        lines.append("")
+    elif feedback:
+        warnings.append("feedback.json: answers must be an object")
+    notes = feedback.get("notes")
+    if notes:
+        lines.append(f"**Notes:** {as_text(notes)}")
+        lines.append("")
+
+    lines.append("## Evidence and warnings")
+    lines.append("")
+    lines.append(
+        "Read the five evidence files: " + ", ".join(f"`{name}`" for name in REQUIRED_FILES) + "."
+    )
+    if evidence_files:
+        shown = evidence_files[:20]
+        more = len(evidence_files) - len(shown)
+        listing = ", ".join(f"`{name}`" for name in shown)
+        if more > 0:
+            listing += f", ... and {more} more"
+        lines.append(f"Other files present (not read by this tool): {listing}.")
+    else:
+        lines.append(
+            "No screenshots, transcript or audit excerpt are in the directory; "
+            "the kit asks for them (docs/PILOT.md)."
+        )
+    lines.append("")
+    if warnings:
+        lines.append("Warnings:")
+        lines.append("")
+        for warning in warnings:
+            lines.append(f"- {warning}")
+    else:
+        lines.append("No warnings from the evidence files.")
+    lines.append("")
+    lines.append(
+        "The secret tripwires are heuristics: review the evidence and redact tokens, cookies, "
+        "hostnames, invite codes and personal data before sharing it."
+    )
+    lines.append("")
+
+    report = redact_text("\n".join(lines))
+    return report, warnings, missing_required, stop_hit_bool
+
+
+# ---------------------------------------------------------------------------
+# Sample evidence
+# ---------------------------------------------------------------------------
+
+SAMPLE_FILES = {
+    "versions.json": {
+        "sample": True,
+        "pilot_version": "2.2.15",
+        "install_from": "2.2.14",
+        "rollback_target": "2.2.13",
+        "client": {"name": "deepseek-harness", "version": "0.4.0"},
+        "os": "Windows 11 23H2 (sample)",
+        "port": 18080,
+        "recorded_at": "2026-12-27T09:58:00+08:00",
+    },
+    "timings.json": {
+        "sample": True,
+        "upgrade_start": "2026-12-27T10:02:00+08:00",
+        "upgrade_end": "2026-12-27T10:03:36+08:00",
+        "task_begin": "2026-12-27T10:14:20+08:00",
+        "first_success": "2026-12-27T10:14:54+08:00",
+        "disconnect_at": "2026-12-27T10:19:00+08:00",
+        "recovery_at": "2026-12-27T10:19:07+08:00",
+        "stop_start": "2026-12-27T10:24:10+08:00",
+        "stop_end": "2026-12-27T10:24:11+08:00",
+        "resume_start": "2026-12-27T10:25:00+08:00",
+        "resume_end": "2026-12-27T10:25:01+08:00",
+    },
+    "calls.json": {
+        "sample": True,
+        "calls": [
+            {"tool": "task.begin", "outcome": "success", "label": "task with a 4-step plan"},
+            {"tool": "host.facts", "outcome": "success"},
+            {"tool": "files.read", "outcome": "success"},
+            {"tool": "runs.exec", "outcome": "success", "label": "long run observed live"},
+            {"tool": "runs.exec", "outcome": "failure", "label": "exit 7 failure state"},
+            {"tool": "runs.exec", "outcome": "refusal", "label": "after Stop AI Work", "error": "operator_paused"},
+            {"tool": "task.end", "outcome": "success"},
+        ],
+    },
+    "checks.json": {
+        "sample": True,
+        "install_ok": True,
+        "page_ok": True,
+        "client_connected": True,
+        "group_mode": "join",
+        "group_ok": True,
+        "first_task_ok": True,
+        "workbench_live_ok": True,
+        "failure_state_ok": True,
+        "disconnect_recovery_ok": True,
+        "break_glass_stop_ok": True,
+        "break_glass_resume_ok": True,
+        "rollback_ready_ok": True,
+        "rollback_drill": None,
+        "data_preserved_ok": True,
+    },
+    "feedback.json": {
+        "sample": True,
+        "confidence": 4,
+        "would_recommend": True,
+        "stop_condition_hit": False,
+        "answers": {
+            "install": "2.2.14 to 2.2.15, data and previous version preserved (sample).",
+            "group": "joined the second sample machine with an invite code (sample).",
+            "client": "connected with a local install token; 38 core tools (sample).",
+            "first_task": "first result 34 s after task.begin (sample).",
+            "workbench": "plan, Run window, live strip and execution film matched the calls (sample).",
+            "failure": "exit 7 showed 失败 · 退出码 7 and 含失败; the task stayed 运行中 (sample).",
+            "disconnect": "frozen frame and reconnect banner; live state recovered in 7 s (sample).",
+            "break_glass": "Stop AI Work cancelled the in-flight call; resume restored calls (sample).",
+            "rollback": "rollback target 2.2.13 and backup present; drill not attempted (sample).",
+            "improvements": "Sample answer: none recorded; replace with a real run.",
+        },
+        "notes": "SAMPLE DATA written by pilot-report --sample; replace with a real pilot run.",
+    },
+}
+
+SAMPLE_EVIDENCE_README = """# Pilot evidence (sample)
+
+Put the operator's redacted evidence in this directory. `scripts/pilot-report` does not read these
+files; it only lists them. Replace this sample.
+
+Expected names (see docs/PILOT.md):
+- screenshot-workbench-live.png — workbench during the long run
+- screenshot-failure.png — failed run state
+- screenshot-disconnect.png — frozen disconnect state
+- screenshot-break-glass.png — after Stop AI Work / resumed
+- transcript-redacted.jsonl — redacted client JSON-RPC (no tokens, no Authorization headers, no cookies)
+- audit-redacted.json — audit rows for the pilot task (no payloads/secrets)
+- versions-before-after.txt — page panel and /api/health before and after the upgrade
+"""
+
+
+def write_sample(target):
+    if target.exists() and any(target.iterdir()):
+        print(
+            f"pilot-report: sample dir {target} is not empty; choose a new directory",
+            file=sys.stderr,
+        )
+        return 2
+    target.mkdir(parents=True, exist_ok=True)
+    for name in REQUIRED_FILES:
+        path = target / name
+        path.write_text(json.dumps(SAMPLE_FILES[name], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    evidence = target / "evidence"
+    evidence.mkdir(exist_ok=True)
+    (evidence / "README.md").write_text(SAMPLE_EVIDENCE_README, encoding="utf-8")
+    print(f"wrote sample evidence to {target}")
+    print(f"next: scripts/pilot-report {target}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="pilot-report",
+        description=(
+            "Read a pilot evidence directory and fill the pilot report "
+            "(metrics table, checks, feedback, evidence warnings)."
+        ),
+        epilog=(
+            "Exit codes: 0 report produced (warnings allowed); 1 --strict and required evidence "
+            "missing or incomplete; 2 bad usage or unreadable input."
+        ),
+    )
+    parser.add_argument("evidence_dir", nargs="?", help="pilot evidence directory to read")
+    parser.add_argument(
+        "--sample", metavar="DIR", help="write a sample evidence directory to a new DIR and exit"
+    )
+    parser.add_argument(
+        "--out", metavar="PATH", help=f"report path (default: <evidence-dir>/{REPORT_NAME})"
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="print the report to stdout and write nothing"
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit 1 when required evidence is missing or incomplete (warnings do not fail)",
+    )
+    args = parser.parse_args(argv)
+
+    if args.sample:
+        if args.evidence_dir or args.out or args.dry_run or args.strict:
+            parser.error("--sample writes a new sample directory; do not combine it with other arguments")
+        return write_sample(Path(args.sample))
+
+    if not args.evidence_dir:
+        parser.error("give an evidence directory, or --sample DIR to write a sample one")
+
+    evidence_dir = Path(args.evidence_dir)
+    if not evidence_dir.is_dir():
+        print(f"pilot-report: not a directory: {evidence_dir}", file=sys.stderr)
+        return 2
+
+    data = {}
+    read_errors = {}
+    sample = False
+    for name in REQUIRED_FILES:
+        raw, error = read_json(evidence_dir / name)
+        data[name] = raw
+        if error:
+            read_errors[name] = error
+        elif isinstance(raw, dict) and raw.get("sample") is True:
+            sample = True
+
+    report, warnings, missing_required, stop_hit = build_report(evidence_dir, data, read_errors, sample)
+    print(report)
+
+    if not args.dry_run:
+        out_path = Path(args.out) if args.out else evidence_dir / REPORT_NAME
+        out_path.write_text(report + "\n", encoding="utf-8")
+        print(f"report written to {out_path}", file=sys.stderr)
+
+    if args.strict and (missing_required or stop_hit):
+        if stop_hit:
+            print("pilot-report: --strict: a stop condition was hit", file=sys.stderr)
+        else:
+            print("pilot-report: --strict: required evidence is missing or incomplete", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -44,42 +44,10 @@
 > source limit for 群组/接入 activity) are in
 > [design/2026-12-21-navigation-redesign.md](design/2026-12-21-navigation-redesign.md); release
 > state remains in `docs/RELEASE.md` and the status doc, not here.
->
-> **2026-12-20 v2.2.3 update (shipped; supersedes the 2.2.1 defaults below).** The operator directed
-> full automation and a real operation desktop on 2026-12-20. The next candidate therefore:
-> (1) defaults routine MCP calls (terminal, files, runs, browser and other token-authorized tools)
-> to **automatic execution** — `ask_tools` defaults to empty and no per-call `允许一次` click is
-> required; token scope / destructive consent remains the standing authorization gate, and an
-> operator-configured ask policy or `browser_actions=ask` still creates a local-page approval card;
-> (2) defaults the local page to **English with a 中/EN switch** (both locales keep the same Option
-> D visual system and technical nouns); (3) renders a **real operation desktop** where windows are
-> created only from actual task calls/sessions, with drag/clamp, focus/z-order, minimize, maximize,
-> close/restore from the Dock and Mission Control over real windows — never fabricated Browser or
-> Terminal windows and never the local session manager inside the AI stage; (4) fixes the page so
-> a new task takes over from a stale ended selection. The hostless cutover was executed on
-> 2026-12-20 (3/3 online, own `/mcp/all` and `/api/group/mcp` working). Full acceptance remains
-> **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN); the 2026-12-20 verification is in
-> `docs/design/2026-12-20-next-step-plan.md`. **`v2.2.3` is now the published release and live
-> canary pointer** (source `8bb34136`, release `489790859`, installer `50592567070`; 9VH/84T on
-> 2.2.3 with `<install>\data`, 84T broker at `E:\SummriseBroker`; pointer `3134f4cb…`, rollback
-> 2.2.1). `v2.2.2` was withdrawn after its real 9VH upgrade exposed the pointer-ACL bug; 2.2.3
-> carries the same feature set plus the fix. Statements below that say the page chrome is
-> Chinese-only, that approvals are the default for routine calls, or that the hostless cutover was
-> not executed are the 2026-12-19 record.
->
-> **Where it stands (2026-12-19, after the operator-directed 2.2.1 canary).** The **final UI/MCP
-> direction** — the Task API, lean AI tool profiles, approvals, read-only observation,
-> pause/takeover/handover, the Option D Chinese AI-operations page and Access — shipped in the
-> `v2.2.1` canary: release commit `339c84de` with tag `v2.2.1`, release `489217009`. The hostless
-> group base merged at `5ef77ce9` is included, but the hostless migration/cutover (R-2/S5) was
-> **not** executed, so vm2 stays in legacy host mode until the operator's hostless flag day. The
-> acceptance checklist `docs/design/2026-12-19-final-ui-mcp-acceptance.md` remains **PARTIAL / NOT
-> RELEASABLE**: local rows are `PASS`/`PARTIAL`, `R-1`..`R-6` are NOT RUN, and the canary did not
-> re-verify any row. `v2.2.0` (`b4bf79e1`, release `487308970`) remains in history with its
-> mirror/assets for rollback. The live status is `docs/design/2026-12-17-local-first-status.md`,
-> the contract home is `docs/design/2026-12-18-mcp-api.md`, and `docs/RELEASE.md` carries the
-> release record. Nothing here claims that the hostless cutover ran or that a final-acceptance
-> row was re-verified.
+
+Prior release updates and prior-state records (2.2.13 and earlier) are kept in
+[docs/history/README.md](history/README.md); the 2026-12-21 navigation redesign and the
+2026-12-26 read-only desktop workbench remain the current design notes.
 
 ## One sentence
 
@@ -486,17 +454,16 @@ one is a constraint on a change, not a mood.
 10. **Deletion is part of the design.** Every addition names what it replaces. The default answer
     to "and also" is no.
 11. **Measured, not argued.** Contrast and type are a Rust test for the shared token contract; the
-    local page's palette is measured by the independent a11y audit and the planned palette test
-    (the earlier audit reported 0 contrast failures across its 18 states; the final D palette audit
-    and the token-contract extension are recorded in the closeout evidence and acceptance checklist). Landing is `scripts/layout-gate.mjs`. The
+    local page's Option D palette is measured by its palette tests and the independent a11y audit
+    (0 contrast failures across its 18 states); the operator visual/a11y sign-off remains R-6
+    (NOT RUN — separate gate). Landing is `scripts/layout-gate.mjs`. The
     local page's real-browser proof is `device/console-page/web/scripts/gate-local.mjs`, run by
-    `npm run gate:local` in CI's `console-web` job; the final AI-operations legs, the 1600×896
-    reference comparison and 20+ refreshed screenshots are recorded in the closeout evidence. The real-process
-    `device/device/tests/group_e2e.rs` covers the group path, and the hostless acceptance record
-    (slice 5) remains a separate group gate (not executed; hostless cutover not executed). The old five-surface screenshot
-    and legacy gate scripts are retired with the hub page and are not current proof; the fixture
-    capture and earlier audit are baseline evidence only. A change that moves a page nobody meant
-    to touch is a finding.
+    `npm run gate:local` in CI's `console-web` job (7 legs in the 2.2.14 release; evidence paths are
+    in `AGENTS.md`). The real-process `device/device/tests/group_e2e.rs` covers the group path; the
+    hostless cutover was executed on 2026-12-20 (vm2 `role: node`, group `Local` 3/3). The old
+    five-surface screenshot and legacy gate scripts are retired with the hub page and are not
+    current proof; the fixture capture and earlier audit are baseline evidence only. A change that
+    moves a page nobody meant to touch is a finding.
 12. **One destination, one question.** A destination answers exactly one question its operator
     arrived with, and its name is that question: **AI 工作台** asks what the AI is doing right now
     and how the operator can view it (the 320px read-only operations sidebar beside the stage — a
@@ -603,21 +570,27 @@ public listener.
 - `docs/design/2026-12-26-desktop-workbench.md` — the 2.2.14 read-only desktop workbench record:
   the A/B/C boards, the operations sidebar, live strip, execution film, Dock, follow/pin, the
   removal of every human-control entry from the workbench, and the C1b/C2 data decisions.
-- `docs/design/2026-12-19-final-ui-mcp-acceptance.md` — the closeout final acceptance checklist
-  (local `PASS`/`PARTIAL`, `[R]` rows `NOT RUN`; overall PARTIAL / NOT RELEASABLE; the 2.2.1
-  canary did not re-verify any row).
+- `docs/design/2026-12-19-final-ui-mcp-acceptance.md` — the historical 2.2.1 closeout final
+  acceptance checklist (local `PASS`/`PARTIAL`, `[R]` rows `NOT RUN`; overall PARTIAL / NOT
+  RELEASABLE; the 2.2.1 canary did not re-verify any row). The later 2026-12-20 acceptance is
+  signed **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN).
 - `docs/design/2026-12-18-system-design.md` — the system consolidation and traceability.
 - `docs/design/2026-12-18-hostless-group-architecture.md` — the approved hostless architecture
   (operator decisions 2026-12-18): fenced group state, direct peer MCP, anchors and migration.
 - `docs/design/2026-12-17-local-first-group-architecture.md` — the local-first principles; its
   fixed-host parts are superseded by the 2026-12-18 design and its page/visual shape is amended by
   the final design.
-- `docs/design/2026-12-17-local-first-status.md` — the living handoff: the 2.2.1 canary record,
-  what is landed, open defects and the confirmed 2.2.0/2.2.1 canary boundaries.
+- `docs/design/2026-12-17-local-first-status.md` — the living handoff: the 2.2.14 release
+  block, what is landed, open defects and known limits; its 2.2.13-and-earlier prior blocks are
+  retained history.
 - `docs/CONNECT-MCP.md`, `docs/ARCHITECTURE.md`, `docs/mcp-endpoint.md`, `docs/QUICKSTART.md` —
   client contract, engineering map, door map and first-run guide.
-- `docs/RELEASE.md` — release truth: the operator-directed 2.2.1 canary (including the hostless
-  group base and final UI/MCP; hostless cutover not executed), plus 2.2.0 history for rollback.
+- `docs/RELEASE.md` — release truth: the 2.2.14 canary (current), the rollback assets and the
+  acceptance boundary. Prior release records (2.2.13 and earlier) are in
+  [docs/history/README.md](history/README.md).
+- `docs/design/2026-12-27-hardening-plan.md` — the 2026-12-27 hardening working plan after
+  2.2.14 (safety, acceptance/pilot, convergence, reliability and productisation; not an
+  acceptance record).
 - `device/console-page/web/src/local/localRoutes.test.ts`, `device/console-page/web/src/local/LocalApp.test.tsx`
   and `device/console-page/web/src/local/local.css` — the page's route table, shell labels and
   visual system (source of truth; this file states the shape, not pixel values).

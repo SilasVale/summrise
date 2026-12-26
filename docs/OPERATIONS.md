@@ -47,121 +47,9 @@ was moved out of `README.md` so the README can stay a product front page.
 > `/mnt/build/lanes24/lf-evidence/2.2.14-release/EVIDENCE.md`,
 > `/mnt/build/lanes24/lf-evidence/2.2.14-release/CLOSEOUT`, and
 > `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; pre-2.2.14 hub backup at
-> `/var/backups/summrise-pre-2.2.14-20261226T115911Z`. Sections below dated earlier describe prior records and remain as history.
+> `/var/backups/summrise-pre-2.2.14-20261226T115911Z`. Prior release and prior-state records (2.2.13 and earlier) are in [docs/history/README.md](history/README.md).
 
-> **Prior state — 2026-12-25 (v2.2.13 AI-call/desktop coordination canary; retained as history).** `v2.2.13` is the published release and live
-> canary pointer (source `32320d608efe067eb1c7a6ec4b79b5b9c7b0b223`, tag `v2.2.13`, release `496540554`, source CI
-> `51643461454`, installer `51650371113`; pointer `99b24d509751a7d4271cc0161dfa70a3bcfc3ba5dbe843a748cf68d8304e6d3f`, 605
-> bytes; rollback **2.2.12**, with 2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained;
-> `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS; see `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.13 as a
-> hostless node: `/health` answers `version: 2.2.13`, `role: node`; group `Local` 3/3 online; the
-> static `summrise-hub` binary is 2.2.13; oracle target `100.85.163.159:32789` (was
-> `100.85.163.159:49412`). Own MCP path is `http://127.0.0.1:7737/mcp/all` (standard `tools/list`
-> needs no selector; `tools/call` passes `arguments.device`), the page bridge
-> `POST /api/group/mcp`, and each device's local `/mcp`. 9VH (`C:\Program Files\Summrise`, data
-> `C:\Program Files\Summrise\data`) and 84T (`E:\Program Files\Summrise`, data
-> `E:\Program Files\Summrise\data`) run 2.2.13; data/ACL preserved and desktop relaunched; both
-> serve the 2.2.13 page (`/api/panel` 2.2.13) with `previous=2.2.12`. 84T's local broker
-> is retired (moved to vm2); the vm2 broker 8443 + relay 8444 and the oracle STUN forwarder remain
-> required (**S5.8 not met**), accepted as residual. `console.saisi.online` is static
-> release-artifacts only (`/installers/...`; `/` and `/health` return 404). **2.2.13 is an AI-call
-> and desktop coordination follow-up:** `runs.exec` output is decoded with the active Windows
-> console output code page (CP936) instead of lossy UTF-8, covering the recorded result, history
-> previews, replay, `runs.status`/observe and the Run window; a running `runs.exec` is attributed to
-> its task at accept time and publishes
-> its output to the live-run store while it runs, so `runs.status` and the desktop Run window
-> follow the tail before the call answers; a `server/discover` era probe is answered `-32601`
-> without an Activity refusal row. Existing history rows remain readable and active tokens are
-> unchanged. No MCP protocol/tool-profile change, data-layout migration, new dependency or
-> DSH restart; 2.2.12's Activity diagnostics and token-scope visibility, 2.2.11's session-cap
-> 128 / auto-task rotation, 2.2.10's call-state labels and earlier work are carried forward. F1
-> fixed in 2.2.4 and F4 in 2.2.5; F2 test hardening; **F3 remains open:**
-> Setup's upgrade probe cannot copy the live `chrome-profile` Cookies while the device's
-> `chrome-headless-shell.exe` runs (`os error 32`, `current.txt` untouched); upgrade with the
-> browser engine stopped and relaunch the desktop (done for 2.2.13). Acceptance for `R-1`..`R-6`
-> was executed on 2026-12-20 and the operator signed off at 19:20 CST as **accepted canary, PARTIAL
-> / WAIVED, not a full PASS** (R-3 NOT RUN; S5.2 pilot and R-5 scale waived; R-1 visual/serial
-> waived; topology and lossy rollback residuals accepted); 2.2.13 is an AI-call/desktop coordination
-> follow-up, not a new acceptance round. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.13-release/EVIDENCE.md`,
-> `/mnt/build/lanes24/lf-evidence/2.2.12-release/EVIDENCE.md`,
-> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; pre-2.2.13 hub backup at
-> `/var/backups/summrise-pre-2.2.13-20261224T194640Z`. Rollout-created auto tasks were ended after verification (9VH task-4c718d6e44c83388-907894-1 and 84T task-fe209fc2c119e368-2ffef2-1 paused+completed; running_after=[] on both); the
-> cleanup only targeted auto tasks started at/after the rollout cutoff. Sections below dated
-> earlier describe prior records and remain as history.
-
-> **Prior state — 2026-12-22 (v2.2.9 page follow-up canary; retained as history).** `v2.2.9` is the published release and live canary pointer (source
-> `8c22f4a1986de242c692c75a2a4fa65748350dae`, tag `v2.2.9`, release `492052839`, source CI `50929256894`,
-> installer `50929697003`; pointer `3c24ba97933bf0d5a723c747dd60de67b76ea14e2b1a352a4a0c15d57926ae41`, 602 bytes; rollback **2.2.8**, with
-> 2.2.7/2.2.6/2.2.5/2.2.4 retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS; see `docs/RELEASE.md`).
-> The hub (`vm2`) runs 2.2.9 as a hostless node: `/health` answers `version: 2.2.9`, `role: node`;
-> group `Local` 3/3 online; the static `summrise-hub` binary is 2.2.9; oracle target
-> `100.85.163.159:38750` (was `100.85.163.159:36752`). Own MCP path is `http://127.0.0.1:7737/mcp/all`
-> (standard `tools/list` needs no selector; `tools/call` passes `arguments.device`), the page bridge
-> `POST /api/group/mcp`, and each device's local `/mcp`. 9VH (`C:\Program Files\Summrise`, data
-> `C:\Program Files\Summrise\data`) and 84T (`E:\Program Files\Summrise`, data
-> `E:\Program Files\Summrise\data`) run 2.2.9; data/ACL/console facts preserved and desktops
-> relaunched; both serve the 2.2.9 page (marker `data-lf-task-run-tabs` present, page 11,043,304
-> chars, `/api/panel` 2.2.9; the running-call copy is in the committed bundle and the 2.2.8 page
-> markers are also present). 84T's local broker is retired (moved to vm2); the vm2 broker 8443 +
-> relay 8444 and the oracle STUN forwarder remain required (attempt A rolled back; **S5.8 not met**),
-> accepted as residual. `console.saisi.online` is static release-artifacts only (`/installers/...`;
-> `/` and `/health` return 404). **2.2.9 is a page-only follow-up to 2.2.8:** each task run is one
-> compact `运行 #N` tab (finished call `run_id` + run task session + observed frame merged), a
-> running call shows its command and says output appears when the run finishes, and flat AI-ops
-> call feeds list newest-first with top follow (planned steps keep plan order and list unplanned
-> calls newest-first). No MCP/API/group-state/data migration; it carries 2.2.8's page-design
-> completion and 2.2.7/2.2.6 fixes. F1 fixed in 2.2.4 and F4 fixed in 2.2.5; F2 test hardening;
-> **F3 remains open:** Setup's upgrade probe cannot copy the live `chrome-profile` Cookies while
-> the device's `chrome-headless-shell.exe` runs (`os error 32`, `current.txt` untouched); upgrade
-> with the browser engine stopped and relaunch the desktop (done for 2.2.9). Acceptance for
-> `R-1`..`R-6` was executed on 2026-12-20 and the operator signed off at 19:20 CST as **accepted
-> canary, PARTIAL / WAIVED, not a full PASS** (R-3 NOT RUN; S5.2 pilot and R-5 scale waived; R-1
-> visual/serial waived; topology and lossy rollback residuals accepted); 2.2.9 is a page bug-fix
-> follow-up, not a new acceptance round. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.9-release/EVIDENCE.md`,
-> `/mnt/build/lanes24/lf-evidence/page-design-optimization-20261222/EVIDENCE.md`,
-> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; pre-2.2.9 hub backup at
-> `/var/backups/summrise-pre-2.2.9-20261222T002724Z`. The release-caused auto tasks were ended after verification (9VH task-4c718d6e44c83388-b7e1b9-1 and 84T task-fe209fc2c119e368-ec3303-1 ended completed after per-task pause; running_after=[]; no MCP call after cleanup).
-> Sections below dated earlier describe prior records and remain as history.
-
-> **Prior state — 2026-12-22 (v2.2.8 page-design completion canary; retained as history).** `v2.2.8` is the published release and live canary pointer (source
-> `39af0f04ab38e32b9a618ef8edc60c4af549480c`, tag `v2.2.8`, release `491713691`, source CI `50865856013`,
-> installer `50865882654`; pointer `90877d632143b09771954f8bbb07d59ab123f9bf029f7bdc04e0c2dd2973e04a`, 602 bytes; rollback
-> **2.2.7**, with 2.2.6/2.2.5/2.2.4 retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS; see
-> `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.8 as a hostless node: `/health` answers
-> `version: 2.2.8`, `role: node`; group `Local` 3/3 online; the static `summrise-hub` binary is
-> 2.2.8; oracle target `100.85.163.159:36752` (was `100.85.163.159:36193`). Own MCP path is
-> `http://127.0.0.1:7737/mcp/all` (standard `tools/list` needs no selector; `tools/call` passes
-> `arguments.device`), the page bridge `POST /api/group/mcp`, and each device's local `/mcp`. 9VH
-> (`C:\Program Files\Summrise`, data `C:\Program Files\Summrise\data`) and 84T
-> (`E:\Program Files\Summrise`, data `E:\Program Files\Summrise\data`) run 2.2.8; data/ACL/console
-> facts preserved and desktops relaunched; both serve the completed page (markers
-> `data-lf-machine-update`, `data-lf-group-overview`, `data-lf-access-strip`; new 本机/群组/Access
-> views). 84T's local broker is retired (moved to vm2); the vm2 broker 8443 + relay 8444 and the
-> oracle STUN forwarder remain required (attempt A rolled back; **S5.8 not met**), accepted as
-> residual. `console.saisi.online` is static release-artifacts only (`/installers/...`; `/` and
-> `/health` return 404). **2.2.8 completes the approved page design:** 本机 · 工具 (real catalogue,
-> plugin inspect/logs, editable memory through the real `memory.*` tools), 本机 · 机器 (four real
-> status cards, update check with the 5 s settle rule, restart, network, recent operations + read-only
-> log, facts with data dir/page URL, process kill), 群组 · 总览/机器/活动 (new read-only pages; invite
-> link only from raw code+hints; audit source is direct-MCP call rows, so 群组/接入 buckets can be
-> empty), 接入与策略 (status strip, copy-all, header refresh, install token) and the local-tools
-> drawer (own chrome, focus trap, handed-over). No MCP/API/group-state/data migration; it carries
-> 2.2.7's task-selection fix and 2.2.6's local-page fixes. F1 fixed in 2.2.4 and F4 fixed in 2.2.5;
-> F2 test hardening; **F3 remains open:** Setup's upgrade probe cannot copy the live `chrome-profile`
-> Cookies while the device's `chrome-headless-shell.exe` runs (`os error 32`, `current.txt` untouched);
-> upgrade with the browser engine stopped and relaunch the desktop (done for 2.2.8). Acceptance for
-> `R-1`..`R-6` was executed on 2026-12-20 and the operator signed off at 19:20 CST as **accepted
-> canary, PARTIAL / WAIVED, not a full PASS** (R-3 NOT RUN; S5.2 pilot and R-5 scale waived;
-> R-1 visual/serial waived; topology and lossy rollback residuals accepted); 2.2.8 is the page-design
-> completion release, not a new acceptance round. Evidence:
-> `/mnt/build/lanes24/lf-evidence/2.2.8-release/EVIDENCE.md`,
-> `/mnt/build/lanes24/lf-evidence/page-design-optimization-20261222/EVIDENCE.md`,
-> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; pre-2.2.8 hub backup at
-> `/var/backups/summrise-pre-2.2.8-20261221T192712Z`. The release-caused auto tasks were ended after verification (9VH task-4c718d6e44c83388-9e85ef-2 and 84T task-fe209fc2c119e368-b7cc7e-2 ended completed after per-task pause; tasks_after has only completed records and no running task).
-> Sections below dated earlier
-> describe prior records and remain as history.
-
-**Next-candidate data layout (W3; see [`design/2026-12-20-data-layout.md`](design/2026-12-20-data-layout.md)).**
+**Data layout (W3; current on Windows; see [`design/2026-12-20-data-layout.md`](design/2026-12-20-data-layout.md)).**
 On Windows the durable data root is now **`<install>\data`** (default
 `C:\Program Files\Summrise\data`), protected to SYSTEM + Administrators. The installer passes
 `--data "$INSTDIR\data" --migrate-from "$APPDATA\Summrise"` to `--install-service` (and the same
@@ -191,26 +79,6 @@ The interactive uninstall dialogs, `--install-service` rollback path on a real d
 `R-6` visual/a11y sign-off remain unrun (see data-layout doc §7). Commands below that show the old
 `C:\ProgramData\Summrise` data paths describe pre-W3 installs; current installs use
 `<install>\data` (84T additionally keeps its broker at `E:\SummriseBroker`).
-
-**Prior state (2026-12-19, after the operator-directed 2.2.1 canary; retained as history).** The local-first page,
-local MCP (`POST /mcp` and the page bridge `POST /api/local/mcp`), the local-first desktop
-shell, the hostless group base (Slices 1–5 plus M1–M8/O8/O9/O10; merged to `main` at `5ef77ce9`)
-and the slice-2 group work are on release commit `339c84de` with annotated tag `v2.2.1` and shipped in
-the `v2.2.1` canary (release `489217009`; 22 assets, unsigned R1/D2; pointer advanced D3;
-vm2 deployed in legacy host mode and 9VH/84T updated from 2.2.0 to 2.2.1). The **final
-UI/MCP work** — Task API, lean AI profiles, approvals on the target local page, read-only
-observation, AI-door media shaping/caps and internal-tool gate, pause/takeover/handover,
-events/connections first-class (no polling/heartbeat), the Option D Chinese AI-operations page and
-Access — is at functional code `211a5973` / candidate HEAD `d4eef5d6` and shipped in that canary.
-The hostless migration/cutover (R-2/S5) was **not** executed; vm2 runs the legacy host role in
-legacy host mode until the operator's hostless flag day. Acceptance remains **PARTIAL / NOT
-RELEASABLE** (`R-1`..`R-6` NOT RUN; the canary did not re-verify any row); the closeout record is
-`docs/design/2026-12-19-final-ui-mcp-acceptance.md`. The `v2.2.0` canary (`b4bf79e1`) and its
-mirror/assets stay in history for rollback. The 2.1.0 draft is held and obsolete;
-`console.saisi.online` and `mcp.saisi.online` remain transitional legacy only and are not part of
-the product. Read this page with [the status document](design/2026-12-17-local-first-status.md)
-and [`RELEASE.md`](RELEASE.md).
-
 
 ## Build and test
 
@@ -254,21 +122,17 @@ no login: the loopback listener and the same-origin gate are the local proof, an
 account is the operator boundary. `GET /session` on the local device returns the local scope plus
 `name` and `version`, with no cookie; the old hub-entry session shape is retired.
 
-**Local-first page state (2026-12-19; final page shipped in the 2.2.1 canary).** The baseline
-page (`src/local/` plus `localApi.ts` / `localDoor.ts` / `localRoutes.ts`) and
-`POST /api/local/mcp` are on `main`; `dist/index.html` serves the page, and the **final Option D
-Chinese AI-operations workbench** (topbar Task/status/pause, AI-ops sidebar, stage windows,
-Approvals/Access, events-only live state) is at functional code `211a5973` (candidate HEAD
-`d4eef5d6`; release commit `339c84de`, tag `v2.2.1`) and shipped in the 2.2.1 canary. Baseline
-evidence and gates remain valid for the baseline only: the full jsdom suite, `--only real` not
-rerun in slice 2, the baseline eight fixture legs (`local, join, unreachable, host-down,
-fleet-error, joined, member, group-remote`) and the `group_e2e` path. The final-page evidence —
-AI-operations fixture legs, approval/pause/takeover/observation legs, 1600×896 reference
-comparison, 20+ refreshed screenshots, D1 palette/token extension — is recorded in the closeout
-acceptance checklist (local `PASS`/`PARTIAL`, `[R]` rows NOT RUN; overall **PARTIAL / NOT
-RELEASABLE**; the 2.2.1 canary did not re-verify any row). The canonical URLs use the literal
-hash `#fleet/<page>`; the old `#fleet` hash is not a route. The page's route table and labels live
-in the page source and `ARCHITECTURE.md`; `docs/PRODUCT.md` owns the final page shape.
+**Local-first page state (2026-12-26, v2.2.14).** The local page is the one-page React app
+(`src/local/` plus `localApi.ts` / `localDoor.ts` / `localRoutes.ts`) embedded in `dist/index.html`.
+The **AI 工作台** body is the 2.2.14 read-only desktop workbench (320px operations sidebar, main
+Run/Browser/Terminal window, live strip, execution film, Dock, 窗口总览, follow/pin,
+failure/disconnect/idle); it renders no pause/approval/takeover/end control and no CUA. The four
+rail destinations are AI 工作台, 本机, 群组 (only while joined) and 接入与策略, with 本机/群组/
+接入与策略 as inline pages; the page defaults to English with a 中/EN switch. The page's route
+table and labels live in the page source and `ARCHITECTURE.md`; `docs/PRODUCT.md` owns the page
+shape, and `docs/design/2026-12-21-navigation-redesign.md` / `2026-12-26-desktop-workbench.md` own
+the design records. The 2.2.1 baseline and closeout gate records are historical
+([history archive](history/2026-12-26-prior-state.md)).
 
 
 ```bash
@@ -285,29 +149,21 @@ install what CI installs first
 (`cd tools/playwright && npm ci && npx playwright install --with-deps chromium`). The Rust suite
 covers logic and the token contract.
 
-**Current local-origin gate:**
+**Current local-origin gate:** `npm run gate:local` in `device/console-page/web` (7 legs in the
+2.2.14 release; CI's `console-web` job runs it after the page build). It drives the committed
+`dist/index.html` in real Chromium behind a gate-owned loopback fixture (or a real local-role
+device with `--device-bin`), records every request and raw MCP body, and writes screenshots plus
+`evidence.json` to `LOCAL_GATE_ROOT`. The current evidence paths are in `AGENTS.md`; the 2.2.14
+release evidence is `/mnt/build/lanes24/lf-evidence/2.2.14-release/`. The old page gates
+(`gate:browser`, `gate:device`, `gate:destructive`, `gate:flow`, `gate:motion`) and the old
+five-surface screenshot tooling were removed in the 2026-12-17 cleanup (git history only; not
+current proof). The slice-2 gate description is historical
+([history archive](history/2026-12-26-prior-state.md)).
 
 ```bash
 cd device/console-page/web
-npm run gate:local                          # fixture legs (baseline + final AI-operations; closeout record)
-node scripts/gate-local.mjs --only local,fleet-error                # subset while iterating
-node scripts/gate-local.mjs --only real --device-bin /path/to/summrise-device   # real-device leg
+npm run gate:local
 ```
-
-The gate script is committed with slice 1, extended in slice 2, wired into `package.json` and CI.
-It drives the committed `dist/index.html` in real Chromium behind a gate-owned loopback fixture (or
-a real local-role device with `--device-bin`), records every request and raw MCP body, and writes
-screenshots plus `evidence.json` to `LOCAL_GATE_ROOT` (default
-`/mnt/build/lanes24/lf-evidence/local-gate/` on the build host; the slice-2 run is under
-`/mnt/build/lanes24/lf-evidence/slice2-page/gate-local/` with 36 PNGs). Exit 0 means every
-requested leg passed; 1 a failed leg; 2 a usage/environment error. The old page gates
-(`gate:browser`, `gate:device`, `gate:destructive`, `gate:flow`, `gate:motion`) and the old
-five-surface screenshot tooling were removed in the 2026-12-17 cleanup; they are in git history
-only, are not current proof, and must not be resurrected. The current visual evidence is the
-fixture capture (20 PNGs at 1200×800 and 760 narrow, under
-`/mnt/build/lanes24/lf-evidence/fixture/`) and the `gate-local` screenshots; the destination set
-and widths, and a replacement screenshot tool, are still to be wired into `docs/PRODUCT.md` rule
-11.
 
 The old `dist`-only page refresh helper (`scripts/refresh-console-dist.sh`) was removed in the
 2026-12-17 cleanup (git history only); a page change rebuilds `dist` through the normal
@@ -324,18 +180,12 @@ It refuses a translation that exists on only one side, a broken anchor, a missin
 pair under WCAG AA, and a social card that is not 1200×630. CI's `landing` job runs the same check
 and its negative suite (`node --test landing/check.test.mjs`) and `scripts/layout-gate.mjs` on the page.
 
-**Landing state (2026-12-17 slice-1 pass):** the local-first copy, the light header/footer mark,
-the fingerprinted light favicon (`landing/public/assets/favicon.f14f542bed.svg`) and the
-re-rendered light-mark OG card (`landing/public/assets/og.3d3c9fb2a7.png`) are final in the tree;
-`landing/public/assets/manifest.json` and the index references are in sync
-(`node landing/fingerprint.mjs` re-runs with 0 renamed). `node landing/check.mjs`,
-`node --test landing/check.test.mjs`, `node scripts/layout-gate.mjs landing/public 390 768 1280` and
-`node scripts/check-brand-assets.mjs` pass (9 assets). **Deployed 2026-12-17T13:58Z** as Cloudflare
-worker version `0d46451d-0a99-495a-8b00-f35bb20de6c4`: live `summrise.saisi.online` serves this
-index (`sha256 c783accc…`, byte-identical to `landing/public/index.html`), its favicon
-(`f14f542bed…`) and OG (`3d3c9fb2a7…`) match the tree, the old hashes return 404 and the index has
-no console references (`lf-evidence/landing-redeploy-light-verify.txt`). The 2.2.0 canary release
-is still pending; the landing describes the local-first product ahead of the published release.
+**Landing state (2026-12-26).** The landing hero/copy and preview capture are refreshed to the
+2.2.14 read-only workbench in the tree; landing deploy is a separate manual dispatch and was not
+run for 2.2.14, so the live site and the OG social card can lag the tree (the OG card is the
+earlier render). `node landing/check.mjs`, its negative suite and the layout gate are the landing
+gates; the 2026-12-17 light-mark deployment (`0d46451d…`) and its verification are prior history
+([history archive](history/2026-12-26-prior-state.md)).
 
 ## The Electron desktop host (P2)
 
@@ -451,9 +301,9 @@ A release carries the installer, the app binary and the signed release document:
 
 Since 2.0.0 the installer name includes the channel; older releases used the unqualified
 `SummriseSetup-<version>.exe`. The 2.1.0 draft/tag is held and obsolete; the published release is
-the 2.2.4 canary (`956f05fd`, 22 assets; **2.2.3** mirror/assets are the rollback target; earlier
-assets were removed by the 2026-12-20 minimal-keep cleanup) and the example asset is
-`SummriseSetup-2.2.4-canary.exe`. Do not treat a version pinned here as current: release truth is
+the 2.2.14 canary (`1880701c`, 22 assets; **2.2.13** mirror/assets are the rollback target, with
+2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained) and the example asset is
+`SummriseSetup-2.2.14-canary.exe`. Do not treat a version pinned here as current: release truth is
 in `RELEASE.md`. (`console.saisi.online` is only the static installers host; the public console is
 retired.)
 
@@ -461,7 +311,7 @@ retired.)
 :: interactive, or silent into a chosen directory (/D= must be last and unquoted)
 SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 
-:: verify — <port> is the value in <data>\device.port (18080 on current 2.2.x canary builds)
+:: verify — <port> is the value in <data>\device.port (18090 on published canary builds)
 curl http://127.0.0.1:<port>/api/health
 summrise-launch.exe --self-check C:\SummriseInstall --data C:\SummriseInstall\data
 "C:\SummriseInstall\desktop\SummriseDesktop.exe" --self-check
@@ -475,15 +325,16 @@ its items and for the session rules of `--check-window`.
 
 Defaults: install `%ProgramFiles%\Summrise` (or chosen `/D=`), data `<install>\data` since 2.2.3
 (earlier data `%ProgramData%\Summrise`; migrated by the installer), service `SummriseLaunch`.
-**Port:** current canary devices listen on `127.0.0.1:18080` — read the live value from
-`<data>\device.port` (`18090` was the 2.0.50 canary default). Uninstall from Add/Remove Programs or
-`uninstall.exe /S`; it removes the service and asks about the data directory only when interactive.
+**Port:** published canary devices listen on `127.0.0.1:18090` — read the live value from
+`<data>\device.port` (compiled default `7737`; the old 2.2.0 override `18080` is refused on those
+builds). Uninstall from Add/Remove Programs or `uninstall.exe /S`; it removes the service and asks
+about the data directory only when interactive.
 
 A device updates itself once it is given a source, and never without a verified document:
 
 ```bat
 summrise-device.exe --set-update-source <document-url> --channel canary --interval 21600 ^
-    --data C:\ProgramData\Summrise
+    --data C:\Program Files\Summrise\data
 ```
 
 `--allow-plaintext` is needed only for a plain-http mirror on a trusted tunnel; a device applies a
@@ -499,79 +350,22 @@ The `--enroll <hub-url> <code>` CLI one-shot still exists: it is the `/devices` 
 bootstrap, still mounted on the group host and used by `device/device/tests/m5_drill.rs` and node
 enrolment; it is not the group-join flow.
 
-Under the approved architecture a machine is usable on its own as soon as it is installed
-(**Use this machine only**). To put it in a group, the machine joins the group host over the
-operator's private network with the group address (the host's 64-hex peer id) and a one-time code
-from an admin; the local page is served on loopback `http://127.0.0.1:<port>/` (`<port>` from
-`<data>\device.port`, e.g. `18080` on current 2.2.x canary builds) with no login and no per-boot operator token.
+Under the approved hostless architecture a machine is usable on its own as soon as it is installed
+(**Use this machine only**). To create a group, choose **Create a group** on the onboarding card:
+the first admin supplies a group name and a 64-hex recovery-anchor public key generated offline;
+there is no host machine to create, run or keep online. To add another machine, an admin creates a
+one-time invite (code, `summrise://join?…` link and bootstrap hints) in the group panel; the new
+machine chooses **Join a group** and pastes the link or enters the code. Admin changes are signed
+proposals; a member with older merged state shows **out of sync** with **Sync now**. The local page
+is served on loopback `http://127.0.0.1:<port>/` (`<port>` from `<data>\device.port`, e.g. `18090`
+on published canary builds) with no login and no per-boot operator token.
 
-**Group state (2026-12-18, slice 2 landed).** The group join flow is live in the tree: the page's
-`Join a group` sends `POST /api/group/join {host_peer_id, code}`; the local device dials the host
-over the mesh, the host redeems the one-time code against its group store, and the device writes
-`<data>/group-client.json` (`{host_peer_id, group_name, role, local_admin}`). The explicit
-`host_peer_id` is the only way in (plus an upgrade-seeded `group-client.json`); control-fact
-auto-learn of the host peer id is removed and must stay disabled. The join does not carry mesh
-facts: the device must already have the workspace mesh record (in its deployment link
-`<data>/console.json` or seeded by the upgrade) before it can dial the host. The group panel and
-`Add machine` show the group address; a member redeems an admin pairing code in the group panel
-(`POST /api/group/pair/redeem`) to become admin. The page has no join CLI and `--enroll` is not a
-join flag; do not invent one. Fresh-device enrolment remains deferred for the canary.
-
-**Confirmed 2.2.0 canary scope (2026-12-17):** for the canary the group host is `vm2`, migrated
-from the 2.1.0 hub to the group host with a loopback-only private listener; the existing
-`DESKTOP-9VH92BJ` (9VH) and `DESKTOP-84T3LIN` (84T) join as existing workspace devices with their
-existing identity (`DESKTOP-CPH4KB2` stays untouched; 84T's `work.saisi.online` bridge is not
-touched). Desktop **Create a group** is deferred: on a plain install it answers
-`409 group_host_required`. Fresh-device enrolment is deferred (`not_enrolled`). The legacy on-disk
-deployment link name `console.json` remains; `group-client.json` is the group membership file.
-
-When a machine is in a group and the group host reports it present, it appears in **Fleet →
-Machines**; choosing it opens **Machine → Terminal**. Presence is derived by the host from mesh
-session state; real-machine presence is still to be observed at the canary.
-
-**Mesh facts on an upgraded Windows device (2.2.0 pre-join runbook).** The group join does not
-deliver mesh facts, and 2.2.0 ignores the retired `url` in `console.json`; never hand-edit the file.
-An upgraded machine whose `<data>\console.json` already carries the workspace mesh record (9VH
-does) needs nothing here. One that does not (84T's preflight) gets the facts from the installed
-2.2.0 launcher, elevated on that machine, after the upgrade and before the page's `Join a group`:
-
-```powershell
-& 'C:\Program Files\Summrise\summrise-launch.exe' --install-service `
-  --install 'C:\Program Files\Summrise' --data 'C:\ProgramData\Summrise' --port 18080 `
-  --mesh-broker 'https://100.85.163.159:8443' --mesh-broker-pin '<broker pin, 64 hex>' `
-  --mesh-relay '100.85.163.159:8444'
-Restart-Service SummriseLaunch
-```
-
-`--install-service` rewrites `<data>\console.json` owner-only with those mesh facts and drops the
-retired `url`/`token_file`/`allow_plaintext` members; running it without the mesh flags leaves an
-existing link untouched. It updates the service configuration but does not restart a running
-service, so restart `SummriseLaunch` and wait for `/health` to report the upgraded version before
-joining. Pass the machine's actual install, data and port from its service record; the broker pin
-is the broker's `--print-pin` value on vm2 (never print a token).
-
-The two canary nodes do not share one install root: 9VH is `C:\Program Files\Summrise` (data
-`C:\ProgramData\Summrise`, port 18080), while 84T is `E:\Program Files\Summrise` (data
-`C:\ProgramData\Summrise`). Never copy the example paths between them; read the paths from the
-running `SummriseLaunch` service (`Win32_Service.PathName`) and `<data>\device.port`.
-
-Before joining, record a read-only preflight: the node's `<data>\workspace-pin.json` and the host's
-workspace pin. If the node carries a **different** pinned workspace, STOP — 2.2.0 has no supported
-rebind for a pinned node, and the host's control fact is refused by a node pinned to another
-workspace. A node with no `workspace-pin.json` (legacy unpinned) adopts the host workspace from the
-host's control fact on first contact; record that it was unpinned. A legacy `console-token.json`
-that fails the 2.2.0 boot verification is a typed startup refusal: the installer's
-`--install-version` probe aborts before stopping the old service, so STOP and report it — do not
-delete or hand-edit the credential or the pin file.
-
-The same preflight checks the host workspace's device rows and channel-token hashes for both 9VH
-and 84T (compare hashes only; never print a token): a join needs the node's existing identity in
-the migrated registry. If 84T's 2.0.50 row/hash is missing, its join returns the typed
-`not_enrolled` refusal and there is **no in-band enrolment** in the v1 canary — STOP before
-touching 84T and record the gap; a re-enrol through `--enroll` needs an operator-issued one-time
-code on the host entry (fresh-device enrolment is deferred), and hand-editing the registry,
-credential or pin files is never allowed.
-
+The user flow, admin/recovery rules and error names are owned by [QUICKSTART.md](QUICKSTART.md) §2
+and [PRODUCT.md](PRODUCT.md); the hostless cutover (executed 2026-12-20, vm2 hub `role: node`,
+group `Local` 3/3) and its migration/rollback runbook are in
+[operations/hostless-migration-runbook.md](operations/hostless-migration-runbook.md). The
+2.2.1-era host-address join flow, the "Confirmed 2.2.0 canary scope" and the 2.2.0 pre-join runbook
+are historical records in [docs/history/2026-12-26-prior-state.md](history/2026-12-26-prior-state.md).
 ## The mesh broker's key: provisioning and rotation
 
 A client trusts the mesh broker by pinning its Ed25519 public key - there is no CA fallback. The
@@ -803,7 +597,7 @@ were pruned reports `since` instead of passing a partial day off as the whole da
 
 **What `/audit/source` reports.** `GET /audit/source` was the group host's audit read (the console
 J rows retired in T4b); it was a hub-entry route gated by an entry assertion cookie, and under the
-local-first design there is no operator sign-in or cookie. **Read path:** the page's Fleet → Activity
+local-first design there is no operator sign-in or cookie. **Read path:** the page's 群组 · 活动
 reads `GET /api/group/audit?limit=` (default 50, max 1000), which runs the host's `audit` group op
 over the group RPC and answers the page's audit window (`{window, lines, …}`; windows newest, day
 or range; the host op's default is 100, max 1000). The older host HTTP read routes (`/audit`,
@@ -856,14 +650,15 @@ the WAL is part of it.
 
 ## The group host (2.2.0 canary / rollback history; hostless supersedes)
 
-**Status (2026-12-19, after the 2.2.1 canary).** This section records the legacy host-based
-group and its rollback/history role. The **hostless group base** (Slices 1–5 + M1–M8/O8/O9/O10)
-merged at `5ef77ce9` shipped in the 2.2.1 canary, but the hostless migration/cutover (R-2/S5) was
-**not executed**: the 2.2.1 canary hub on vm2 runs in legacy host mode using the existing legacy
-host role and its 2.2.0 control store until the operator's hostless flag day. The **final UI/MCP
-direction** is shipped in that canary at code `211a5973` (candidate HEAD `d4eef5d6`; `main` at
-`339c84de`); acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN). The current
-door map is in [`mcp-endpoint.md`](mcp-endpoint.md).
+**Status (2026-12-26).** This section records the legacy host-based group and its rollback/history
+role. The **hostless group base** (Slices 1–5 + M1–M8/O8/O9/O10) merged at `5ef77ce9` and shipped in
+the 2.2.1 canary; the hostless migration/cutover (R-2/S5) was executed on 2026-12-20 — vm2 is a
+hostless hub (`role: node`), group `Local` 3/3 — and the hostless node is the current product path
+in 2.2.14. The legacy host role and its 2.2.0 control store remain only for rollback/history. The
+**final UI/MCP direction** shipped in the 2.2.1 canary at code `211a5973` (candidate HEAD
+`d4eef5d6`) and is carried through 2.2.14; the 2026-12-20 acceptance is signed **accepted canary,
+PARTIAL / WAIVED** (`R-3` NOT RUN). The current door map is in
+[`mcp-endpoint.md`](mcp-endpoint.md).
 
 **Retired by the 2026-12-17 local-first design:** the hub-entry operator page at `/` and `/app`,
 the `/next` login-code route, `POST /auth`, the two `HttpOnly` entry cookies, the entry assertion
@@ -1026,7 +821,7 @@ carries:
   trailing newline; no ownership or mode requirement.
 - **No operator sign-in credential.** The local page takes no token and sets no cookie. AI-client
   tokens — the install token for local `/mcp` (the file `<data>/token`) and a fleet token for group
-  `/mcp/all` (minted and revoked in Fleet → Access by a group admin) — never grant page admin
+  `/mcp/all` (minted and revoked in 接入与策略 by a group admin) — never grant page admin
   rights; group admin is a per-device role at the host. The old typed sign-in credential
   (`control.operator_token_file`, default `<data>/secrets/operator.token`, rendered by
   `install-hub.sh`; `bad_credential` on a missing/malformed/world-readable file) belongs to the
@@ -1229,144 +1024,44 @@ cargo test --offline --manifest-path device/Cargo.toml -p summrise-device revoca
 bash scripts/deploy/test-shell-tools.sh
 ```
 
-### Local page access (no sign-in)
-
-**Retired by the 2026-12-17 local-first design:** browser sign-in at the hub entry, `POST /auth`,
-`GET /next`, the `summrise_entry`/`summrise_entry_refresh` cookies, the typed operator token
-(`control.operator_token_file`), `--login-link` and `<control>/login.code`, `entry-sessions.json`,
-`<control>/refresh.json`, the page assertion consent (`POST /principal/assertion`) and the
-owner/member facts minted on exchange. The hub-entry page and public console origin are retired;
-there is no operator password, session cookie or login endpoint to steal, and no sign-in wall.
-
-What holds instead:
-
-- **The operator boundary is the local OS account.** The page is served on loopback
-  (`http://127.0.0.1:<device-port>/`) behind the loopback listener and the same-origin gate. There
-  is no operator-token input, no login route and no operator session cookie; a shared OS account is
-  a shared operator (design §3.1/§5.2).
-- **AI tokens are not page login.** The install token for local `/mcp` (the file `<data>/token`) and
-  a fleet token for group `/mcp/all` (minted and revoked in Fleet → Access by a group admin) are
-  AI-client credentials; they never grant page access or admin rights.
-- **Group administration is per-device.** The group host authorises a device by its group
-  membership and role over the private network; admin pairing is a one-time code issued by an
-  admin and redeemed on the target machine's group panel, not browser sign-in. The last-admin rule
-  is enforced at the host.
-- **Local calls vs group calls.** Local page calls audit at the local device; group calls audit at
-  the host and the target device.
-
-**Group backend (slice-2 baseline; hostless base merged at `5ef77ce9`, shipped in the 2.2.1 canary with the hostless cutover not executed):** the group control proxy routes (`/api/group/*`) are live on
-the local device; admin pairing redemption (`POST /api/group/pair/redeem`) and the page's group
-panel and Fleet reads work through them. The retired browser-session and refresh stores
-(`entry-sessions.json`, `<control>/refresh.json`) belong to the legacy entry mode, which is still
-in the tree; the group host still opens the legacy entry identity's refresh store at boot, but no
-page sign-in reads either store. Do not run `--login-link`, do not script `POST /auth` or
-`GET /next`, and do not treat `entry-sessions.json` or `<control>/refresh.json` as current
-operator state. The 2.2.0 canary has not been installed, so no joined-page run on real machines
-has happened yet.
-
-### Page browser gates
-
-**Proof: `gate-local.mjs`; final AI-operations legs recorded in the closeout acceptance.** The baseline local-origin real-browser gate is
-`npm run gate:local` in `device/console-page/web` (`scripts/gate-local.mjs`, committed with
-slice 1 and extended in slice 2; wired into `package.json` and CI's `console-web` job). It drives
-the committed `dist/index.html` in real Chromium behind a gate-owned loopback fixture, or a real
-local-role `summrise-device` with `--device-bin`, and records every request, refusal and raw MCP
-body. The slice-2 run passed all **eight fixture legs** on the final dist in 22.5 s: `local`
-(onboarding → Use this machine only → six Machine tabs → pty through `POST /api/local/mcp` → MCP
-access card → not-joined group panel → remembered route, with no login, cookie, `/fleet*` read or
-`console.saisi.online` request), `join` (Group address label; IP:port refused locally; valid
-address posts `{host_peer_id, code}`; joined panel shows the group address; one `aria-current` per
-nav group), `unreachable` (cached group facts + explicit error + Retry inside the bound; local
-Terminal still works; Retry recovers), `host-down` (boot from 200 `{joined:true,
-reachable:false}` cached facts, zero Fleet reads, Retry while down, focus-driven refresh),
-`fleet-error` (explicit error + Retry, never "Reading the fleet…" forever), `joined` (admin: chip,
-Fleet nav, group panel, four Fleet pages from `/api/group/*`, tokens and both MCP endpoints),
-`member` (Fleet and admin actions gated; pairing redeem: wrong code refused, valid code refreshes
-the role to admin; Leave available), and `group-remote` (a joined page selects the other group
-machine; its Terminal probe and Files `files.list` go through `/api/group/mcp`, and selecting this
-machine back reads through `/api/local/mcp` without repeating the remote read). `--only real` (a
-real local-role device) was run on Linux in slice 1 and was **not** rerun in slice 2; the `real`
-leg and a real joined-group browser run remain canary work. Evidence: `LOCAL_GATE_ROOT`
-(`/mnt/build/lanes24/lf-evidence/local-gate/` by default on the build host; the slice-2 run is in
-`/mnt/build/lanes24/lf-evidence/slice2-page/gate-local/` with `evidence.json` and 36 PNGs).
-
-**Old gates and screenshot tooling — removed.** `gate:browser`, `gate:device`, `gate:destructive`,
-`gate:flow`, `gate:motion`, the a11y/keyboard/perf/reading-order scripts and the old five-surface
-screenshot tooling were removed from `device/console-page/web/scripts/` in the 2026-12-17 cleanup;
-they targeted the retired sign-in page or the old five-surface page, are in git history only, and
-must not be resurrected. The current visual evidence is the fixture capture (20 PNGs at 1200×800
-and 760 narrow, under `/mnt/build/lanes24/lf-evidence/fixture/`) and the `gate-local` screenshots;
-the destination set and widths, and a replacement screenshot tool, still need to be wired into
-`docs/PRODUCT.md` rule 11.
-
-**Known open page checks (status doc):** the final Option D palette/token extension
-(`local.css`, `layoutContract.test.ts`, `tokens.rs`/`device/ui`), the final D contrast audit, the
-final AI-operations/Gate legs and refreshed screenshots, and the in-repo screenshot tool are in
-progress; baseline audit results (0 contrast failures across 18 states) do not prove the final
-page. See the status doc and the closeout acceptance checklist.
-
 
 ## Cutting a release
 
-**Current release status is [RELEASE.md](RELEASE.md).** As of 2026-12-19 the operator-directed
-**2.2.1 canary** (release commit `339c84de`, tag `v2.2.1`, release `489217009`, 22 assets, unsigned
-R1/D2, pointer advanced D3) is published and deployed to vm2 (legacy host mode) and 9VH/84T; the
-hostless group base (`5ef77ce9`) and final UI/MCP code (`211a5973`, candidate HEAD `d4eef5d6`) are
-included, but the hostless migration/cutover (R-2/S5) was **not** executed. Acceptance remains
-**PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN; the canary did not re-verify any row). The
-**2.2.0 canary** (`b4bf79e1`, release `487308970`) remains history with its mirror/assets for
-rollback; the 2.1.0 draft (`486080015`, tag `v2.1.0`) is held and obsolete and must not be
-published, finalized or deployed. No new release, tag, mirror/pointer move or deploy happens
-without the operator and the acceptance gates.
+**Current release status is [RELEASE.md](RELEASE.md).** `v2.2.14` is the published canary (tag
+`v2.2.14` = `1880701c`, release `498361205`, 22 assets, unsigned R1/D2, pointer `a2eb6761…`); the
+hub, 9VH and 84T run 2.2.14, the hostless cutover is live (vm2 `role: node`, group `Local` 3/3),
+and acceptance is signed **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN). Rollback assets are
+2.2.13 (with 2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained); the 2.1.0
+draft/tag is deleted and must not be published or deployed. No new release, tag, mirror/pointer
+move or deploy happens without the operator and the acceptance gates. Prior release records and the
+old 2.2.0 runtime notes are in
+[docs/history/2026-12-26-release-history.md](history/2026-12-26-release-history.md) and
+[docs/history/2026-12-26-prior-state.md](history/2026-12-26-prior-state.md).
 
-## 2.2.0 canary runtime notes (2026-12-18, temporary)
+## Local page access and browser gates
 
-The first 2.2.0 canary runs vm2 as the group host with 9VH/84T joined under group `Local`. The
-canonical record is `docs/design/2026-12-17-local-first-status.md` §2.2.2; evidence is
-`/mnt/build/lanes24/lf-evidence/2.2.0-acceptance/`. These are canary workarounds, not product
-features:
+The page is served only on this machine's loopback origin (`http://127.0.0.1:<device-port>/`)
+behind the loopback/same-origin gate; the local OS account is the operator boundary. There is no
+sign-in, operator token input, login route or session cookie. AI tokens (the install token for
+local `/mcp`, a fleet token for group `/mcp/all`) are AI-client credentials and never grant page
+access or admin rights; group administration is per-device from the signed group state.
 
-- **84T local mesh broker.** Windows broker built from the 2.2.0 tree (`cargo xwin`, sha256
-  `691161b3…`) at `C:\ProgramData\Summrise\broker`, identity `broker.key`, pin
-  `fe8fbed727555903e4da1552d932195fbede50cb7d41c4cdfc7755b2d62efb43`; scheduled task
-  `SummriseLocalBroker` (SYSTEM, AtStartup) binds `0.0.0.0:9443 --allow-public-bind`; firewall
-  rule `Summrise Local Broker 9443` allows 100.64.0.0/10 + 127.0.0.1. 84T and 9VH `console.json`
-  and the vm2 hub drop-in/workspace mesh record all point at it. Backups: `console.json.bak-20261218-localbroker`
-  on both Windows nodes; `/var/backups/summrise-hub-rebroker-20261218T060102Z/` and
-  `/var/backups/summrise-hub-stun-20261218T061231Z/` on vm2.
-- **Hub mesh candidate via oracle.** Hub drop-in has `--mesh-stun 100.79.21.110:3479`; oracle runs
-  `/home/ubuntu/mesh_stun.py` (advertises `100.79.21.110:45000`) and `mesh_proxy.py` (forwards to
-  the hub QUIC port in `/home/ubuntu/hub_mesh_target.txt`, currently `100.85.163.159:51774`).
-  **After any hub restart, update that target file to the new hub UDP listener port** (read it
-  from `ss -lunp | grep summrise-device` on vm2) and wait ~1 s; the broker candidate stays
-  `100.79.21.110:45000`. Logs: `/home/ubuntu/mesh_forward.log`.
-- **84T work MCP tunnel.** `C:\ProgramData\SummriseBridge\bridge.ps1` starts
-  `-R 127.0.0.1:18080:127.0.0.1:18080` to `zhengsaisi@10.10.61.83` (`Start-WorkMcpSsh` + watchdog;
-  backup `bridge.ps1.bak-20261218-work-mcp`, hash changed `43906a68…` → `6efaa5e7…`).
-  Work's `~/.dsh/profiles/web/cordis.patch.yml` uses `http://127.0.0.1:18080/mcp/all` with the
-  dedicated fleet token `work-dsh-mcp` (id `8ab7f27a…`; backup `cordis.patch.yml.bak-20261218-work-mcp`).
-  Existing 7738 forward and 7736/7735/7734 reverse forwards and nginx `bridge.conf` are unchanged.
-- **Known 2.2.0 defects.** `READ_BUDGET`/`HEARTBEAT_BUDGET` 2 s and `ACTION_BUDGET` 4 s are too
-  tight on DERP (occasional `reachable:false` cached read, join timeout, stale presence); upgraded
-  nodes report `last_version: 2.0.50`; a desktop launched before join keeps onboarding until
-  restarted; 84T Setup needed an Administrators ACL grant on `workspace\scp_mr17` and runs on
-  port 18080; O8: the local page `GET /` lacks `X-Frame-Options`, CSP `frame-ancestors 'none'` and
-  `Cache-Control: no-store`. Fix in 2.2.1; do not treat this topology as the 2.2.0 architecture.
-- **Local DSH profile (`ssh-ws`, 18081).** Pointed from the dead 9VH tunnel
-  `http://100.74.250.98:7736/mcp/all` to `http://127.0.0.1:7737/mcp/all` with the dedicated
-  `local-dsh-mcp` fleet token (backup `cordis.patch.yml.bak-20261218-local-mcp` beside the
-  profile). The running 18081 session needs a DSH reload/restart to pick it up.
+`npm run gate:local` in `device/console-page/web` is the local-origin real-browser gate (7 legs in
+the 2.2.14 release); CI's `console-web` job runs it after the page build. The current gate shape,
+evidence paths and the operator visual/a11y sign-off status (`R-6` NOT RUN) are owned by
+`AGENTS.md` and `PRODUCT.md`; the historical slice-2 page-access and gate details are in
+[docs/history/2026-12-26-prior-state.md](history/2026-12-26-prior-state.md).
 
 ## Where operations live
 
 | Operation | Document |
 |---|---|
-| final UI/MCP design (contract home; D11 rewrite, shipped in the 2.2.1 canary), closeout acceptance checklist | [design/2026-12-18-mcp-api.md](design/2026-12-18-mcp-api.md), [design/2026-12-19-final-ui-mcp-acceptance.md](design/2026-12-19-final-ui-mcp-acceptance.md) |
-| current state, the 2.2.1 canary record, landed/retired/open, canary boundaries, next steps | [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) |
+| final UI/MCP design (contract home; D11 rewrite; shipped in the 2.2.1 canary and carried through 2.2.14), historical 2.2.1 closeout acceptance checklist | [design/2026-12-18-mcp-api.md](design/2026-12-18-mcp-api.md), [design/2026-12-19-final-ui-mcp-acceptance.md](design/2026-12-19-final-ui-mcp-acceptance.md) |
+| current state (2.2.14 release block), what landed, open defects, known limits, canary boundaries, next steps | [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) |
 | the approved local-first page + group architecture; acceptance checklist | [design/2026-12-17-local-first-group-architecture.md](design/2026-12-17-local-first-group-architecture.md), [design/2026-12-17-local-first-acceptance.md](design/2026-12-17-local-first-acceptance.md) |
-| release status, 2.2.0 gates and the held 2.1.0 | [RELEASE.md](RELEASE.md) |
+| release status (2.2.14 current, rollback and acceptance boundary); prior release records | [RELEASE.md](RELEASE.md), [history/README.md](history/README.md) |
 | MCP client contract and the door map | [CONNECT-MCP.md](CONNECT-MCP.md), [mcp-endpoint.md](mcp-endpoint.md) |
-| hostless flag-day migration/rollback/offline-anchor runbook and acceptance checklist (slice 5; draft, not executed on the live canary) | [operations/hostless-migration-runbook.md](operations/hostless-migration-runbook.md), [design/2026-12-18-hostless-acceptance-checklist.md](design/2026-12-18-hostless-acceptance-checklist.md) |
+| hostless migration/rollback/offline-anchor runbook and design-time acceptance checklist (cutover executed 2026-12-20; kept as the operator record) | [operations/hostless-migration-runbook.md](operations/hostless-migration-runbook.md), [design/2026-12-18-hostless-acceptance-checklist.md](design/2026-12-18-hostless-acceptance-checklist.md) |
 | architecture, runtime map and repository layout | [ARCHITECTURE.md](ARCHITECTURE.md), [device/README.md](../device/README.md) |
 | the local page and shell | [device/desktop-electron/README.md](../device/desktop-electron/README.md), [landing/README.md](../landing/README.md) |
 | the device browser: pack, discovery, diagnostics | [operations/device-browser.md](operations/device-browser.md) |
@@ -1374,6 +1069,6 @@ features:
 | build-host maintenance | [MAINTENANCE.md](MAINTENANCE.md) |
 | versioned wire shapes | [PROTOCOL-REFERENCE.md](PROTOCOL-REFERENCE.md) |
 | the product UX rules (design rules, page shape, visual tests) | [PRODUCT.md](PRODUCT.md), [AGENTS.md](../AGENTS.md) |
-| 2.2.0 canary runtime workarounds/notes; full deployment/teardown/rollback runbook | §"2.2.0 canary runtime notes" above; full runbook **pending** |
+| prior release and prior-state records (2.2.13 and earlier), 2.2.0 canary runtime notes | [history/README.md](history/README.md) |
 | old designs, release notes, 2.1.0 release procedure and M6 deploy runbooks | git history only (removed in the 2026-12-17 cleanup) |
 | the documentation index and the current-versus-record rule | [README.md](README.md) |

@@ -88,7 +88,7 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 :: 2. open Summrise on this machine's local page: use it alone, or create/join a group
 ::    (no browser console and no public console origin; a join uses an invite link from an admin)
 :: 3. connect a client and begin a Task
-::    MCP access on the page (avatar menu; Fleet -> Access when joined): this machine's
+::    MCP access on the page (avatar menu; 接入与策略 when joined): this machine's
 ::    http://127.0.0.1:<port>/mcp with its install token; task.begin -> calls -> task.end.
 ::    A group's /mcp/all takes a fleet token and an explicit machine list.
 ```
@@ -117,20 +117,22 @@ page fixes. vm2 runs 2.2.14 `role: node`, oracle target `100.85.163.159:32789` �
 remains **accepted as canary, PARTIAL / WAIVED** (`R-3` NOT RUN; waivers in
 `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); 2.2.14 is a page/observation
 release, not a new acceptance round. Earlier records (`docs/design/2026-12-19-final-ui-mcp-acceptance.md`,
-`docs/design/2026-12-20-next-step-plan.md`, `docs/design/2026-12-20-data-layout.md`) remain as
-history where they differ. See [Release](docs/RELEASE.md),
+`docs/design/2026-12-20-next-step-plan.md`, `docs/design/2026-12-20-data-layout.md`) and the prior
+release blocks (2.2.13 and earlier) are kept as history in
+[docs/history/README.md](docs/history/README.md). See [Release](docs/RELEASE.md),
 [Operations](docs/OPERATIONS.md) and [Quick start](docs/QUICKSTART.md).
 
 ## Docs
 
 - **[Quick start](docs/QUICKSTART.md)** — install, use alone or join a group, first call, first plugin.
 - **[Product](docs/PRODUCT.md)** — what it is, the Task/Call model, the AI-operations page and the design rules.
-- **[Next-step plan and verification record](docs/design/2026-12-20-next-step-plan.md)** — hostless closeout, operation desktop, automation default, data layout and evidence.
+- **[Hardening plan (current working plan)](docs/design/2026-12-27-hardening-plan.md)** — safety, acceptance/pilot, current-truth convergence, reliability and productisation after 2.2.14.
 - **[Final MCP/UI design](docs/design/2026-12-18-mcp-api.md)** — Task API, events/connections, lean tools, approvals, observation, pause/takeover/handover, page direction.
-- **[Final acceptance checklist (closeout; PARTIAL / NOT RELEASABLE)](docs/design/2026-12-19-final-ui-mcp-acceptance.md)** — the 2.2.1 closeout rows; the 2.2.1 canary did not re-verify any row.
+- **[Acceptance records](docs/design/2026-12-19-final-ui-mcp-acceptance.md)** — the historical 2.2.1 closeout checklist (PARTIAL / NOT RELEASABLE); the 2026-12-20 acceptance is **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN).
+- **[History archive](docs/history/README.md)** — prior release records and prior-state blocks (2.2.13 and earlier) moved out of the living docs; historical, not current instructions.
 - **[Architecture](docs/ARCHITECTURE.md)** — the runtime's parts, the local page and the repository layout.
 - **[Operations](docs/OPERATIONS.md)** — build, test, install, update, onboard, release.
-- **[Release](docs/RELEASE.md)** — release truth: 2.2.1 canary plus the 2026-12-20 cutover/next-candidate record, acceptance boundary.
+- **[Release](docs/RELEASE.md)** — release truth: 2.2.14 current block, rollback assets, acceptance boundary and tooling/signing notes; prior release blocks in [docs/history](docs/history/README.md).
 - **[All documentation](docs/README.md)** — every living document, and the records kept as written.
 - **Public site:** <https://summrise.saisi.online>
 

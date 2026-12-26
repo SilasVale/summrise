@@ -1,0 +1,702 @@
+#!/usr/bin/env python3
+"""Prune large release-evidence intermediates after publication verification.
+
+Release evidence keeps the small, reviewable record: JSON, Markdown, text,
+logs, screenshots, checksums, metadata and scripts. The large intermediate
+copies (the downloaded workflow artifact zip, the draft release assets and the
+extracted release bundle) are only needed until the release is published and
+`verify-release` has passed; after that they are safe to prune.
+
+This tool classifies files under one or more evidence directories, prints a
+plan with exact byte counts, and deletes only the safe intermediates with
+`--apply`. `--dry-run` is the default. It never deletes JSON, Markdown, text,
+logs, screenshots, checksums, locks, metadata or scripts, and it refuses
+dangerous roots (the filesystem root, the home directory, the repository, the
+evidence collection root and system/temp roots).
+
+Usage:
+    tools/release/prune-evidence <evidence-dir> [<evidence-dir> ...]
+    tools/release/prune-evidence <evidence-dir> --apply
+    tools/release/prune-evidence <evidence-dir> --json
+    tools/release/prune-evidence --help
+
+Exit codes: 0 plan printed (or apply succeeded); 1 apply had deletion errors;
+2 bad usage or invalid/refused input.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import stat
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+DEFAULT_MIN_BYTES = 1024 * 1024  # 1 MiB
+
+# Never delete these extensions: they are the reviewable evidence record.
+PROTECTED_EXTS = {
+    ".json",
+    ".md",
+    ".txt",
+    ".log",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".svg",
+    ".sha256",
+    ".lock",
+    ".py",
+    ".sh",
+    ".mjs",
+    ".js",
+    ".ps1",
+    ".conf",
+    ".template",
+    ".pub",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".csv",
+    ".html",
+    ".css",
+    ".pdf",
+    ".xml",
+    ".out",
+    ".pid",
+    ".sum",
+    ".sums",
+    ".asc",
+    ".sig",
+    ".pem",
+    ".crt",
+    ".key",
+    ".gpg",
+    ".rst",
+    ".ini",
+    ".cfg",
+    ".env",
+    ".example",
+}
+
+# Compressed logs/metadata are still logs/metadata, not artifact copies.
+PROTECTED_COMPOUND_SUFFIXES = (
+    ".log.gz",
+    ".log.zip",
+    ".log.xz",
+    ".log.bz2",
+    ".json.gz",
+    ".json.zip",
+    ".md.gz",
+    ".txt.gz",
+    ".png.gz",
+    ".sha256.gz",
+)
+
+# Extensionless reports and metadata files that must survive.
+PROTECTED_NAMES = {
+    "SHA256SUMS",
+    "SHA256SUMS.txt",
+    "READY",
+    "CLOSEOUT",
+    "EVIDENCE",
+    "CHECKLIST",
+    "RELEASE-RUNBOOK",
+    "LICENSE",
+    "NOTICE",
+    "README",
+    "CHANGELOG",
+    "AUTHORS",
+}
+
+# Large binary artifact copies. A file with one of these extensions is pruned
+# only when it is at least --min-bytes (default 1 MiB).
+BINARY_ARTIFACT_EXTS = {
+    ".zip",
+    ".exe",
+    ".msi",
+    ".dmg",
+    ".pkg",
+    ".tar",
+    ".gz",
+    ".tgz",
+    ".bz2",
+    ".xz",
+    ".7z",
+    ".bin",
+    ".appimage",
+    ".deb",
+    ".rpm",
+    ".whl",
+    ".pyc",
+    ".pyo",
+    ".o",
+    ".a",
+    ".so",
+    ".dll",
+    ".pdb",
+    ".iso",
+    ".img",
+    ".vhd",
+    ".vhdx",
+}
+
+# Directories that hold release intermediates rather than the evidence record.
+INTERMEDIATE_DIRS = {
+    "draft",
+    "draft-assets",
+    "artifact-extracted",
+    "extracted",
+    "release-bundle",
+    "downloads",
+    "artifacts",
+}
+
+# Large files with these name prefixes are artifact copies even without a
+# binary extension (for example the extensionless Linux hub binary).
+ARTIFACT_NAME_PREFIXES = (
+    "workflow-artifact",
+    "SummriseRelease-",
+    "SummriseDesktop-",
+    "SummriseSetup-",
+    "summrise-",
+    "release-",
+)
+
+# Release-authority snapshots are metadata even when a file has no extension.
+PROTECTED_DIR_PREFIXES = ("release-authority",)
+
+
+class InputError(Exception):
+    """Invalid or refused input (exit code 2)."""
+
+
+@dataclass
+class Entry:
+    root: Path
+    path: Path
+    rel: str
+    size: int
+    action: str
+    category: str
+
+
+def human_bytes(n: int) -> str:
+    units = ("B", "KiB", "MiB", "GiB", "TiB")
+    value = float(n)
+    for unit in units:
+        if value < 1024 or unit == units[-1]:
+            if unit == "B":
+                return f"{int(value)} B"
+            return f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{n} B"
+
+
+def repo_root() -> Path:
+    # tools/release/prune-evidence -> repository root
+    return Path(__file__).resolve().parents[2]
+
+
+def protected_roots() -> list[tuple[Path, str]]:
+    home = Path.home().resolve()
+    repo = repo_root()
+    candidates = [
+        (Path("/"), "filesystem root"),
+        (home, "home directory"),
+        (repo, "repository root"),
+        (Path("/home"), "home parent"),
+        (Path("/mnt"), "mount root"),
+        (Path("/mnt/build"), "build root"),
+        (Path("/mnt/build/lanes24"), "lanes root"),
+        (Path("/mnt/build/lanes24/lf-evidence"), "evidence collection root"),
+        (home / "lf-evidence", "evidence collection root"),
+        (Path("/tmp"), "temp root"),
+        (Path("/var/tmp"), "temp root"),
+        (Path("/var"), "system root"),
+        (Path("/etc"), "system root"),
+        (Path("/usr"), "system root"),
+        (Path("/opt"), "system root"),
+        (Path("/root"), "system root"),
+        (Path("/boot"), "system root"),
+        (Path("/dev"), "system root"),
+        (Path("/proc"), "system root"),
+        (Path("/sys"), "system root"),
+    ]
+    seen: set[Path] = set()
+    out: list[tuple[Path, str]] = []
+    for path, label in candidates:
+        resolved = path.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        out.append((resolved, label))
+    return out
+
+
+def validate_root(raw: str) -> Path:
+    path = Path(raw).expanduser()
+    if not path.exists():
+        raise InputError(f"root does not exist: {raw}")
+    if not path.is_dir():
+        raise InputError(f"root is not a directory: {raw}")
+    resolved = path.resolve()
+
+    for part in resolved.parts:
+        if part.startswith(".") and part not in (".", ".."):
+            raise InputError(
+                f"refusing hidden root path: {raw} (resolved {resolved})"
+            )
+
+    for protected, label in protected_roots():
+        if resolved == protected:
+            raise InputError(
+                f"refusing dangerous root {raw} (resolved {resolved}): {label}"
+            )
+        if protected != Path("/") and protected.is_relative_to(resolved):
+            raise InputError(
+                f"refusing root {raw} (resolved {resolved}): "
+                f"ancestor of {label} ({protected})"
+            )
+
+    repo = repo_root()
+    if resolved == repo or resolved.is_relative_to(repo):
+        raise InputError(
+            f"refusing root inside the repository: {raw} (resolved {resolved})"
+        )
+
+    home = Path.home().resolve()
+    evidence_collection = home / "lf-evidence"
+    if (
+        resolved.is_relative_to(home)
+        and not resolved.is_relative_to(evidence_collection)
+        and "lf-evidence" not in resolved.parts
+    ):
+        raise InputError(
+            f"refusing root inside the home directory but outside an lf-evidence "
+            f"directory: {raw} (resolved {resolved})"
+        )
+
+    if resolved.name == "lf-evidence":
+        raise InputError(
+            f"refusing evidence collection root {raw}; "
+            "pass one release evidence directory"
+        )
+
+    lanes = Path("/mnt/build/lanes24").resolve()
+    lanes_evidence = Path("/mnt/build/lanes24/lf-evidence").resolve()
+    if resolved.is_relative_to(lanes) and not resolved.is_relative_to(lanes_evidence):
+        raise InputError(
+            f"refusing root under the lanes directory but outside the evidence "
+            f"collection: {raw} (resolved {resolved})"
+        )
+
+    return resolved
+
+
+def validate_roots(raw_roots: list[str]) -> list[tuple[str, Path]]:
+    roots: list[tuple[str, Path]] = []
+    seen: dict[Path, str] = {}
+    for raw in raw_roots:
+        resolved = validate_root(raw)
+        if resolved in seen:
+            raise InputError(
+                f"duplicate root: {raw} (same as {seen[resolved]}, resolved {resolved})"
+            )
+        seen[resolved] = raw
+        roots.append((raw, resolved))
+
+    for index, (raw_a, root_a) in enumerate(roots):
+        for raw_b, root_b in roots[index + 1 :]:
+            if root_a.is_relative_to(root_b) or root_b.is_relative_to(root_a):
+                raise InputError(f"overlapping roots: {raw_a} and {raw_b}")
+    return roots
+
+
+def is_protected(name: str) -> bool:
+    if name in PROTECTED_NAMES:
+        return True
+    lower = name.lower()
+    if any(lower.endswith(suffix) for suffix in PROTECTED_COMPOUND_SUFFIXES):
+        return True
+    return Path(name).suffix.lower() in PROTECTED_EXTS
+
+
+def classify(rel_parts: tuple[str, ...], size: int, min_bytes: int) -> tuple[str, str]:
+    """Return (action, category) for one file relative to the evidence root."""
+    name = rel_parts[-1]
+    dir_parts = rel_parts[:-1]
+
+    if "__pycache__" in rel_parts:
+        if is_protected(name):
+            return "keep", "protected"
+        return "prune", "pycache"
+
+    if any(part.startswith(prefix) for part in dir_parts for prefix in PROTECTED_DIR_PREFIXES):
+        return "keep", "protected"
+
+    if is_protected(name):
+        return "keep", "protected"
+
+    if size < min_bytes:
+        return "keep", "small"
+
+    if any(part in INTERMEDIATE_DIRS for part in dir_parts):
+        for part in dir_parts:
+            if part in ("draft", "draft-assets"):
+                return "prune", "draft-asset"
+            if part in ("artifact-extracted", "extracted", "release-bundle"):
+                return "prune", "extracted-bundle"
+            if part in ("downloads", "artifacts"):
+                return "prune", "downloaded-artifact"
+        return "prune", "large-binary"
+
+    if Path(name).suffix.lower() in BINARY_ARTIFACT_EXTS:
+        if len(rel_parts) == 1 or dir_parts[0] in ("downloads", "artifacts"):
+            return "prune", "downloaded-artifact"
+        return "prune", "large-binary"
+
+    if any(name.startswith(prefix) for prefix in ARTIFACT_NAME_PREFIXES):
+        return "prune", "downloaded-artifact"
+
+    return "keep", "other"
+
+
+def scan_root(root: Path, min_bytes: int) -> tuple[list[Entry], int]:
+    entries: list[Entry] = []
+    skipped_symlinks = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        current = Path(dirpath)
+        # Never descend through a symlinked directory.
+        dirnames[:] = [d for d in dirnames if not (current / d).is_symlink()]
+        for name in filenames:
+            path = current / name
+            if path.is_symlink():
+                skipped_symlinks += 1
+                continue
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            rel_parts = path.relative_to(root).parts
+            action, category = classify(rel_parts, info.st_size, min_bytes)
+            entries.append(
+                Entry(
+                    root=root,
+                    path=path,
+                    rel="/".join(rel_parts),
+                    size=info.st_size,
+                    action=action,
+                    category=category,
+                )
+            )
+    return entries, skipped_symlinks
+
+
+def prune_empty_dirs(root: Path) -> list[Path]:
+    removed: list[Path] = []
+    for dirpath, _dirnames, _filenames in os.walk(root, topdown=False, followlinks=False):
+        path = Path(dirpath)
+        if path == root or path.is_symlink():
+            continue
+        rel_parts = path.relative_to(root).parts
+        if not any(
+            part == "__pycache__" or part in INTERMEDIATE_DIRS for part in rel_parts
+        ):
+            continue
+        try:
+            if not any(path.iterdir()):
+                path.rmdir()
+                removed.append(path)
+        except OSError:
+            pass
+    return removed
+
+
+def apply_plan(entries: list[Entry], root: Path) -> tuple[list[Entry], list[Path], list[str]]:
+    deleted: list[Entry] = []
+    errors: list[str] = []
+    for entry in entries:
+        if entry.action != "prune":
+            continue
+        path = entry.path
+        if path.is_symlink():
+            errors.append(f"refusing to delete symlink: {path}")
+            continue
+        if is_protected(path.name):
+            errors.append(f"refusing to delete protected file: {path}")
+            continue
+        try:
+            path.unlink()
+            deleted.append(entry)
+        except OSError as exc:
+            errors.append(f"could not delete {path}: {exc}")
+    removed_dirs = prune_empty_dirs(root) if deleted else []
+    return deleted, removed_dirs, errors
+
+
+def summarize(entries: list[Entry], skipped_symlinks: int) -> dict:
+    total_bytes = sum(e.size for e in entries)
+    prune = [e for e in entries if e.action == "prune"]
+    keep = [e for e in entries if e.action == "keep"]
+    prune_bytes = sum(e.size for e in prune)
+    keep_bytes = sum(e.size for e in keep)
+
+    def by_category(items: list[Entry]) -> dict:
+        out: dict[str, dict[str, int]] = {}
+        for item in items:
+            bucket = out.setdefault(item.category, {"files": 0, "bytes": 0})
+            bucket["files"] += 1
+            bucket["bytes"] += item.size
+        return dict(sorted(out.items()))
+
+    return {
+        "files": len(entries),
+        "total_bytes": total_bytes,
+        "prune_files": len(prune),
+        "prune_bytes": prune_bytes,
+        "keep_files": len(keep),
+        "keep_bytes": keep_bytes,
+        "prune_by_category": by_category(prune),
+        "keep_by_category": by_category(keep),
+        "skipped_symlinks": skipped_symlinks,
+    }
+
+
+def print_text_report(
+    roots: list[tuple[str, Path]],
+    entries: list[Entry],
+    summary: dict,
+    apply: bool,
+    verbose: bool,
+    applied: dict | None,
+) -> None:
+    mode = "APPLY (deleting safe intermediates)" if apply else "DRY RUN (no files deleted; pass --apply to delete)"
+    print(f"prune-evidence: {mode}")
+    for raw, resolved in roots:
+        if str(resolved) != raw:
+            print(f"root: {raw} (resolved: {resolved})")
+        else:
+            print(f"root: {resolved}")
+
+    prune = sorted(
+        (e for e in entries if e.action == "prune"),
+        key=lambda e: (-e.size, str(e.root), e.rel),
+    )
+    if prune:
+        print("")
+        print("PRUNE PLAN")
+        for entry in prune:
+            display = f"{entry.root}/{entry.rel}" if len(roots) > 1 else entry.rel
+            print(
+                f"  {entry.size:>14,} B ({human_bytes(entry.size):>10})  "
+                f"{entry.category:<20}  {display}"
+            )
+    else:
+        print("")
+        print("PRUNE PLAN: no safe intermediates found")
+
+    if verbose:
+        keep = sorted(
+            (e for e in entries if e.action == "keep"),
+            key=lambda e: (-e.size, str(e.root), e.rel),
+        )
+        if keep:
+            print("")
+            print("KEPT FILES")
+            for entry in keep:
+                display = f"{entry.root}/{entry.rel}" if len(roots) > 1 else entry.rel
+                print(
+                    f"  {entry.size:>14,} B ({human_bytes(entry.size):>10})  "
+                    f"{entry.category:<20}  {display}"
+                )
+
+    print("")
+    print("SUMMARY")
+    print(f"  files scanned: {summary['files']:,}")
+    print(
+        f"  total bytes:   {summary['total_bytes']:,} B "
+        f"({human_bytes(summary['total_bytes'])})"
+    )
+    print(
+        f"  prune bytes:   {summary['prune_bytes']:,} B "
+        f"({human_bytes(summary['prune_bytes'])}) in {summary['prune_files']:,} files"
+    )
+    print(
+        f"  keep bytes:    {summary['keep_bytes']:,} B "
+        f"({human_bytes(summary['keep_bytes'])}) in {summary['keep_files']:,} files"
+    )
+    if summary["skipped_symlinks"]:
+        print(f"  skipped symlinks: {summary['skipped_symlinks']:,} (never followed or deleted)")
+
+    for label, key in (("prune", "prune_by_category"), ("keep", "keep_by_category")):
+        buckets = summary[key]
+        if not buckets:
+            continue
+        parts = [
+            f"{name} {bucket['files']} files / {bucket['bytes']:,} B"
+            for name, bucket in buckets.items()
+        ]
+        print(f"  {label} by category: " + "; ".join(parts))
+
+    if applied is not None:
+        print("")
+        print("APPLIED")
+        print(
+            f"  deleted {applied['deleted_files']:,} files, "
+            f"freed {applied['deleted_bytes']:,} B ({human_bytes(applied['deleted_bytes'])})"
+        )
+        if applied["removed_dirs"]:
+            print(f"  removed {len(applied['removed_dirs'])} empty directories")
+            for path in applied["removed_dirs"]:
+                print(f"    {path}")
+        if applied["errors"]:
+            print(f"  errors: {len(applied['errors'])}")
+            for error in applied["errors"]:
+                print(f"    {error}")
+
+
+def build_json_report(
+    roots: list[tuple[str, Path]],
+    entries: list[Entry],
+    summary: dict,
+    apply: bool,
+    applied: dict | None,
+    min_bytes: int,
+) -> dict:
+    prune = sorted(
+        (e for e in entries if e.action == "prune"),
+        key=lambda e: (-e.size, e.rel),
+    )
+    report = {
+        "mode": "apply" if apply else "dry-run",
+        "min_bytes": min_bytes,
+        "roots": [
+            {"given": raw, "resolved": str(resolved)} for raw, resolved in roots
+        ],
+        "prune": [
+            {
+                "root": str(entry.root),
+                "path": str(entry.path),
+                "rel": entry.rel,
+                "bytes": entry.size,
+                "category": entry.category,
+            }
+            for entry in prune
+        ],
+        "summary": summary,
+    }
+    if applied is not None:
+        report["applied"] = applied
+    return report
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="prune-evidence",
+        description=(
+            "Classify and prune large release-evidence intermediates. "
+            "Dry-run is the default; --apply deletes only safe intermediates."
+        ),
+    )
+    parser.add_argument(
+        "roots",
+        nargs="+",
+        metavar="EVIDENCE_DIR",
+        help="one or more release evidence directories",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the plan without deleting anything (default)",
+    )
+    mode.add_argument(
+        "--apply",
+        action="store_true",
+        help="delete the safe intermediates in the printed plan",
+    )
+    parser.add_argument(
+        "--min-bytes",
+        type=int,
+        default=DEFAULT_MIN_BYTES,
+        metavar="N",
+        help=f"minimum size for a binary artifact to be pruned (default {DEFAULT_MIN_BYTES})",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit the plan and summary as JSON",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="also list kept files in the text report",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    if args.min_bytes < 0:
+        print("prune-evidence: --min-bytes must be >= 0", file=sys.stderr)
+        return 2
+
+    try:
+        roots = validate_roots(args.roots)
+    except InputError as exc:
+        print(f"prune-evidence: {exc}", file=sys.stderr)
+        return 2
+
+    all_entries: list[Entry] = []
+    skipped_symlinks = 0
+    for _raw, resolved in roots:
+        entries, skipped = scan_root(resolved, args.min_bytes)
+        all_entries.extend(entries)
+        skipped_symlinks += skipped
+
+    summary = summarize(all_entries, skipped_symlinks)
+    applied: dict | None = None
+    exit_code = 0
+
+    if args.apply:
+        deleted: list[Entry] = []
+        removed_dirs: list[Path] = []
+        errors: list[str] = []
+        for _raw, resolved in roots:
+            root_entries = [e for e in all_entries if e.root == resolved]
+            root_deleted, root_removed, root_errors = apply_plan(root_entries, resolved)
+            deleted.extend(root_deleted)
+            removed_dirs.extend(root_removed)
+            errors.extend(root_errors)
+        applied = {
+            "deleted_files": len(deleted),
+            "deleted_bytes": sum(e.size for e in deleted),
+            "removed_dirs": [str(p) for p in removed_dirs],
+            "errors": errors,
+        }
+        if errors:
+            exit_code = 1
+
+    if args.json:
+        report = build_json_report(
+            roots, all_entries, summary, args.apply, applied, args.min_bytes
+        )
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print_text_report(
+            roots, all_entries, summary, args.apply, args.verbose, applied
+        )
+
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

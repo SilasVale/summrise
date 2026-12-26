@@ -14,7 +14,7 @@ as inline pages, and the AI-ops sidebar + stage for a client-supplied Task) and 
 (2/15 Option D: ink functional, orange brand/confirmation). A UI change that has not read it is a
 guess. The navigation shape is owned by `docs/design/2026-12-21-navigation-redesign.md`. The approved group architecture is
 `docs/design/2026-12-18-hostless-group-architecture.md`; the final UI/MCP design and contract home is
-`docs/design/2026-12-18-mcp-api.md` (D11 rewrite; final code commit `211a5973`; shipped in the 2.2.1 canary at `339c84de` and carried through 2.2.3 (`8bb34136`), 2.2.5 (`f91b2778`) and 2.2.6 (`5bdee32a`) into the 2.2.8 page-design completion canary (`39af0f04`), the 2.2.9 page follow-up canary (`8c22f4a1`), the 2.2.10 call-state label follow-up canary (`45834bde`), the 2.2.11 session-cap follow-up canary (`4dd82deb`), the 2.2.12 Activity-diagnostics/token-scope follow-up canary (`d11e9448`; 2.2.2 withdrawn) and the current 2.2.13 AI-call/desktop coordination canary (`32320d60`); acceptance was executed on 2026-12-20 and operator-signed as **accepted canary, PARTIAL / WAIVED** — see [docs/RELEASE.md](docs/RELEASE.md) and `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`). Both supersede the
+`docs/design/2026-12-18-mcp-api.md` (D11 rewrite; final code commit `211a5973`; shipped in the 2.2.1 canary at `339c84de` and carried through 2.2.3 (`8bb34136`), 2.2.5 (`f91b2778`) and 2.2.6 (`5bdee32a`) into the 2.2.8 page-design completion canary (`39af0f04`), the 2.2.9 page follow-up canary (`8c22f4a1`), the 2.2.10 call-state label follow-up canary (`45834bde`), the 2.2.11 session-cap follow-up canary (`4dd82deb`), the 2.2.12 Activity-diagnostics/token-scope follow-up canary (`d11e9448`; 2.2.2 withdrawn), the 2.2.13 AI-call/desktop coordination canary (`32320d60`) and the 2.2.14 read-only desktop workbench canary (`1880701c`); acceptance was executed on 2026-12-20 and operator-signed as **accepted canary, PARTIAL / WAIVED** — see [docs/RELEASE.md](docs/RELEASE.md) and `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`). Both supersede the
 hub-entry and public-console operator surface of the earlier capability-hub plan (removed from the
 tree; git history only). The build/run map is
 `docs/OPERATIONS.md`, not the README (the README is the product front page). This file carries only
@@ -44,64 +44,27 @@ on 2.2.14 `role: node`, oracle target `100.85.163.159:32789` → `100.85.163.159
 `<install>\data` preserved, desktop 5 and `previous=2.2.13`; cleanup 9VH task-4c718d6e44c83388-a9fb64-1 and 84T task-fe209fc2c119e368-fd6e83-1 paused+completed; running_after=[] on both; pre-2.2.14 hub
 backup `/var/backups/summrise-pre-2.2.14-20261226T115911Z`. Acceptance remains as signed on 2026-12-20: **accepted as canary, PARTIAL / WAIVED**
 (R-3 NOT RUN); 2.2.14 is a page/observation release, not a new R-1..R-6 round. Known residuals
-are in `docs/RELEASE.md`, the status doc and the 2.2.14 evidence. The 2.2.13 state below is prior
-history.
+are in `docs/RELEASE.md`, the status doc and the 2.2.14 evidence. Prior release state is in
+[docs/history/README.md](docs/history/README.md).
 
 **READ THE CURRENT STATUS FIRST.** [docs/design/2026-12-17-local-first-status.md](docs/design/2026-12-17-local-first-status.md)
-is the living handoff. Prior state (2026-12-25, v2.2.13): the hostless group base (`5ef77ce9`) was cut over on 2026-12-20 (vm2 is a
-hostless hub, role `node`; group `Local` 3/3 online), and **`v2.2.13` is the published release and
-live canary pointer** (source `main` `32320d608efe067eb1c7a6ec4b79b5b9c7b0b223`, tag `v2.2.13`, release `496540554`,
-source CI `51643461454`, installer `51650371113`; pointer `99b24d509751a7d4271cc0161dfa70a3bcfc3ba5dbe843a748cf68d8304e6d3f`, rollback
-**2.2.12** with 2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained; `verify-release`
-67 PASS / 0 FAIL, VERDICT=PASS). **2.2.13 is an AI-call/desktop coordination follow-up from the 2.2.12 live
-check of recent MCP calls as the desktop client displays them:** `runs.exec` stdout/stderr is decoded
-with the active Windows console output code page instead of `String::from_utf8_lossy` (CP936
-`NP系列`/PowerShell CLIXML no longer mojibake), shared by the recorded result, history previews,
-replay, `runs.status`/observe and the Run window; a running `runs.exec` is attributed to its task at
-accept time (`run:<id>` session before the call answers) and the capture threads publish decoded
-output to the live-run store while it runs, so `runs.status` and the desktop Run window follow the
-tail live; and a `server/discover` protocol-era probe on `/mcp/all` is answered `-32601` without a
-call/refusal row (ordinary unsupported methods still audited). **No MCP protocol/tool-profile
-change, group-state/data-layout migration, new dependency or DSH restart**; active tokens are
-unchanged. 2.2.12's Activity diagnostics/token-scope work, 2.2.11's session-cap 128 /
-automatic-task rotation / `Sessions N/128`, 2.2.10's call-state labels, 2.2.9's Run-window/AI-ops
-feed, 2.2.8's page-design completion and earlier page fixes are carried forward. **F4 fixed in
-2.2.5** and **F1 fixed in 2.2.4**; F2 test hardening; **F3 open follow-up** (Setup's upgrade probe
-cannot copy the live `chrome-profile` Cookies while the browser engine runs; upgrade with the
-browser engine stopped — done for 2.2.13). 9VH/84T run 2.2.13 with Windows data under
-`<install>\data`, `previous=2.2.12`; 84T's local broker is retired and the vm2 broker/relay +
-oracle STUN remain residual (S5.8 not met). Rollback is **2.2.12** (2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
-also retained); the pre-2.2.13 hub backup is retained at `/var/backups/summrise-pre-2.2.13-20261224T194640Z` (pre-2.2.12 backup at
-`/var/backups/summrise-pre-2.2.12-20261223T180310Z`, earlier backups also retained). Acceptance for
-`R-1`..`R-6` remains as signed on 2026-12-20: **accepted as canary, PARTIAL / WAIVED** — not a full
-PASS (R-3 NOT RUN; S5.2 pilot, R-5 scale and R-1 visual/serial waived; topology and lossy rollback
-residuals accepted); 2.2.13 is an AI-call/desktop coordination follow-up, not a new acceptance
-round. **Post-release cleanup:** the device-local cleanup task ended only auto tasks started at/after
-the rollout cutoff (9VH task-4c718d6e44c83388-907894-1 and 84T task-fe209fc2c119e368-2ffef2-1 paused+completed; running_after=[] on both); `/api/local/tasks` showed no leftover rollout task. Known
-residuals are in `docs/RELEASE.md`, the status doc and the 2.2.13 evidence: the decoder's code-page
-choice is a per-host heuristic (console output code page, else ANSI, else OEM) with lossy fallback
-for undecodable bytes; history byte counts remain raw stream lengths; the page does not move the
-rail destination on its own when a task produces a call; `last_used` untracked, Activity source
-carrying group-scope call rows only (群组/接入 buckets can be empty), memory timestamps, invite-link
-raw-code dependency, update-probe ambiguity, group RTT not exposed, unwired drawer `runsCount`,
-shared workbench/topbar contrast debt, Files/Runs window chrome in English, operator visual
-sign-off; plus 2.2.11's limits (closed sessions count toward the quota; a full auto task with a
-call in flight refuses rather than rotating; plan-bearing work should use an explicit task).
-Cleanup: old version dirs (keep 2.2.3/2.2.4), 9VH legacy firewall rules, 84T `E:\SummriseBroker`
-and the pre-2.2.4 hub backup were removed earlier; pre-2.2.6/2.2.7/2.2.8/2.2.9/2.2.10/2.2.11/2.2.12
-backups are retained. The final design and contract home is
+is the living handoff; [docs/RELEASE.md](docs/RELEASE.md) is release truth; [docs/README.md](docs/README.md)
+is the document index. Prior release and prior-state records (2.2.13 and earlier) are kept in
+[docs/history/README.md](docs/history/README.md). The final design and contract home is
 [docs/design/2026-12-18-mcp-api.md](docs/design/2026-12-18-mcp-api.md) (rewritten 2026-12-19 under
 operator decision D11); its closeout acceptance checklist is
 [docs/design/2026-12-19-final-ui-mcp-acceptance.md](docs/design/2026-12-19-final-ui-mcp-acceptance.md)
-(verdicts + evidence per row: local PASS/PARTIAL, `[R]` rows NOT RUN — separate gates, overall
-PARTIAL / NOT RELEASABLE). [docs/README.md](docs/README.md) is the document
-index: it lists the current documents; the old dated designs, superpowers plans/specs/reviews,
-per-release notes, the 2.1.0 release procedures and the M6 `deploy/` runbooks were removed from
-the tree in the 2026-12-17 cleanup and survive only in git history — they are not current
-instructions. In particular: the public console / hub-entry sign-in, the 2.1.0 draft (`486080015`,
-tag `v2.1.0`, held and obsolete), and the M6 nginx/private-HTTP cutover are retired or held; do not
-follow old docs or old code paths for them. `console.saisi.online` is now only a static
-release-artifacts origin (`/installers/...`; `/` and `/health` return 404), not a product surface.
+(a historical 2.2.1 closeout record: local PASS/PARTIAL, `[R]` rows NOT RUN — separate gates,
+overall PARTIAL / NOT RELEASABLE). The later 2026-12-20 acceptance is signed **accepted canary,
+PARTIAL / WAIVED** (`R-3` NOT RUN); 2.2.14 is a page/observation release, not a new `R-1`..`R-6`
+round. [docs/README.md](docs/README.md) lists the current documents and the history archive; the old
+dated designs, superpowers plans/specs/reviews, per-release notes, the 2.1.0 release procedures and
+the M6 `deploy/` runbooks were removed from the tree in the 2026-12-17 cleanup and survive only in
+git history — they are not current instructions. In particular: the public console / hub-entry
+sign-in, the 2.1.0 draft (`486080015`, tag `v2.1.0`, held and obsolete), and the M6
+nginx/private-HTTP cutover are retired or held; do not follow old docs or old code paths for them.
+`console.saisi.online` is now only a static release-artifacts origin (`/installers/...`; `/` and
+`/health` return 404), not a product surface.
 
 
 **THE REPOSITORY IS WRITTEN IN ENGLISH** — commits, comments, docs. **TALKING TO THE OPERATOR IS IN CHINESE.**
@@ -181,16 +144,19 @@ rejects the dark tile and the legacy sunrise/terracotta palette. It runs in CI's
 - `npm run gate:local` in `device/console-page/web` (the script is
   `device/console-page/web/scripts/gate-local.mjs`) — the **local-origin real-browser gate** for the
   landed local-first page:
-  onboarding → Use this machine only → AI 工作台 (idle Dock, live task, windows, Mission Control) →
-  本机 工具/机器 pages → 群组 overview/machines/activity (joined) → 接入与策略 (always; inline page,
-  never a sheet) → local-tools right drawer → remote read-only 本机 page → narrow window/390 rail,
-  with no login, cookie, public origin or `/fleet*` reads on the local leg. It needs the built
+  onboarding → Use this machine only → AI 工作台 (the 2.2.14 read-only desktop workbench: idle
+  Dock, live task, main Run/Browser/Terminal window, live strip, execution film, 窗口总览,
+  failure/disconnect/idle states) → 本机 工具/机器 pages → 群组 overview/machines/activity (joined)
+  → 接入与策略 (always; inline page, never a sheet) → local-tools right drawer → remote read-only
+  本机 page → narrow window/390 rail, with no login, cookie, public origin or `/fleet*` reads on
+  the local leg. It needs the built
   `dist/index.html` and a Chromium, runs against a fixture backend; CI's `console-web` job runs it
   after the page build. The optional `--device-bin <summrise-device>` real-device leg boots a real
   local-role device and drives the same page against it (run on Linux in slice 1; not part of the CI
-  command). The fixture run now has six legs (`local, ai, layout, access, remote, en`); the
-  real-process `device/device/tests/group_e2e.rs` proves the group path end to end. The navigation
-  redesign's evidence is in
+  command). The fixture run has seven legs (`local, ai, states, layout, access, remote, en`), all
+  seven passed in 2.2.14; the real-process `device/device/tests/group_e2e.rs` proves the group path
+  end to end. The 2.2.14 evidence is in `/mnt/build/lanes24/lf-evidence/2.2.14-release/`; the
+  navigation redesign's evidence is in
   `/mnt/build/lanes24/lf-evidence/nav-redesign-20261221/` (its EVIDENCE.md and `gate-full/`); earlier
   runs remain in `/mnt/build/lanes24/lf-evidence/slice2-page/`,
   `/mnt/build/lanes24/lf-evidence/slice1-final/` and `lf-evidence/local-gate/`.
@@ -235,7 +201,7 @@ Control, or the old topbar pause/approval/group/Local chips, that is the pre-2.2
 
 **THE PAGE'S SHAPE IS ONE LOCAL PAGE — LABELLED RAIL + INLINE PAGES + AI-OPS WORKSPACE (NAVIGATION REDESIGN, 2026-12-21; FEATURE `95336984`; PAGE DESIGN COMPLETED IN v2.2.8, 2026-12-22).** One left rail, one page, one topbar; no page-like overlays. The rail has four labelled destinations: **AI 工作台**, **本机**, **群组** (only while joined) and **接入与策略**. It is 68px at desktop, icon-only 56/48/44 at ≤1000/≤860/≤620; the brand and machine selector live in the topbar, not the rail; there is no `…` menu, gear, Mission Control entry or shortcut hint. **本机** is an inline page with **工具** (real tool catalogue with search/count, plugins with inspect/logs, editable memory through `memory.*` with confirmation) and **机器** (status/update/network/recent-operations cards, update check with the 5 s settle rule, app restart, host facts with data dir/page URL, protected processes and confirmed kill) tabs; **群组** is an inline page with **总览/机器/活动** tabs rendered by `DGroupPages` over the real read-only group reads (invite link only from raw code+hints; `/api/group/audit` currently carries direct-MCP call rows only, so 群组/接入 activity buckets can be empty); **接入与策略** is an inline page, always available (`#access`; `#fleet/access` redirects) and reuses `DAccess` in page mode; a remote group machine's 本机 page is a read-only notice. **AI 工作台** keeps the **AI-ops sidebar (320px)** — a workspace pane, not a destination: tasks, plan/steps, Call action cards (a flat feed lists newest first and follows the top; a plan keeps planned step order and lists unplanned calls newest-first), approval cards (`允许一次` / `拒绝`), pause, `接手操作`, handback/end, recent tasks and AI clients — and the **display stage** with Browser/Terminal/Run windows, window strip, Dock, Mission Control and follow; Terminal/Screen/Files/Runs are its windows and local tools. The local-tools drawer is a right-side 900px drawer; only it, Mission Control, approvals/end dialogs, menus and the group panel remain overlays. The topbar carries the machine breadcrumb, the Task chip (`任务 / <title>`), pending chip (`等待确认 N`), status, live chip (`AI 正在操作` / `AI 已暂停` / `AI 已断开` / `只读观察`), pause (`暂停`/`恢复`), the group chip and the avatar menu. There is no second navigation rail, no mobile bottom bar and no separate Ops tree. The page is the **Option D AI-operations workbench** (English default with a 中/EN switch; Chinese chrome keeps technical nouns): coherent chrome with technical nouns preserved (`Browser`, `Terminal`, `Files`, `Runs`, `Local`, `Group`, tool names); white ground `#ffffff`; **ink `#121214`/`#121318` is the functional accent**; orange `#e8590c` is brand and confirmation only (`等待确认`, `允许一次` `#c2410c` white text, pending badge); small semantic colours only with text labels; no blue functional accent, no blue-purple stage; neutral silver/white glass stage; monochrome Dock; no dark mode. Observation windows are labelled `只读观察 · 终端会话 #1` / `浏览器会话` and have no editable cursor/input; after takeover the handed-over window is interactive (`你已接手`). No-task state: `当前没有 AI 任务` + recent tasks + `查看接入方式`; the Dock opens local Terminal/Screen/Files/Runs. Onboarding is one card with three choices — `Use this machine only`, `Create a group`, `Join a group`; while local there is no 群组 rail entry, and joining later is via the account menu's `群组面板` and onboarding. There is no sign-in page, no operator token input or session cookie, no public console origin, no second navigation rail, no mobile bottom bar and no separate Ops tree. The navigation design record (routes, page scope, deviations: editable memory, remote read-only notice, real-data-only machine cards, audit source limits) is `docs/design/2026-12-21-navigation-redesign.md`; the 2.2.8 page-design completion's evidence is `/mnt/build/lanes24/lf-evidence/page-design-optimization-20261222/` (its EVIDENCE.md and AUDIT.md plus `gate-full/`); the exact widths and breakpoints live in `device/console-page/web/src/local/local.css`, `d.css`, `dNavPages.css`, `dMachinePages.css` and the components under `device/console-page/web/src/local/` (the retained legacy hub-mode/legacy styling lives in `device/console-page/web/src/app.css` and `device/console-page/web/src/Rail.tsx`) — do not restate the numbers here; re-read the local files before relying on this paragraph. Exactly one `aria-current="page"` marks the active rail destination (the workbench's window strip is a tablist and never uses it); `gate:local` asserts this strictly.
 
-**THE HOSTLESS GROUP BASE IS MERGED AND CUT OVER; THE FINAL UI/MCP LAYER IS LANDED — FUNCTIONAL CODE `211a5973`, CANDIDATE HEAD `d4eef5d6` (CLIPPY-CLEAN; SHIPPED IN 2.2.1, NOW 2.2.13; ACCEPTED AS CANARY — PARTIAL / WAIVED).** The approved hostless group (Slices 1–5 + M1–M8/O8/O9/O10) was merged into `main` at `5ef77ce9` on 2026-12-19 and shipped in the 2.2.1 canary; the hostless migration/cutover (R-2/S5) was executed on 2026-12-20 (vm2 hub `role: node`, group `Local` 3/3, hostless ledger/fence live). `v2.2.13` is the current canary release (`32320d60`, tag `v2.2.13`, release `496540554`, source CI `51643461454`, installer `51650371113`: AI-call/desktop coordination — decode run output, live Run follow, quiet protocol probe; 9VH/84T on 2.2.13 with `<install>\data`; 84T local broker retired, vm2 broker/relay + oracle STUN residual). The 2.2.12 Activity-diagnostics/token-scope release (`d11e9448`, tag `v2.2.12`, release `495004146`, source CI `51394587038`, installer `51394601863`) is retained as the rollback; the session-cap work described in this paragraph was the prior `v2.2.11` release (`4dd82deb`, tag `v2.2.11`, release `492442036`, source CI `50992982969`, installer `50992983226`; session cap 32→128, automatic-task rotation on a full auto task, `session_limit` in task status/list/events, AI-ops `Sessions N/128` counter with near/full guidance and end entry), retained as prior-prior; `v2.2.10` is retained as the prior call-state-label release (executed failures show Failed, approval denials stay Denied, pause refusals stay Refused) and `v2.2.9` (page follow-up `8c22f4a1`: one Run tab per execution, compact Run tabs, honest running-call note, newest-first flat AI-ops feed with top follow)/`v2.2.8` (page-design completion `2c9b694a` + doc-gate fix `39af0f04`)/`v2.2.7`/`v2.2.6`/`v2.2.5`/`v2.2.4` are also retained (2.2.2 was withdrawn after its real 9VH upgrade exposed the pointer-ACL bug). The 2026-12-20 `R-1`..`R-6` acceptance execution and the operator's sign-off (accepted as canary, PARTIAL / WAIVED; R-3 NOT RUN; S5.2 pilot, R-5 scale and R-1 visual/serial waived; F3 open follow-up) are in `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; [docs/design/2026-12-18-hostless-acceptance-checklist.md](docs/design/2026-12-18-hostless-acceptance-checklist.md) remains the design-time checklist. The final UI/MCP direction — Task API, one Task language (`txn` never visible to AI or page; no legacy aliases/old-client compatibility), lean AI profiles (core 38 tools default; full adds 22 management on Access; `txn.*` never advertised and refused at call time on AI doors; no `browser.cast` to AI; AI-door-only image blocks/caps with `/mcp/all` 1 MiB frame ceilings; page/legacy raw), approvals on the target local page (policy, `允许一次`/`拒绝`, TTL, cancel on disconnect), read-only observation (local SSE pushed by source events; group `observe.follow` mesh stream), pause/takeover/handback/end (target-local-page only; group pages read-only), events/connections first-class with **no polling and no heartbeat** (one `/events` SSE for the page; local page presence from active `/events` connections; `ai_detached` + `AI 已断开` on stateful disconnect; 30-min idle expiry only last-resort cleanup + capacity eviction; `/mcp/all` stateless-between-calls limit honest) and the Option D Chinese AI-operations page (English default with 中/EN switch in 2.2.3) — is at functional final code commit `211a5973`, candidate HEAD `d4eef5d6` (workspace clippy-clean, lint-only/non-behavioral; on top of `d00589e1`/`affa17ea`; shipped in 2.2.1 at `339c84de` and carried into 2.2.3 at `8bb34136`; clippy 62→0; clean-tree gates: functional `211a5973` 2717 passed / 0 failed / 1 ignored, candidate HEAD `d4eef5d6` `gates/final-gate/device-full-clippy.log`; monolith baseline `d00589e1`, observe/mod.rs 2026→cap 2030 after clippy rewrite; reviews signed at `211a5973`, `d4eef5d6` lint-only revalidated by the gate). Acceptance was executed on 2026-12-20 and the operator signed off as **accepted canary, PARTIAL / WAIVED** (not a full PASS; R-3 NOT RUN; waivers/known issues in the report); see [docs/RELEASE.md](docs/RELEASE.md), the status doc and the acceptance report. The legacy hub-entry page/runtime, its old-mode tests and the `check-no-console` allowlist exemptions are still retained; retiring them is a follow-up. The legacy host role and its 2.2.0 control store are no longer what vm2 serves; the hostless node is the product path.
+**THE HOSTLESS GROUP BASE IS MERGED AND CUT OVER; THE FINAL UI/MCP LAYER IS LANDED — FUNCTIONAL CODE `211a5973`, CANDIDATE HEAD `d4eef5d6` (CLIPPY-CLEAN; SHIPPED IN 2.2.1, NOW 2.2.14; ACCEPTED AS CANARY — PARTIAL / WAIVED).** The approved hostless group (Slices 1–5 + M1–M8/O8/O9/O10) was merged into `main` at `5ef77ce9` on 2026-12-19 and shipped in the 2.2.1 canary; the hostless migration/cutover (R-2/S5) was executed on 2026-12-20 (vm2 hub `role: node`, group `Local` 3/3, hostless ledger/fence live) and is current in 2.2.14. The final UI/MCP layer — Task API, one Task language (`txn` never visible to AI or page; no legacy aliases/old-client compatibility), lean AI profiles (core 38 tools default; full adds 22 management on Access; `txn.*` never advertised and refused at call time on AI doors; no `browser.cast` to AI; AI-door-only image blocks/caps with `/mcp/all` 1 MiB frame ceilings; page/legacy raw), approvals on the target local page (policy, TTL, cancel on disconnect; the 2.2.14 workbench renders no approval control), read-only observation (local SSE pushed by source events; group `observe.follow` mesh stream), pause/takeover/handback/end (local-page channels; the 2.2.14 workbench renders no such control; group pages read-only), events/connections first-class with **no polling and no heartbeat** (one `/events` SSE for the page; local page presence from active `/events` connections; `ai_detached` + `AI 已断开` on stateful disconnect; 30-min idle expiry only last-resort cleanup + capacity eviction; `/mcp/all` stateless-between-calls limit honest) and the Option D AI-operations page (English default with a 中/EN switch since 2.2.3; the 2.2.14 AI 工作台 body is the read-only desktop workbench) — shipped in the 2.2.1 canary and is carried through 2.2.14. Acceptance was executed on 2026-12-20 and the operator signed off as **accepted canary, PARTIAL / WAIVED** (not a full PASS; `R-3` NOT RUN; waivers/known issues in the report); see [docs/RELEASE.md](docs/RELEASE.md), the status doc and `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; [docs/design/2026-12-18-hostless-acceptance-checklist.md](docs/design/2026-12-18-hostless-acceptance-checklist.md) remains the design-time checklist. The legacy hub-entry page/runtime, its old-mode tests and the `check-no-console` allowlist exemptions are still retained; retiring them is a follow-up. The legacy host role and its 2.2.0 control store are no longer what vm2 serves; the hostless node is the product path. Release-by-release records (2.2.1–2.2.13) are preserved in [docs/history/2026-12-26-prior-state.md](docs/history/2026-12-26-prior-state.md) and [docs/history/2026-12-26-release-history.md](docs/history/2026-12-26-release-history.md).
 
 
 **NO LOGIN, NO OPERATOR TOKEN, NO COOKIE, NO PUBLIC CONSOLE.** The page is served only on this

@@ -1,0 +1,515 @@
+#!/usr/bin/env python3
+"""Validate and render release current-state facts from closeout-values.json.
+
+The 2.2.14/2.2.15 closeout scripts read a `closeout-values.json` file and
+hard-code the current-state prose into the living docs. This helper extracts
+the reusable part: it validates the values (required keys, 40-hex source SHA,
+8-hex short SHA, 64-hex pointer and previous pointer, ISO-8601 UTC publication
+date with an optional CST parenthetical, numeric release/CI ids, host:port
+oracle targets and CST rollout windows) and prints a compact Markdown or JSON
+summary that a closeout can paste.
+
+It never edits docs. `--check FILE` compares the rendered block with the text
+between `<!-- BEGIN CURRENT-STATE -->` and `<!-- END CURRENT-STATE -->` in FILE
+and exits 1 on a mismatch.
+
+Usage:
+    tools/release/current-state <closeout-values.json>
+    tools/release/current-state <closeout-values.json> --format json
+    tools/release/current-state <closeout-values.json> --check docs/RELEASE.md
+    tools/release/current-state --help
+
+Exit codes: 0 valid (and --check matched); 1 validation errors or --check
+mismatch; 2 bad usage or unreadable input.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import difflib
+import json
+import re
+import sys
+from pathlib import Path
+
+REQUIRED_KEYS = (
+    "source_sha",
+    "source_short",
+    "release_id",
+    "published",
+    "source_ci",
+    "source_ci_result",
+    "installer_ci",
+    "installer_ci_result",
+    "pointer",
+    "pointer_prev",
+    "pointer_bytes",
+    "verify_result",
+    "backup",
+    "oracle_before",
+    "oracle_after",
+    "rollout_9vh",
+    "rollout_84t",
+    "cleanup",
+    "page_tests",
+    "device_tests",
+    "gate_result",
+    "live_verify",
+)
+
+NUMERIC_KEYS = ("release_id", "source_ci", "installer_ci", "pointer_bytes")
+OPTIONAL_KEYS = (
+    "version",
+    "rollback",
+    "tag",
+    "release_url",
+    "acceptance",
+    "evidence_root",
+    "notes",
+)
+
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+HEX8 = re.compile(r"^[0-9a-f]{8}$")
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+NUMERIC = re.compile(r"^[0-9]+$")
+VERSION = re.compile(r"^\d+\.\d+\.\d+$")
+TAG = re.compile(r"^v\d+\.\d+\.\d+$")
+HOSTPORT = re.compile(r"^(\[[0-9a-fA-F:]+\]|[^\s:]+):(\d+)$")
+PUBLISHED = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)"
+    r"(?: \(([0-9]{2}:[0-9]{2}:[0-9]{2}) CST (\d{4}-\d{2}-\d{2})\))?$"
+)
+ROLLOUT = re.compile(
+    r"^(\d{2}:\d{2}:\d{2})[–-](\d{2}:\d{2}:\d{2}) (CST|UTC)$"
+)
+BACKUP_TIMESTAMP = re.compile(r"-\d{8}T\d{6}Z$")
+BACKUP_VERSION = re.compile(r"summrise-pre-(\d+\.\d+\.\d+)-")
+
+BEGIN_MARKER = re.compile(r"<!--\s*BEGIN CURRENT-STATE\s*-->")
+END_MARKER = re.compile(r"<!--\s*END CURRENT-STATE\s*-->")
+
+
+class InputError(Exception):
+    """Bad usage or unreadable input (exit code 2)."""
+
+
+def is_placeholder(value: str) -> bool:
+    text = value.strip()
+    return (
+        text == ""
+        or text.startswith("<")
+        or "TBD" in text
+        or "TODO" in text
+    )
+
+
+def validate_published(value: str) -> str | None:
+    match = PUBLISHED.match(value)
+    if not match:
+        return (
+            "published must be 'YYYY-MM-DDTHH:MM:SSZ' or "
+            "'YYYY-MM-DDTHH:MM:SSZ (HH:MM:SS CST YYYY-MM-DD)'"
+        )
+    utc_text, cst_time, cst_date = match.groups()
+    try:
+        utc = dt.datetime.strptime(utc_text, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=dt.timezone.utc
+        )
+    except ValueError:
+        return "published UTC timestamp is not a valid date/time"
+    if cst_time is not None:
+        try:
+            dt.datetime.strptime(f"{cst_date} {cst_time}", "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return "published CST timestamp is not a valid date/time"
+        expected = utc.astimezone(dt.timezone(dt.timedelta(hours=8)))
+        if (
+            expected.strftime("%Y-%m-%d") != cst_date
+            or expected.strftime("%H:%M:%S") != cst_time
+        ):
+            return (
+                "published CST parenthetical does not match UTC+8 "
+                f"(expected {expected.strftime('%Y-%m-%d %H:%M:%S')} CST)"
+            )
+    return None
+
+
+def validate_rollout(value: str) -> str | None:
+    match = ROLLOUT.match(value)
+    if not match:
+        return "rollout must be 'HH:MM:SS–HH:MM:SS CST' (en dash or hyphen)"
+    start_text, end_text, _zone = match.groups()
+    try:
+        start = dt.datetime.strptime(start_text, "%H:%M:%S")
+        end = dt.datetime.strptime(end_text, "%H:%M:%S")
+    except ValueError:
+        return "rollout time is not a valid HH:MM:SS"
+    if end < start:
+        return "rollout end time is before start time"
+    return None
+
+
+def validate_hostport(value: str) -> str | None:
+    match = HOSTPORT.match(value)
+    if not match:
+        return "must be host:port"
+    _host, port_text = match.groups()
+    port = int(port_text)
+    if not 1 <= port <= 65535:
+        return "port must be 1..65535"
+    return None
+
+
+def validate_backup(value: str) -> str | None:
+    if not value.startswith("/"):
+        return "backup must be an absolute path"
+    if "/summrise-pre-" in value and not BACKUP_TIMESTAMP.search(value):
+        return "backup timestamp must end in -YYYYMMDDTHHMMSSZ"
+    return None
+
+
+def check_shape(key: str, value: str) -> str | None:
+    if key == "source_sha":
+        return None if HEX40.match(value) else "must be 40 lowercase hex characters"
+    if key == "source_short":
+        return None if HEX8.match(value) else "must be 8 lowercase hex characters"
+    if key in ("pointer", "pointer_prev"):
+        return None if HEX64.match(value) else "must be 64 lowercase hex characters"
+    if key in NUMERIC_KEYS:
+        if not NUMERIC.match(value):
+            return "must be a non-negative integer"
+        if key == "pointer_bytes" and int(value) <= 0:
+            return "must be greater than zero"
+        return None
+    if key == "published":
+        return validate_published(value)
+    if key == "backup":
+        return validate_backup(value)
+    if key in ("oracle_before", "oracle_after"):
+        return validate_hostport(value)
+    if key in ("rollout_9vh", "rollout_84t"):
+        return validate_rollout(value)
+    return None
+
+
+def validate(data: object) -> tuple[dict | None, list[str]]:
+    errors: list[str] = []
+    if not isinstance(data, dict):
+        return None, ["closeout values must be a JSON object"]
+
+    normalized: dict = {}
+    for key in REQUIRED_KEYS:
+        if key not in data:
+            errors.append(f"missing required key: {key}")
+            continue
+        value = data[key]
+        if key in NUMERIC_KEYS:
+            if isinstance(value, bool) or not isinstance(value, (str, int)):
+                errors.append(f"{key}: must be a number or numeric string")
+                continue
+            value = str(value)
+        elif not isinstance(value, str):
+            errors.append(f"{key}: must be a string")
+            continue
+        if is_placeholder(value):
+            errors.append(f"{key}: placeholder or empty value")
+            continue
+        normalized[key] = value
+
+    for key, value in normalized.items():
+        problem = check_shape(key, value)
+        if problem:
+            errors.append(f"{key}: {problem}")
+
+    if "source_sha" in normalized and "source_short" in normalized:
+        if normalized["source_short"] != normalized["source_sha"][:8]:
+            errors.append(
+                "source_short: must equal the first 8 hex characters of source_sha"
+            )
+
+    for key in OPTIONAL_KEYS:
+        if key not in data:
+            continue
+        value = data[key]
+        if key == "notes":
+            if isinstance(value, str):
+                if is_placeholder(value):
+                    errors.append(f"{key}: placeholder or empty value")
+                else:
+                    normalized[key] = value
+            elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+                if not value or any(is_placeholder(item) for item in value):
+                    errors.append(f"{key}: placeholder or empty value")
+                else:
+                    normalized[key] = value
+            else:
+                errors.append(f"{key}: must be a string or a list of strings")
+            continue
+        if not isinstance(value, str):
+            errors.append(f"{key}: must be a string")
+            continue
+        if is_placeholder(value):
+            errors.append(f"{key}: placeholder or empty value")
+            continue
+        if key in ("version", "rollback") and not VERSION.match(value):
+            errors.append(f"{key}: must be MAJOR.MINOR.PATCH")
+            continue
+        if key == "tag" and not TAG.match(value):
+            errors.append(f"{key}: must look like vMAJOR.MINOR.PATCH")
+            continue
+        if key == "release_url" and not value.startswith("https://"):
+            errors.append(f"{key}: must start with https://")
+            continue
+        normalized[key] = value
+
+    backup_match = BACKUP_VERSION.search(normalized.get("backup", ""))
+    if (
+        backup_match
+        and "version" in normalized
+        and backup_match.group(1) != normalized["version"]
+    ):
+        errors.append(
+            f"backup: version {backup_match.group(1)} does not match version "
+            f"{normalized['version']}"
+        )
+
+    if errors:
+        return None, errors
+
+    version = normalized.get("version")
+    if version is None:
+        match = BACKUP_VERSION.search(normalized.get("backup", ""))
+        if match:
+            version = match.group(1)
+    if version is not None:
+        normalized["version"] = version
+    if "tag" not in normalized and version is not None:
+        normalized["tag"] = f"v{version}"
+
+    return normalized, []
+
+
+def render_markdown(values: dict) -> str:
+    version = values.get("version")
+    lines: list[str] = []
+    lines.append(f"### Current state — v{version}" if version else "### Current state")
+    lines.append("")
+
+    release_bits = []
+    if version:
+        release_bits.append(f"`v{version}`")
+    if values.get("tag"):
+        release_bits.append(f"tag `{values['tag']}`")
+    release_bits.append(f"GitHub release `{values['release_id']}`")
+    release_bits.append(f"published `{values['published']}`")
+    if values.get("release_url"):
+        release_bits.append(f"<{values['release_url']}>")
+    lines.append("- **Release:** " + ", ".join(release_bits))
+
+    lines.append(
+        f"- **Source:** `main` `{values['source_sha']}` "
+        f"(short `{values['source_short']}`)"
+    )
+    lines.append(
+        f"- **CI:** source `{values['source_ci']}` — {values['source_ci_result']}; "
+        f"installer `{values['installer_ci']}` — {values['installer_ci_result']}"
+    )
+
+    pointer = (
+        f"- **Pointer:** `{values['pointer']}` ({values['pointer_bytes']} B; "
+        f"previous `{values['pointer_prev']}`)"
+    )
+    if values.get("rollback"):
+        pointer += f"; rollback `{values['rollback']}`"
+    lines.append(pointer)
+
+    lines.append(f"- **Verify:** {values['verify_result']}")
+    lines.append(
+        f"- **Rollout:** hub oracle `{values['oracle_before']}` → "
+        f"`{values['oracle_after']}`; 9VH `{values['rollout_9vh']}`; "
+        f"84T `{values['rollout_84t']}`; backup `{values['backup']}`"
+    )
+    lines.append(f"- **Cleanup:** {values['cleanup']}")
+    lines.append(
+        f"- **Tests:** page {values['page_tests']}; device {values['device_tests']}; "
+        f"gate {values['gate_result']}"
+    )
+    lines.append(f"- **Live verify:** {values['live_verify']}")
+
+    if values.get("acceptance"):
+        lines.append(f"- **Acceptance:** {values['acceptance']}")
+    if values.get("evidence_root"):
+        lines.append(f"- **Evidence:** `{values['evidence_root']}`")
+    if values.get("notes"):
+        notes = values["notes"]
+        if isinstance(notes, str):
+            notes = [notes]
+        lines.append("- **Notes:** " + "; ".join(notes))
+
+    return "\n".join(lines) + "\n"
+
+
+def render_json(values: dict) -> str:
+    out = {
+        "version": values.get("version"),
+        "rollback": values.get("rollback"),
+        "tag": values.get("tag"),
+        "release_url": values.get("release_url"),
+        "source_sha": values["source_sha"],
+        "source_short": values["source_short"],
+        "release_id": values["release_id"],
+        "published": values["published"],
+        "source_ci": values["source_ci"],
+        "source_ci_result": values["source_ci_result"],
+        "installer_ci": values["installer_ci"],
+        "installer_ci_result": values["installer_ci_result"],
+        "pointer": values["pointer"],
+        "pointer_prev": values["pointer_prev"],
+        "pointer_bytes": values["pointer_bytes"],
+        "verify_result": values["verify_result"],
+        "backup": values["backup"],
+        "oracle_before": values["oracle_before"],
+        "oracle_after": values["oracle_after"],
+        "rollout_9vh": values["rollout_9vh"],
+        "rollout_84t": values["rollout_84t"],
+        "cleanup": values["cleanup"],
+        "page_tests": values["page_tests"],
+        "device_tests": values["device_tests"],
+        "gate_result": values["gate_result"],
+        "live_verify": values["live_verify"],
+    }
+    for key in ("acceptance", "evidence_root", "notes"):
+        if key in values:
+            out[key] = values[key]
+    return json.dumps(out, indent=2, ensure_ascii=False) + "\n"
+
+
+def normalize_block(text: str) -> str:
+    lines = [
+        line.rstrip()
+        for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    ]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines) + "\n"
+
+
+def extract_block(text: str) -> str:
+    begins = list(BEGIN_MARKER.finditer(text))
+    ends = list(END_MARKER.finditer(text))
+    if not begins and not ends:
+        raise InputError(
+            "no CURRENT-STATE marker block found "
+            "(expected <!-- BEGIN CURRENT-STATE --> ... <!-- END CURRENT-STATE -->)"
+        )
+    if len(begins) != 1 or len(ends) != 1:
+        raise InputError(
+            "expected exactly one CURRENT-STATE marker block, found "
+            f"{len(begins)} begin and {len(ends)} end markers"
+        )
+    begin, end = begins[0], ends[0]
+    if end.start() < begin.end():
+        raise InputError("CURRENT-STATE END marker appears before BEGIN marker")
+    return text[begin.end() : end.start()]
+
+
+def check_file(path: Path, rendered: str) -> int:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"current-state: cannot read {path}: {exc}", file=sys.stderr)
+        return 2
+    try:
+        actual = extract_block(text)
+    except InputError as exc:
+        print(f"current-state: {path}: {exc}", file=sys.stderr)
+        return 2
+
+    expected = normalize_block(rendered)
+    found = normalize_block(actual)
+    if expected == found:
+        print(f"current-state: OK: {path} matches the rendered block")
+        return 0
+
+    diff = difflib.unified_diff(
+        expected.splitlines(),
+        found.splitlines(),
+        fromfile="rendered",
+        tofile=str(path),
+        lineterm="",
+    )
+    print(f"current-state: MISMATCH: {path}", file=sys.stderr)
+    for line in diff:
+        print(line, file=sys.stderr)
+    return 1
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="current-state",
+        description=(
+            "Validate closeout-values.json and render a compact release "
+            "current-state summary. Never edits docs."
+        ),
+    )
+    parser.add_argument(
+        "values",
+        metavar="CLOSEOUT_VALUES_JSON",
+        help="path to a closeout-values.json-like file",
+    )
+    parser.add_argument(
+        "--format",
+        choices=("markdown", "json"),
+        default="markdown",
+        help="output format (default markdown)",
+    )
+    parser.add_argument(
+        "--check",
+        metavar="FILE",
+        help=(
+            "compare the rendered block with the text between "
+            "<!-- BEGIN CURRENT-STATE --> and <!-- END CURRENT-STATE --> in FILE"
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    values_path = Path(args.values)
+    try:
+        raw = values_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"current-state: cannot read {values_path}: {exc}", file=sys.stderr)
+        return 2
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        print(f"current-state: {values_path}: invalid JSON: {exc}", file=sys.stderr)
+        return 2
+
+    values, errors = validate(data)
+    if errors:
+        print(
+            f"current-state: {values_path}: {len(errors)} validation error(s):",
+            file=sys.stderr,
+        )
+        for error in errors:
+            print(f"  - {error}", file=sys.stderr)
+        return 1
+
+    assert values is not None
+    rendered = render_markdown(values) if args.format == "markdown" else render_json(values)
+
+    if args.check:
+        return check_file(Path(args.check), rendered)
+
+    sys.stdout.write(rendered)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
