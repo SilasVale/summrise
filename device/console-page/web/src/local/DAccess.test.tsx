@@ -416,7 +416,11 @@ describe("DAccess: confirmation policy warning for the approval-less workbench",
     ]) {
       expect(text, needle).toContain(needle);
     }
-    // The editor stays functional for compatibility: changing the draft still enables Save.
+    // The editor stays functional for compatibility: changing the draft still enables Save. The
+    // warning can paint a tick before the editor's ask-tool picker (the W6->W5 warning is in the
+    // read block above the editor), so wait for the picker before clicking it — CI caught a
+    // fireEvent.click on null when the test raced the editor render.
+    await waitFor(() => expect(document.querySelector('[data-lf-policy-tool="host.restart"] input')).toBeTruthy());
     fireEvent.click(document.querySelector('[data-lf-policy-tool="host.restart"] input')!);
     expect((document.querySelector("[data-lf-policy-save]") as HTMLButtonElement).disabled).toBe(false);
   });
