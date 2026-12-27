@@ -77,6 +77,9 @@ runs `powershell … -File start-desktop.ps1`, and exposes them through wasm. Th
 - **Caller/plugin-supplied programs.** `plugin-host` runs an operator-installed manifest command;
   the example plugin (`examples/plugins/hello/plugin.json:5`) uses PowerShell. The example should
   become a native plugin; the capability remains operator-supplied code.
+- **Electron OS UI helpers.** `shell.openPath`/`shell.openExternal` open Explorer or Settings on
+  a user action (`desktop-electron/src/main.ts:867,1079`); they are OS UI, not command
+  dependencies, and can be removed if strict independence is wanted.
 - **Bundled, not external.** Electron 45 (Chromium + Node), `summrise-helper.exe`, and the
   pinned Chromium pack are shipped by us. Removing them would replace a product capability, not
   remove an OS dependency. The pack stays bundled (~225 MB exe, ~129 MB zip).
@@ -199,9 +202,9 @@ actions where the device process may exit in flight.
   the ops path plus its arguments. A matching task is left alone **including a disabled one**
   (intentional stop remains possible); a missing or stale action is rewritten. The old
   `"<install>\repair.cmd"` action is stale and is replaced on install or at the next start.
-- Health (`host.facts.repair_task`) reads the task through Task Scheduler COM
-  (`State`, last run time/result, next run time), keeps the same JSON shape, cache windows and
-  "unreadable omits the section" rule. No PowerShell starts and no localized text is parsed.
+- Health (`host.facts.repair_task`) reads the task through Task Scheduler COM (last run
+  time/result, next run time), keeps the same JSON shape, cache windows and "unreadable omits
+  the section" rule. No PowerShell starts and no localized text is parsed.
 - The installer extracts `summrise-ops.exe` before registering the task, as it wrote
   `repair.cmd` before registering it today; the safety net is live before the stop/hand-off.
   Upgrade must account for the runner file being in use by a firing task (versioned runner or
