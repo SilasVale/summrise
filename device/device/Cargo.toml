@@ -105,6 +105,7 @@ rustls-pemfile = "2"
 # request arrives on. It is the same crate the broker and relay binaries ship from, so a device and
 # the services it meets speak one implementation of the wire.
 summrise-mesh = { path = "../mesh" }
+summrise-ops = { path = "../ops" }
 summrise-release = { path = "../release" }
 tokio = { version = "1", features = [
     "rt-multi-thread",

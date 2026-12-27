@@ -11,6 +11,9 @@ ed25519-dalek = "3"
 # The operator `--apply` path reads the device's rollback memory from `state.json`, whose shape
 # `summrise-core` owns; the launcher does not get a second definition of the document.
 summrise-core = { path = "../core" }
+# The native Task Scheduler operations (repair task, health) share `summrise-ops` with the
+# installer and the device, so no layer starts a command host or a scheduling utility.
+summrise-ops = { path = "../ops" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

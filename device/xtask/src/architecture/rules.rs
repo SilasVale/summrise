@@ -42,6 +42,9 @@ pub(crate) const RULES: &[(&str, &[PermissionSpec])] = &[
     ("summrise-kiln", &[perm("summrise-plugin-sdk")]),
     ("summrise-winsec", &[]),
     ("summrise-winsys", &[]),
+    // The native Windows operations crate: Task Scheduler, SCM, certificate stores, WinTrust,
+    // ACLs, processes, WinHTTP. It names no workspace crate; the device and the launcher call it.
+    ("summrise-ops", &[]),
     ("summrise-ui", &[]),
     // The checks binary: a host tool over the whole tree. It names no
     // workspace crate, and nothing may name it — it is run, never linked
@@ -58,7 +61,11 @@ pub(crate) const RULES: &[(&str, &[PermissionSpec])] = &[
     ),
     (
         "summrise-launch",
-        &[perm("summrise-core"), perm("summrise-winsec")],
+        &[
+            perm("summrise-core"),
+            perm("summrise-winsec"),
+            perm("summrise-ops"),
+        ],
     ),
     (
         "summrise-device",
@@ -75,6 +82,7 @@ pub(crate) const RULES: &[(&str, &[PermissionSpec])] = &[
             perm("summrise-ui"),
             perm("summrise-winsec"),
             perm("summrise-winsys"),
+            perm("summrise-ops"),
             perm("portable-pty"),
             perm_kinds("summrise-launch", &["dev"]),
         ],

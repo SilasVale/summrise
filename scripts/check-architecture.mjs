@@ -75,6 +75,9 @@ const RULES = {
   // The lower leaves. They name no workspace crate; an edge out of one is an inversion.
   "summrise-winsec": { mayUse: [] },
   "summrise-winsys": { mayUse: [] },
+  // The native Windows operations crate: Task Scheduler, SCM, certificate stores, WinTrust,
+  // ACLs, processes and WinHTTP. A leaf the device and the launcher call; it names no workspace crate.
+  "summrise-ops": { mayUse: [] },
   "summrise-ui": { mayUse: [] },
   // The checks binary: a host tool over the whole tree. It names no workspace crate,
   // and nothing may name it — it is run, never linked (Slice 4 ports this table into
@@ -94,7 +97,7 @@ const RULES = {
   // The supervisor. It names no surface: a supervisor that imports the app it starts is the upward
   // edge this gate exists to forbid. It runs the device by path and argv, not by type.
   "summrise-launch": {
-    mayUse: ["summrise-core", "summrise-winsec"]
+    mayUse: ["summrise-core", "summrise-winsec", "summrise-ops"]
   },
 
   // The app. Its own manifest declares all of these: the bus and core below it, the shared tokens,
@@ -122,6 +125,7 @@ const RULES = {
       "summrise-ui",
       "summrise-winsec",
       "summrise-winsys",
+      "summrise-ops",
       "portable-pty",
       { name: "summrise-launch", kinds: ["dev"] }
     ]
@@ -432,6 +436,7 @@ function runSelfTest(rules) {
     ["summrise-release", "summrise-launch", "dev"],
     ["summrise-launch", "summrise-core"],
     ["summrise-launch", "summrise-winsec"],
+    ["summrise-launch", "summrise-ops"],
     ["summrise-device", "summrise-bus"],
     ["summrise-device", "summrise-console-page"],
     ["summrise-device", "summrise-control"],
@@ -443,6 +448,7 @@ function runSelfTest(rules) {
     ["summrise-device", "summrise-ui"],
     ["summrise-device", "summrise-winsec"],
     ["summrise-device", "summrise-winsys"],
+    ["summrise-device", "summrise-ops"],
     ["summrise-device", "portable-pty"],
     ["summrise-device", "summrise-launch", "dev"],
     ["summrise-console-page", "summrise-ui", "dev"],

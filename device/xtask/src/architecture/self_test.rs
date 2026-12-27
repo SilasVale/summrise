@@ -6,7 +6,7 @@ use std::io::Write;
 use super::{check_graph, describe, CompiledRule, Edge, Graph, Violation};
 
 pub(crate) fn self_test_edges() -> Vec<Edge> {
-    let rows: [(&str, &str, Option<&str>); 22] = [
+    let rows: [(&str, &str, Option<&str>); 24] = [
         ("summrise-bus", "summrise-core", None),
         ("summrise-plugin-host", "summrise-bus", None),
         ("summrise-plugin-host", "summrise-core", None),
@@ -15,6 +15,7 @@ pub(crate) fn self_test_edges() -> Vec<Edge> {
         ("summrise-release", "summrise-launch", Some("dev")),
         ("summrise-launch", "summrise-core", None),
         ("summrise-launch", "summrise-winsec", None),
+        ("summrise-launch", "summrise-ops", None),
         ("summrise-device", "summrise-bus", None),
         ("summrise-device", "summrise-console-page", None),
         ("summrise-device", "summrise-core", None),
@@ -25,6 +26,7 @@ pub(crate) fn self_test_edges() -> Vec<Edge> {
         ("summrise-device", "summrise-ui", None),
         ("summrise-device", "summrise-winsec", None),
         ("summrise-device", "summrise-winsys", None),
+        ("summrise-device", "summrise-ops", None),
         ("summrise-device", "portable-pty", None),
         ("summrise-device", "summrise-launch", Some("dev")),
         ("summrise-console-page", "summrise-ui", Some("dev")),

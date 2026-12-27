@@ -13,9 +13,9 @@ const USAGE_LINE: &str =
 const SELF_TEST_LINE: &str =
     "self-test: ok \u{2014} clean graph accepted (exit 0); core -> bus rejected (exit 1)\n";
 const OK_LINE: &str =
-    "architecture: ok \u{2014} 21 workspace packages, 4 workspace dependency edges, 0 upward\n";
+    "architecture: ok \u{2014} 22 workspace packages, 6 workspace dependency edges, 0 upward\n";
 
-const ALL_PACKAGES: [&str; 21] = [
+const ALL_PACKAGES: [&str; 22] = [
     "summrise-core",
     "summrise-protocol",
     "summrise-record",
@@ -25,6 +25,7 @@ const ALL_PACKAGES: [&str; 21] = [
     "summrise-kiln",
     "summrise-winsec",
     "summrise-winsys",
+    "summrise-ops",
     "summrise-ui",
     "summrise-xtask",
     "portable-pty",
@@ -82,9 +83,9 @@ fn pkg(name: &str, deps: Vec<serde_json::Value>) -> serde_json::Value {
 }
 
 /// A clean 22-package metadata document: every RULES crate present, a few
-/// allowed edges (bus->core twice, mesh->core, release->core, plus the
-/// dev-only release->launch), and a registry dep from core that happens to
-/// share a workspace crate's name (must not become an edge).
+/// allowed edges (bus->core twice, mesh->core, release->core, the dev-only
+/// release->launch, launch->ops and device->ops), and a registry dep from core
+/// that happens to share a workspace crate's name (must not become an edge).
 fn good_metadata() -> serde_json::Value {
     let packages: Vec<serde_json::Value> = ALL_PACKAGES
         .iter()
@@ -106,6 +107,8 @@ fn good_metadata() -> serde_json::Value {
                     dep("summrise-core", None, None),
                     dep("summrise-launch", Some("dev"), None),
                 ],
+                "summrise-launch" => vec![dep("summrise-ops", None, None)],
+                "summrise-device" => vec![dep("summrise-ops", None, None)],
                 _ => vec![],
             };
             pkg(name, deps)

@@ -6,7 +6,7 @@ The current product architecture is the 2026-12-17 local-first page and self-hos
 ([design](../docs/design/2026-12-17-local-first-group-architecture.md)); what is landed, paused or
 broken is in the [status document](../docs/design/2026-12-17-local-first-status.md).
 
-The workspace has twenty members (`device/Cargo.toml`), six of which own decisions and files:
+The workspace has twenty-two members (`device/Cargo.toml`), six of which own decisions and files:
 
 | crate | what it owns | what it may write |
 |---|---|---|
@@ -22,6 +22,9 @@ and its change feed), `console-page` (the embedded static page role), `plugin-ho
 subsystem), `kiln` (remote compile), `helper` (`summrise-helper.exe`, the Electron-owned native
 child), `desktop-electron` (the Electron desktop shell: local-page window, native Windows titlebar,
 minimal tray, helper host, browser sessions), `ui` (the design tokens), `winsec` and `winsys` (the Windows platform),
+`ops` (`summrise-ops.exe` and the `summrise_ops` library: the native Windows operations — Task Scheduler COM,
+SCM services, certificate/WinTrust, ACLs, processes, WinHTTP — shared by the installer, the launcher and the
+device; it names no workspace crate),
 `summrise-shell-policy` and `summrise-url-policy` (Rust decisions compiled to committed wasm and
 consumed by `device/desktop-electron`; their Rust tests are the decisions' record), and `xtask`
 (the build and contract commands).
