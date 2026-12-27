@@ -151,10 +151,15 @@ sign_file() {
     [[ -n "$authenticode_signer" ]] || return 0
     case "$(basename "$authenticode_signer")" in
         signtool*)
+            # Git Bash rewrites `/fd`, `/f`, `/tr`... as POSIX paths for a native exe; turn that off
+            # for signtool and hand it Windows-form paths.
+            local file_win sign_pfx_win
+            file_win="$(win_path "$file")"
+            sign_pfx_win="$(win_path "$sign_pfx")"
             if [[ -n "$sign_password" ]]; then
-                "$authenticode_signer" sign /fd sha256 /f "$sign_pfx" /p "$sign_password" /tr "$sign_timestamp" /td sha256 "$file"
+                MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$authenticode_signer" sign /fd sha256 /f "$sign_pfx_win" /p "$sign_password" /tr "$sign_timestamp" /td sha256 "$file_win"
             else
-                "$authenticode_signer" sign /fd sha256 /f "$sign_pfx" /tr "$sign_timestamp" /td sha256 "$file"
+                MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$authenticode_signer" sign /fd sha256 /f "$sign_pfx_win" /tr "$sign_timestamp" /td sha256 "$file_win"
             fi
             ;;
         osslsigncode)

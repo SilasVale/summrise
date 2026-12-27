@@ -301,16 +301,21 @@ jobs:
           sdk_bin="$(ls -d '/c/Program Files (x86)/Windows Kits/10/bin/'*/x64 2>/dev/null | sort -V | tail -1 || true)"
           if [ -n "$sdk_bin" ]; then export PATH="$sdk_bin:$PATH"; fi
           command -v signtool >/dev/null 2>&1 || command -v signtool.exe >/dev/null 2>&1 || { echo "::error::signtool.exe not found under Windows Kits or PATH"; exit 1; }
+          # Git Bash rewrites `/f`, `/fd`, `/tr`... as POSIX paths for a native exe; turn that off
+          # for signtool and hand it explicit Windows-form paths.
+          export MSYS_NO_PATHCONV=1
+          export MSYS2_ARG_CONV_EXCL='*'
           pfx="$RUNNER_TEMP/signing.pfx"
           printf '%s' "$PFX_BASE64" | base64 -d > "$pfx"
+          pfx_win="$(cygpath -w "$pfx")"
           exes=()
           for exe in summrise-launch summrise-device summrise-helper; do
-            exes+=("device/target/release/$exe.exe")
+            exes+=("$(cygpath -w "$PWD/device/target/release/$exe.exe")")
           done
           # P1: the Electron image is signed AFTER pe-face (never before it).
-          exes+=("$DESKTOP_DIR/SummriseDesktop.exe")
+          exes+=("$(cygpath -w "$DESKTOP_DIR/SummriseDesktop.exe")")
           for path in "${exes[@]}"; do
-            signtool sign /f "$pfx" /p "$PFX_PASSWORD" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 \
+            signtool sign /f "$pfx_win" /p "$PFX_PASSWORD" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 \
               "$path"
           done
           rm -f "$pfx"
@@ -490,10 +495,16 @@ jobs:
           sdk_bin="$(ls -d '/c/Program Files (x86)/Windows Kits/10/bin/'*/x64 2>/dev/null | sort -V | tail -1 || true)"
           if [ -n "$sdk_bin" ]; then export PATH="$sdk_bin:$PATH"; fi
           command -v signtool >/dev/null 2>&1 || command -v signtool.exe >/dev/null 2>&1 || { echo "::error::signtool.exe not found under Windows Kits or PATH"; exit 1; }
+          # Git Bash rewrites `/f`, `/fd`, `/tr`... as POSIX paths for a native exe; turn that off
+          # for signtool and hand it explicit Windows-form paths.
+          export MSYS_NO_PATHCONV=1
+          export MSYS2_ARG_CONV_EXCL='*'
           pfx="$RUNNER_TEMP/signing.pfx"
           printf '%s' "$PFX_BASE64" | base64 -d > "$pfx"
-          signtool sign /f "$pfx" /p "$PFX_PASSWORD" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 \
-            "device/installer/SummriseSetup-$VERSION-$CHANNEL.exe"
+          pfx_win="$(cygpath -w "$pfx")"
+          setup_win="$(cygpath -w "$PWD/device/installer/SummriseSetup-$VERSION-$CHANNEL.exe")"
+          signtool sign /f "$pfx_win" /p "$PFX_PASSWORD" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 \
+            "$setup_win"
           rm -f "$pfx"
 
       # E2a internal-trust verification: the same two secrets that sign must prove that every
