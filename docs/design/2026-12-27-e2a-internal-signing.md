@@ -52,11 +52,16 @@ release window closes, not in git. The PFX and password are stored as the reposi
    Electron exe, with `signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256`.
 2. `sign the installer, when a certificate is configured` signs the Setup.
 3. `verify the internal-trust signatures, when a certificate is configured` (new in v2.2.16) imports
-   the committed root into `Cert:\CurrentUser\Root` and `Cert:\CurrentUser\TrustedPublisher` on the
-   ephemeral runner, then runs `signtool verify /pa /all /v` and `Get-AuthenticodeSignature` on the
-   seven signed files: launch, device, helper, ops, the bootstrap bridge, the Electron exe and the
-   Setup. The job fails if any artifact is missing, unsigned, untrusted, or signed by a subject
-   other than `Summrise Internal Code Signing`.
+   the committed root into `Cert:\LocalMachine\Root` on the elevated ephemeral runner (a new
+   anchor in the user `Root` store waits for a confirmation window that CI cannot answer — the
+   step stalled there in installer runs `52079004442` and `52096446472` — while the machine store
+   import is silent), then runs `signtool verify /pa /all /v` and reads the embedded signer
+   certificate on the seven signed files: launch, device, helper, ops, the bootstrap bridge, the
+   Electron exe and the Setup. The job fails if any artifact is missing, unsigned, untrusted, or
+   signed by a subject other than `Summrise Internal Code Signing`. The step is bounded to 20
+   minutes and the Windows job to 90; the signer subject is read from the file's certificate table
+   instead of `Get-AuthenticodeSignature`, which re-verifies the whole 200 MB installer and can
+   take minutes per file on a runner.
 4. The no-certificate branch is preserved: with `WINDOWS_SIGNING_PFX` absent, the signing steps and
    the verification step print that the build is unsigned and continue. Local and unsigned builds
    therefore keep working; a release with a configured signer cannot silently ship unsigned.
@@ -110,8 +115,8 @@ root is not installed by the product installer on customer machines.
 
 - CI verifies signatures on the ephemeral Windows runner (the job that builds the artifacts); the
   release evidence records the verification step output and the root fingerprint.
-- `Get-AuthenticodeSignature`/`signtool verify /pa /all` prove the chain to the imported root, not
-  public trust. SmartScreen and other machines without the root will still show an unknown
+- `signtool verify /pa /all` plus the pinned signer subject prove the chain to the imported root,
+  not public trust. SmartScreen and other machines without the root will still show an unknown
   publisher; that is the honest E2a state.
 - The launcher's own seed signatures (`SUMMRISE_LAUNCHER_SEED`, `SUMMRISE_RELEASE_SEED`) are unchanged
   and remain the update-path trust anchor; E2a only adds Authenticode to the shipped Windows images.

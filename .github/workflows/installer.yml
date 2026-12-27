@@ -98,9 +98,10 @@ jobs:
     runs-on: windows-latest
     needs: linux-artifacts
     # P1 adds the Electron build (npm ci/typecheck/test/dist/pe-face/probe) to this job; the
-    # previous 45-minute budget was measured without it. 60 minutes is the conservative allowance
-    # until the first P1 run measures the real duration (recorded in the P1 report).
-    timeout-minutes: 60
+    # previous 45-minute budget was measured without it. The first P1 signing run spent ~24
+    # minutes on the build/sign/archive steps; 90 minutes leaves room for E2a verification
+    # (bounded to 20 minutes) and the installer self-test on the runner.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # One validated version owns the compiled runtime, seed sidecar and NSIS filename.
@@ -523,6 +524,7 @@ jobs:
       # local/unsigned builds, exactly like the two signing steps above.
       - name: verify the internal-trust signatures, when a certificate is configured
         shell: powershell
+        timeout-minutes: 20
         env:
           PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX }}
         run: |
@@ -537,14 +539,21 @@ jobs:
           if (-not (Get-Command signtool -ErrorAction SilentlyContinue)) { throw 'signtool.exe not found under Windows Kits or PATH' }
           $root = 'device/installer/signing/summrise-internal-root.cer'
           if (-not (Test-Path -LiteralPath $root -PathType Leaf)) { throw "the E2a root certificate is missing: $root" }
-          # `Import-Certificate` into the CurrentUser Root store can wait for a confirmation window
-          # that a CI runner never answers (measured 2026-12-27: the step stayed silent for 5+
-          # minutes); certutil adds the same certificate to the same user stores without a window.
-          & certutil.exe -addstore -user Root $root | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "certutil could not add the E2a root to the CurrentUser Root store (exit $LASTEXITCODE)" }
-          & certutil.exe -addstore -user TrustedPublisher $root | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "certutil could not add the E2a root to the CurrentUser TrustedPublisher store (exit $LASTEXITCODE)" }
+          # A new anchor in the CurrentUser Root store waits for a security-warning confirmation
+          # window that a CI runner never answers (installer runs 52079004442 and 52096446472 sat
+          # silent at this step for 6+ and 27+ minutes; `certutil -addstore -user Root` behaves
+          # the same as `Import-Certificate`). The elevated runner imports the root into the
+          # machine store instead, which is silent; signtool then builds the chain to it.
+          # TrustedPublisher is not needed to prove the code-signing chain.
+          $rootPath = (Resolve-Path -LiteralPath $root).Path
+          $rootCert = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $rootPath
+          Import-Certificate -FilePath $rootPath -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
+          $rootStorePath = "Cert:\LocalMachine\Root\$($rootCert.Thumbprint)"
+          if (-not (Test-Path -LiteralPath $rootStorePath)) {
+            throw "the E2a root is not in the LocalMachine Root store after import: $rootStorePath"
+          }
           Write-Host "E2a root SHA256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $root).Hash)"
+          Write-Host "E2a root thumbprint: $($rootCert.Thumbprint)"
           $files = @(
             'device/target/release/summrise-launch.exe',
             'device/target/release/summrise-device.exe',
@@ -556,14 +565,18 @@ jobs:
           )
           foreach ($file in $files) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "signed artifact is missing: $file" }
+            Write-Host "verifying: $file"
             & signtool verify /pa /all /v $file
             if ($LASTEXITCODE -ne 0) { throw "signtool verify /pa /all failed for $file (exit $LASTEXITCODE)" }
-            $sig = Get-AuthenticodeSignature -LiteralPath $file
-            if ($sig.Status -ne 'Valid') { throw "Get-AuthenticodeSignature is $($sig.Status) for $file" }
-            if ($sig.SignerCertificate.Subject -notlike '*CN=Summrise Internal Code Signing*') {
-              throw "unexpected signer for ${file}: $($sig.SignerCertificate.Subject)"
+            # signtool already proved the signature and the chain to the imported root. Read the
+            # embedded certificate (not Get-AuthenticodeSignature, which re-verifies the whole
+            # 200 MB file and can take minutes each on a runner) to pin the signer subject.
+            $full = (Resolve-Path -LiteralPath $file).Path
+            $cert = [System.Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($full)
+            if ($cert.Subject -notlike '*CN=Summrise Internal Code Signing*') {
+              throw "unexpected signer for ${file}: $($cert.Subject)"
             }
-            Write-Host "verified: $file ($($sig.SignerCertificate.Subject))"
+            Write-Host "verified: $file ($($cert.Subject))"
           }
 
       # **THE INSTALLER MUST INSTALL ITSELF AND ITS PAYLOAD.** Every build runs the setup silently on

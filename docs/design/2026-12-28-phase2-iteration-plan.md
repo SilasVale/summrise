@@ -181,7 +181,7 @@ Trusted Signing (paid) — is deferred to pilot preparation and remains OWNER.
   `scripts/publish-canary.bash`; add `WINDOWS_SIGNING_PFX`/`WINDOWS_SIGNING_PFX_PASSWORD` GitHub
   secrets and verify the payload (launch/device/helper/Desktop exe) and Setup are signed before
   leaving the job. Do not put keys in the repo or logs.
-- [x] **B3 — Verification in CI.** *(done: root `.cer` committed, `scripts/check-e2a-signing.mjs` gates the wiring, and `installer.yml` imports the root and runs `signtool verify /pa /all /v` + `Get-AuthenticodeSignature` on launch/device/helper/Desktop/Setup; the no-cert branch stays for unsigned builds; actual CI output at release)* Publish the root public cert with the evidence/release tooling;
+- [x] **B3 — Verification in CI.** *(done: root `.cer` committed, `scripts/check-e2a-signing.mjs` gates the wiring, and `installer.yml` imports the root into the runner's `LocalMachine\Root` and runs `signtool verify /pa /all /v` plus the embedded signer-subject check on launch/device/helper/ops/ops-bootstrap/Desktop/Setup; the no-cert branch stays for unsigned builds; actual CI output at release)* Publish the root public cert with the evidence/release tooling;
   on the ephemeral Windows runner import it and run `signtool verify /pa /all` (or
   `Get-AuthenticodeSignature` with an explicit status assertion) on all signed exes and the Setup;
   fail the job if any is unsigned/untrusted. Add a negative test or check that the "no cert"
