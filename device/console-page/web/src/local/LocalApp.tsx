@@ -40,7 +40,7 @@ import {
   readOnboarded,
   writeCachedHostlessStatus
 } from "../localRoutes";
-import type { FleetPage, LocalRoute, LocalTab } from "../localRoutes";
+import type { FleetPage, LocalRoute, SettingsTab } from "../localRoutes";
 import {
   deriveGroupView,
   emptyHostlessStatus,
@@ -75,7 +75,6 @@ import { callTool, type Grant } from "../terminal";
 import type { RunRecord } from "../runFormat";
 import { cancelCall, endTask as endTaskApi, handback as handbackApi, takeover as takeoverApi } from "./operatorApi";
 import type { PanelView } from "./LocalGroup";
-import { DAccess } from "./DAccess";
 import { DGroupPanel } from "./DGroupPanel";
 import { DOnboarding } from "./DOnboarding";
 import type { DFleetCommonProps } from "./DFleet";
@@ -98,7 +97,6 @@ import {
   aiTasksNewestFirst,
   aiTaskView,
   aiTaskWindows,
-  aiWindowTab,
   type AiApproval,
   type AiInflightCall,
   type AiTask,
@@ -108,19 +106,27 @@ import { useLocalFeed } from "./localFeed";
 import { observeWanted, useTaskObserve } from "./useTaskObserve";
 import { useTaskTails } from "./useTaskTails";
 import { overlayRemoteTask, useRemoteObserve } from "./useRemoteObserve";
-import { DWorkbench, type DDecisionError, type DLocalTool, type DWorkbenchProps } from "./DWorkbench";
-import { DDesktopWorkbench } from "./DDesktopWorkbench";
+import type { DDecisionError, DLocalTool, DWorkbenchProps } from "./DWorkbench";
 import { desktopFollowTarget, desktopRunningTasks, desktopTopbarStatus } from "./dDesktopModel";
 import type { DDesktopProps } from "./dDesktopTypes";
 import { DLocalToolsDrawer } from "./DLocalToolsDrawer";
 import { DMachineSystemPage, DMachineToolsPage } from "./DMachinePages";
-import { DPageShell, type DPageTabRow } from "./DNavPages";
+import { DShell } from "./DShell";
+import { DHome } from "./DHome";
+import { DSettings } from "./DSettings";
+import { DSettingsTokens } from "./DSettingsTokens";
+import { DInviteAccess } from "./DInviteAccess";
+import { DUpdateRollback } from "./DUpdateRollback";
+import { DDesktopOps } from "./DDesktopOps";
+import { DDesktopStage } from "./DDesktopStage";
+import { homeStatus } from "./dHomeModel";
 import "./local.css";
 import "./d.css";
 import "./dNavPages.css";
 import "./dDesktopShell.css";
 import "./dDesktopOps.css";
 import "./dDesktopStage.css";
+import "./dHome.css";
 
 const defaultFetch: FetchLike = (input, init) => fetch(input, init);
 
@@ -191,13 +197,11 @@ export function LocalApp({
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<LocalSnapshot | null>(null);
-  // The page header's 刷新 bumps this; DAccess re-reads clients/policy/approvals/tokens on the
-  // change. It starts at 0 so mounting the page keeps its one bounded initial read.
-  const [accessRefresh, setAccessRefresh] = useState(0);
-  // The 工具 tab count comes from the catalogue the tools page actually loaded; the tools page
-  // reports it through onToolCount. Cleared when the tab/machine changes so a remote or unloaded
-  // page never shows a stale number.
-  const [machineToolCount, setMachineToolCount] = useState<number | null>(null);
+  // Settings → 设备与群组: the selected group sub-page (总览/机器/活动) and the overlay state.
+  const [groupPage, setGroupPage] = useState<FleetPage>("overview");
+  // `展开实时画面`: the existing 2.2.14 read-only workbench mounts in a full-screen overlay,
+  // hidden by default. Closing it returns to the one-task thread.
+  const [overlayOpen, setOverlayOpen] = useState(false);
   const [onboarded, setOnboarded] = useState<boolean>(() => readOnboarded());
   const [panel, setPanel] = useState<PanelView | null>(null);
   const [hash, setHash] = useState<string>(() => initialHash());
@@ -380,7 +384,7 @@ export function LocalApp({
 
   // ── Address: one derived route, remembered locally, legacy hashes redirected ────────────────
   const derived = useMemo(() => resolveHash(hash, { joined: routeJoined }), [hash, routeJoined]);
-  const route: LocalRoute = derived.route ?? { kind: "machine", machine: "this", tab: "terminal" };
+  const route: LocalRoute = derived.route ?? { kind: "home" };
   const canonical = derived.canonical ?? DEFAULT_LOCAL_HASH;
 
   // Operator-initiated navigation writes the remembered route; auto-follow (P3+) calls
@@ -413,8 +417,18 @@ export function LocalApp({
   useEffect(() => {
     if (!pendingFleetNavigation || !routeJoined) return;
     setPendingFleetNavigation(false);
-    go({ kind: "fleet", page: "overview" }, "enter");
+    setGroupPage("overview");
+    go({ kind: "settings", tab: "devices" }, "enter");
   }, [pendingFleetNavigation, routeJoined, go]);
+
+  // A legacy `#fleet/<page>` bookmark lands on 设备与群组 with that group sub-page selected.
+  useEffect(() => {
+    const resolved = resolveHash(hash, { joined: routeJoined });
+    const target = resolved.route;
+    if (target?.kind === "settings" && target.tab === "devices" && target.group !== undefined) {
+      setGroupPage(target.group);
+    }
+  }, [hash, routeJoined]);
 
   // ── Machines: this machine plus the group's machines when joined ────────────────────────────
   const machineOptions = useMemo<MachineOption[]>(() => {
@@ -461,41 +475,36 @@ export function LocalApp({
     return options;
   }, [thisId, facts.name, facts.version, snapshot, routeJoined, status, fleetOk, view.role, readFailed]);
 
+  // The topbar machine selector is the only machine choice: it survives a settings visit and
+  // drives the read-only thread (a remote group machine) or the local machine's fresh reads.
   const effectiveMachine = useMemo<MachineOption>(() => {
-    const wanted = route.kind === "machine" ? route.machine : "this";
     return (
-      machineOptions.find((option) => option.key === wanted || option.id === wanted) ?? machineOptions[0]!
+      machineOptions.find((option) => option.key === selectedKey || option.id === selectedKey) ?? machineOptions[0]!
     );
-  }, [machineOptions, route]);
+  }, [machineOptions, selectedKey]);
 
-  // The selected machine follows the route on a machine page and survives a Fleet visit.
+  // A machine that left the group (or an unknown remembered key) falls back to this machine.
   useEffect(() => {
-    if (route.kind === "machine") setSelectedKey(effectiveMachine.key);
-  }, [route, effectiveMachine.key]);
+    if (selectedKey !== "this" && !machineOptions.some((option) => option.key === selectedKey)) {
+      setSelectedKey("this");
+    }
+  }, [machineOptions, selectedKey]);
 
-  const contextMachine = useMemo<MachineOption>(() => {
-    if (route.kind === "machine") return effectiveMachine;
-    return machineOptions.find((option) => option.key === selectedKey) ?? machineOptions[0]!;
-  }, [route, effectiveMachine, machineOptions, selectedKey]);
+  const contextMachine = effectiveMachine;
 
-  // Settle the address on its canonical spelling once the first membership answer is known: a
-  // `#fleet/...` bookmark on a not-joined/removed machine lands on this machine's Terminal, and a
-  // stale remote key falls back to this machine.
+  // Settle the address on its canonical spelling once the first membership answer is known: old
+  // `#machine/...` / `#fleet/...` / `#access` bookmarks land on their new settings tab or home.
   useEffect(() => {
     if (!checked) return;
     const raw = window.location.hash;
     // An unknown fragment is an in-page anchor, not a route: keep the view and leave the address
     // alone. A known route (or an empty address: first run / remembered route) is settled.
     if (raw !== "" && !derived.known) return;
-    const wanted =
-      route.kind === "machine"
-        ? routeHash({ kind: "machine", machine: effectiveMachine.key, tab: route.tab })
-        : canonical;
+    const wanted = canonical;
     if (wanted !== hash) setHash(wanted);
     if (wanted !== raw) navigate("form", wanted);
-  }, [checked, canonical, derived.known, hash, route, effectiveMachine.key]);
+  }, [checked, canonical, derived.known, hash]);
 
-  const activeMachineKey = effectiveMachine.key;
   const selected = effectiveMachine;
   const grant: Grant = useMemo(() => ({ deviceId: selected.id, envelope: null }), [selected.id]);
   const device: Device = useMemo(
@@ -775,22 +784,21 @@ export function LocalApp({
   );
 
   // ── Onboarding / group / address helpers ──────────────────────────────────────────────────
-  const fleetPageZh: Record<FleetPage, string> = {
-    overview: C.fleetPageOverview,
-    machines: C.fleetPageMachines,
-    activity: C.fleetPageActivity
-  };
   useEffect(() => {
+    const settingsLabel = (tab: SettingsTab): string =>
+      tab === "access"
+        ? tr("AI 接入", "AI access")
+        : tab === "update"
+          ? tr("更新与回滚", "Update & rollback")
+          : tab === "devices"
+            ? tr("设备与群组", "Devices & groups")
+            : tr("高级", "Advanced");
     document.title = onboarding
       ? C.titleSetup
-      : route.kind === "fleet"
-        ? `${fleetPageZh[route.page]} · Summrise`
-        : route.kind === "access"
-          ? `${C.accessAndPolicy} · Summrise`
-          : route.kind === "machine" && (route.tab === "tools" || route.tab === "machine")
-            ? `${C.localLabel} · Summrise`
-            : C.titleWorkbench;
-  }, [onboarding, route, locale, C]);
+      : route.kind === "settings"
+        ? `${settingsLabel(route.tab)} · ${tr("设置", "Settings")} · Summrise`
+        : C.titleWorkbench;
+  }, [onboarding, route, locale, C, tr]);
 
   const localEndpoint = status?.mcp.local ?? snapshot?.mcpEndpoint ?? `${window.location.origin}/mcp`;
   const groupEndpoint = status?.mcp.group ?? `${window.location.origin}/mcp/all`;
@@ -800,24 +808,23 @@ export function LocalApp({
   const leaveGroupView = () => {
     setPanel(null);
     void refreshAfterChange();
-    go({ kind: "machine", machine: "this", tab: "terminal" }, "enter");
+    go({ kind: "settings", tab: "devices" }, "enter");
   };
+  // The topbar machine selector: a remote group machine opens its read-only thread on the
+  // workbench; this machine returns to the local thread.
   const selectMachine = (key: string) => {
     setSelectedKey(key);
-    const tab = route.kind === "machine" ? route.tab : "terminal";
-    go({ kind: "machine", machine: key, tab }, "enter");
+    if (route.kind !== "home") go({ kind: "home" }, "enter");
   };
+  // Group overview/machines rows open that machine's thread (remote = read-only observation).
   const openMachine = (id: string) => {
-    go({ kind: "machine", machine: id === thisId ? "this" : machineKey(id), tab: "terminal" }, "enter");
+    setSelectedKey(id === thisId ? "this" : machineKey(id));
+    if (route.kind !== "home") go({ kind: "home" }, "enter");
   };
   const useAlone = () => {
     writeOnboarded(true);
     setOnboarded(true);
-    if (route.kind !== "machine") {
-      go({ kind: "machine", machine: "this", tab: "terminal" }, "enter");
-      return;
-    }
-    writeRememberedRoute(routeHash(route));
+    go({ kind: "home" }, "enter");
   };
   const openBannerAction = (banner: HostlessBanner) => {
     switch (banner.action) {
@@ -862,14 +869,6 @@ export function LocalApp({
       .sort((left, right) => (right.decidedAtMs ?? right.createdAtMs ?? 0) - (left.decidedAtMs ?? left.createdAtMs ?? 0))
       .slice(0, 5);
   }, [ai.approvals, selectedTaskId]);
-  /** Full decided-approval history for the Access page (event state is authoritative). */
-  const accessHistory = useMemo(
-    () =>
-      Object.values(ai.approvals)
-        .filter((approval) => approval.state !== "pending")
-        .sort((left, right) => (right.decidedAtMs ?? right.createdAtMs ?? 0) - (left.decidedAtMs ?? left.createdAtMs ?? 0)),
-    [ai.approvals]
-  );
   const recentTasks = useMemo(() => aiRecentTasks(ai, 4), [ai]);
   const pageRecentTasks = useMemo(
     () => (selected.remote ? remote.tasks.filter((task) => task.id !== remote.selectedTaskId) : recentTasks),
@@ -1002,21 +1001,12 @@ export function LocalApp({
     [taskForPage, follow, lockedWindow]
   );
   const defaultWindow = taskForPage !== null ? aiDefaultWindow(taskForPage) : "browser";
-  const routeTab: LocalTab = route.kind === "machine" ? route.tab : "terminal";
   const focusedWindow: AiWindowKind =
     taskForPage !== null
       ? follow
         ? followTarget?.window ?? defaultWindow
         : lockedWindow ?? defaultWindow
-      : routeTab === "screen"
-        ? screenView === "browser"
-          ? "browser"
-          : "screen"
-        : routeTab === "files"
-          ? "files"
-          : routeTab === "runs"
-            ? "runs"
-            : "terminal";
+      : "terminal";
 
   // The only local timer is the UI clock for elapsed times / countdowns; it issues no request.
   // It runs whenever any task is active (the live strip and follow need the current time), and
@@ -1316,12 +1306,10 @@ export function LocalApp({
       }
       if (window === "browser") setScreenView("browser");
       else if (window === "screen") setScreenView("desktop");
-      const tab: LocalTab = aiWindowTab(window);
-      if (route.kind === "machine" && route.tab === tab) return;
-      const machine = route.kind === "machine" ? route.machine : activeMachineKey;
-      go({ kind: "machine", machine, tab }, "switch");
+      // View-only: the stage switches windows in place (the old per-window page routes are gone).
+      setDesktopWindow(window);
     },
-    [taskForPage, selected.remote, route, activeMachineKey, go]
+    [taskForPage, selected.remote]
   );
   const onToggleFollow = useCallback(() => {
     if (selected.remote) return;
@@ -1338,13 +1326,8 @@ export function LocalApp({
     setFollow(next);
   }, [follow, selected.remote, selectedTaskId]);
 
-  const goTab = (tab: LocalTab) => {
-    setMissionOpen(false);
-    go({ kind: "machine", machine: activeMachineKey, tab }, "switch");
-  };
-  // Local tools are the machine's own interactive surface, outside the task window strip, follow,
-  // takeover and Mission Control. They stay one explicit sheet so the task stage remains task-only;
-  // a call card can open the matching tool directly.
+  // Local tools are the machine's own interactive surface, outside the task window strip. They
+  // stay in the right-side drawer inside the 展开实时画面 overlay (the one-task thread stays read-only).
   const openLocalTool = useCallback(
     (tab: DLocalTool, options?: { runId?: string | null }) => {
       if (selected.remote) return;
@@ -1355,12 +1338,10 @@ export function LocalApp({
         : preferred;
       lastLocalTool.current = resolved;
       setMissionOpen(false);
-      if (route.kind === "machine" && (route.tab === "tools" || route.tab === "machine")) {
-        goTab("terminal");
-      }
+      setOverlayOpen(true);
       setLocalTools({ tab: resolved, runId: resolved === "runs" ? (options?.runId ?? null) : null });
     },
-    [selected.remote, taskForPage?.state, route, goTab]
+    [selected.remote, taskForPage?.state]
   );
   const selectLocalTool = useCallback(
     (tab: DLocalTool) => {
@@ -1390,11 +1371,13 @@ export function LocalApp({
       setLocalTools((previous) => (previous !== null && previous.tab === "terminal" ? { ...previous, tab: "files" } : previous));
     }
   }, [taskForPage?.id, taskForPage?.state, selected.remote]);
+  // Group pages are the 设备与群组 settings tab's group sub-pages (read-only observation).
   const goFleet = (page: FleetPage, mode: "switch" | "enter" = "switch") => {
     if (!routeJoined) return;
     setMissionOpen(false);
     setEndDialogOpen(false);
-    go({ kind: "fleet", page }, mode);
+    setGroupPage(page);
+    go({ kind: "settings", tab: "devices" }, mode);
   };
 
   // Global keyboard: Esc closes the topmost overlay first; with no overlay open on the desktop
@@ -1431,60 +1414,63 @@ export function LocalApp({
         setPanel(null);
         return;
       }
-      if (!selected.remote && !follow && document.querySelector("[data-lf-desktop]") !== null) {
+      if (overlayOpen) {
+        // In the live overlay Esc restores follow when the stage is fixed (never pauses), and
+        // otherwise closes the overlay. The drawer/mission overlays were handled above.
+        if (!selected.remote && !follow) {
+          event.preventDefault();
+          selectionPinnedTaskId.current = null;
+          writeSelectedTaskPin(null);
+          followSwitchedAt.current = null;
+          setFollow(true);
+          return;
+        }
         event.preventDefault();
-        selectionPinnedTaskId.current = null;
-        writeSelectedTaskPin(null);
-        followSwitchedAt.current = null;
-        setFollow(true);
+        setLocalTools(null);
+        setOverlayOpen(false);
+        return;
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [endDialogOpen, endBusy, missionOpen, localTools, panel, selected.remote, follow]);
+  }, [endDialogOpen, endBusy, missionOpen, localTools, panel, selected.remote, follow, overlayOpen]);
 
-  // Navigation redesign: rail destinations are inline pages. The workbench keeps its task/window
-  // state; 本机/群组/接入与策略 switch the page inside the same shell and never open a page-like
-  // overlay. Only transient actions (local tools, Mission Control, menus, group panel) remain
-  // sheets/drawers.
+  // Navigation: two rail destinations (工作台 / 设置). The workbench keeps the task/window state;
+  // settings holds AI 接入, 更新与回滚, 设备与群组 and 高级 (the old 本机/群组/接入与策略 pages).
   const goWorkbench = useCallback(() => {
     setMissionOpen(false);
     setEndDialogOpen(false);
     setOpsOpen(true);
-    if (route.kind !== "machine" || route.tab === "tools" || route.tab === "machine") {
-      go({ kind: "machine", machine: contextMachine.key, tab: "terminal" }, "switch");
-    }
-  }, [route, contextMachine.key, go]);
+    go({ kind: "home" }, "switch");
+  }, [go]);
 
-  const goMachine = useCallback(
-    (tab: "tools" | "machine", machine = contextMachine.key) => {
+  const goSettings = useCallback(
+    (tab: SettingsTab, mode: "switch" | "enter" = "switch") => {
       setMissionOpen(false);
       setEndDialogOpen(false);
-      go({ kind: "machine", machine, tab }, "switch");
+      go({ kind: "settings", tab }, mode);
     },
-    [contextMachine.key, go]
+    [go]
   );
 
-  const onNavMachine = useCallback(() => {
-    if (route.kind === "machine" && (route.tab === "tools" || route.tab === "machine")) return;
-    goMachine("tools");
-  }, [route, goMachine]);
-
+  const onNavMachine = useCallback(() => goSettings("advanced"), [goSettings]);
   const onOpenGroup = useCallback(() => {
+    if (hasGroup) goFleet("overview");
+    else setPanel("group");
+  }, [hasGroup, goFleet]);
+  const onNavGroup = useCallback(() => {
     if (hasGroup) goFleet("overview");
     else setPanel("group");
   }, [hasGroup, goFleet]);
 
   const goAccess = useCallback(() => {
-    setMissionOpen(false);
-    setEndDialogOpen(false);
-    go({ kind: "access" }, "switch");
-  }, [go]);
+    goSettings("access");
+  }, [goSettings]);
 
   const onOpenGroupPanel = useCallback(() => setPanel("group"), []);
   const onOpenMCP = goAccess;
-  const onOpenTools = useCallback(() => goMachine("tools"), [goMachine]);
-  const onOpenSystem = useCallback(() => goMachine("machine"), [goMachine]);
+  const onOpenTools = useCallback(() => goSettings("advanced"), [goSettings]);
+  const onOpenSystem = useCallback(() => goSettings("devices"), [goSettings]);
   const onReloadTasks = useCallback(() => {
     if (selected.remote) {
       remote.retryTasks();
@@ -1646,44 +1632,6 @@ export function LocalApp({
     onChanged: refreshAfterChange
   };
 
-  // The D Access surface: now a full inline page (no longer a Fleet tab or a sheet).
-  const accessNode = (
-    <DAccess
-      pageMode
-      refreshSignal={accessRefresh}
-      joined={routeJoined}
-      groupName={groupName}
-      thisId={thisId}
-      thisName={facts.name}
-      status={status}
-      localEndpoint={localEndpoint}
-      groupEndpoint={groupEndpoint}
-      tokenFile={snapshot?.tokenFile ?? null}
-      tokenCommand={snapshot?.tokenCommand ?? null}
-      pendingApprovals={pendingApprovals}
-      historyApprovals={accessHistory}
-      fetchFn={fetchFn}
-      onChanged={refreshAfterChange}
-      onOpenGroupPanel={() => openPanel("group")}
-      onOpenRecovery={() => openPanel("recovery")}
-      onOpenActivity={() => goFleet("activity")}
-    />
-  );
-  // The Access page-header 刷新 also re-reads the small local snapshot (token path / endpoint
-  // facts) the shell passes down, then asks DAccess to re-read everything it owns.
-  const refreshAccess = () => {
-    setAccessRefresh((count) => count + 1);
-    void readLocalSnapshot(fetchFn).then((read) => {
-      if (read !== null) setSnapshot(read);
-    });
-  };
-  // The 工具 tab count is cleared when the tab/machine changes. This effect must run before the
-  // onboarding early return so the hook order is identical on every render of LocalApp.
-  const machineToolsVisible = route.kind === "machine" && route.tab === "tools" && !effectiveMachine.remote;
-  useEffect(() => {
-    setMachineToolCount(null);
-  }, [machineToolsVisible, effectiveMachine.key]);
-
   // ── Onboarding (first run, not joined): one card, three choices, D ground ──────────────────
   if (onboarding) {
     return (
@@ -1741,27 +1689,36 @@ export function LocalApp({
             : C.groupUnavailable
           : C.groupPending(groupName);
 
-  // ── Inline pages (AI 工作台 stays the ops + stage composition) ─────────────────────────────
-  const pendingLocal = selected.remote ? 0 : pendingApprovals.length;
-  const machineTabs: DPageTabRow = {
-    label: tr("本机页面", "This machine pages"),
-    active: route.kind === "machine" ? route.tab : "tools",
-    items: [
-      { key: "tools", label: tr("工具", "Tools"), count: machineToolsVisible ? machineToolCount ?? undefined : undefined },
-      { key: "machine", label: tr("机器", "Machine") }
-    ],
-    onSelect: (key) => goMachine(key === "machine" ? "machine" : "tools", effectiveMachine.key)
-  };
-  const groupTabs: DPageTabRow = {
-    label: tr("群组页面", "Group pages"),
-    active: route.kind === "fleet" ? route.page : "overview",
-    items: [
-      { key: "overview", label: tr("总览", "Overview") },
-      { key: "machines", label: tr("机器", "Machines"), count: status?.members.length },
-      { key: "activity", label: tr("活动", "Activity") }
-    ],
-    onSelect: (key) => goFleet(key === "machines" ? "machines" : key === "activity" ? "activity" : "overview")
-  };
+  // ── Settings tabs + the one-task workbench ────────────────────────────────────────────────
+  const groupMemberCount = status?.members.length ?? null;
+  const groupDesc =
+    groupMemberCount !== null
+      ? tr(
+          `${groupMemberCount} 台机器通过你的私有网络直连。群组页面只读观察；要停止或恢复 AI，请用任务所在机器的桌面托盘 Stop/Resume AI Work 或 scripts/operator-stop。`,
+          `${groupMemberCount} machine${groupMemberCount === 1 ? "" : "s"} connected directly over your private network. Group pages are read-only: to stop or resume AI use the task machine's desktop tray Stop/Resume AI Work or scripts/operator-stop.`
+        )
+      : tr(
+          "群组页面只读观察；暂停与恢复只在任务所在机器的本机页面、桌面托盘或 CLI 操作。",
+          "Group pages are read-only: pause and resume happen only on the task machine's local page, desktop tray or CLI."
+        );
+  const remoteNotice = selected.remote ? (
+    <section className="dinv-card" data-lf-machine-remote-notice="true" aria-labelledby="ds-remote-title">
+      <div className="dinv-card-head">
+        <div>
+          <h2 id="ds-remote-title">{tr("这是群组里的远端机器", "This is a remote group machine")}</h2>
+          <p className="dinv-sub">
+            {tr(
+              `「${selected.name}」上的 AI 任务只读观察；要停止或恢复 AI，请用目标机器的桌面托盘 Stop/Resume AI Work 或 scripts/operator-stop，本页没有暂停、审批或结束入口。`,
+              `AI tasks on “${selected.name}” are observed read-only; to stop or resume AI use the target machine's desktop tray Stop/Resume AI Work or scripts/operator-stop, and this page has no pause, approval or end control.`
+            )}
+          </p>
+        </div>
+        <button type="button" className="dh-btn" data-lf-remote-open-thread="true" onClick={() => go({ kind: "home" }, "enter")}>
+          {tr("打开只读线程", "Open read-only thread")}
+        </button>
+      </div>
+    </section>
+  ) : null;
   const machinePageCommon = {
     device,
     deviceOnline: selected.online,
@@ -1771,129 +1728,241 @@ export function LocalApp({
     onAccess: goAccess,
     fetchFn
   };
-  const machinePage =
-    route.kind === "machine" && (route.tab === "tools" || route.tab === "machine") ? (
-      <DPageShell
-        page="machine"
-        eyebrow={`${tr("本机", "This machine")} · ${effectiveMachine.name}`}
-        title={tr("本机", "This machine")}
-        description={tr(
-          "管理这台机器向 AI 提供的工具、插件与长期记忆。手动操作请回工作台：无任务用本机会话，有任务用「本机工具」。",
-          "Manage the tools, plugins and long-term memory this machine offers to AI. For manual work, go back to the workbench: local sessions without a task, Local tools with one."
-        )}
-        pendingCount={pendingLocal}
-        onPending={goWorkbench}
-        onBack={goWorkbench}
-        tabs={machineTabs}
-      >
-        {route.tab === "tools" ? (
-          <DMachineToolsPage {...machinePageCommon} onToolCount={setMachineToolCount} />
-        ) : (
-          <DMachineSystemPage
-            {...machinePageCommon}
-            version={effectiveMachine.version}
-            snapshotVersion={snapshot?.version ?? null}
-            joined={hasGroup}
-            groupName={groupName}
-            onGroup={hasGroup ? () => goFleet("overview") : undefined}
-          />
-        )}
-      </DPageShell>
-    ) : null;
-
-  const groupMemberCount = status?.members.length ?? null;
-  const groupDesc =
-    groupMemberCount !== null
-      ? tr(
-          `${groupMemberCount} 台机器通过你的私有网络直连。群组页面只读观察；暂停、接管、确认与结束任务只在任务所在机器的本机页面操作。`,
-          `${groupMemberCount} machine${groupMemberCount === 1 ? "" : "s"} connected directly over your private network. Group pages are read-only: pause, takeover, approval and ending a task happen only on the task machine's local page.`
-        )
-      : tr(
-          "群组页面只读观察；暂停、接管、确认与结束任务只在任务所在机器的本机页面操作。",
-          "Group pages are read-only: pause, takeover, approval and ending a task happen only on the task machine's local page."
-        );
-  const groupPage =
-    route.kind === "fleet" && hasGroup ? (
-      <DPageShell
-        page="group"
-        eyebrow={`${tr("群组", "Group")} · ${groupName ?? "group"}`}
-        title={tr("群组", "Group")}
-        description={groupDesc}
-        pendingCount={pendingLocal}
-        onPending={goWorkbench}
-        onBack={goWorkbench}
-        actions={
-          route.page === "overview" ? (
-            <button type="button" className="d-page-ghost" data-lf-page-group-manage="true" onClick={() => openPanel("group")}>
-              {tr("群组管理", "Group management")}
-            </button>
-          ) : route.page === "machines" ? (
-            <button type="button" className="d-page-ghost" data-lf-page-invite="true" onClick={() => openPanel("add")}>
-              {tr("邀请机器", "Invite machine")}
-            </button>
-          ) : undefined
-        }
-        tabs={groupTabs}
-      >
-        <div
-          className="d-group-page"
-          data-lf-fleet="true"
-          data-lf-fleet-page={route.page}
-          data-lf-fleet-overview={route.page === "overview" ? "true" : undefined}
-          data-lf-fleet-machines={route.page === "machines" ? "true" : undefined}
-          data-lf-fleet-activity={route.page === "activity" ? "true" : undefined}
-        >
-          {status === null ? (
-            <p className="d-muted" role="status">{C.readingGroup}</p>
-          ) : route.page === "overview" ? (
-            <DGroupOverview {...fleetProps} onOpenMachines={() => goFleet("machines")} />
-          ) : route.page === "machines" ? (
-            <DGroupMachines {...fleetProps} onOpenMachines={() => goFleet("machines")} />
-          ) : (
-            <DGroupActivity {...fleetProps} onOpenMachines={() => goFleet("machines")} />
-          )}
+  const deviceFactsCard = (
+    <section className="dinv-card" data-lf-device-info="true" aria-labelledby="ds-device-info-title">
+      <div className="dinv-card-head">
+        <div>
+          <h2 id="ds-device-info-title">{tr("机器名与主机信息", "Machine name & host facts")}</h2>
+          <p className="dinv-sub">
+            {tr(
+              "机器名、版本、页面地址与数据目录以本机实际状态为准；进程、日志与更多机器事实在「高级」。",
+              "The machine name, version, page URL and data directory come from this machine; processes, logs and more machine facts are under Advanced."
+            )}
+          </p>
         </div>
-      </DPageShell>
-    ) : null;
-
-  const accessPage =
-    route.kind === "access" ? (
-      <DPageShell
-        page="access"
-        eyebrow={tr("本机 · 页面设置", "This machine · page settings")}
-        title={tr("接入与策略", "Access & policy")}
-        description={tr(
-          "AI 客户端如何连接这台机器，以及哪些操作需要你确认。这些设置只在本机页面生效；AI 无法读取或更改。",
-          "How AI clients connect to this machine and which actions need your confirmation. These settings apply only on this machine's local page; AI cannot read or change them."
+        <button type="button" className="dh-btn" data-lf-device-advanced="true" onClick={() => goSettings("advanced")}>
+          {tr("进程与日志 →", "Processes & logs →")}
+        </button>
+      </div>
+      <dl className="ds-facts" data-lf-device-facts="true">
+        <div>
+          <dt>{tr("机器名", "Machine name")}</dt>
+          <dd data-lf-device-name="true">{facts.name}</dd>
+        </div>
+        <div>
+          <dt>{tr("机器 ID", "Machine ID")}</dt>
+          <dd>
+            <code data-lf-device-id="true">{thisId}</code>
+          </dd>
+        </div>
+        <div>
+          <dt>{tr("应用版本", "App version")}</dt>
+          <dd data-lf-device-version="true">{facts.version ?? snapshot?.version ?? tr("未知", "Unknown")}</dd>
+        </div>
+        <div>
+          <dt>{tr("页面地址", "Page URL")}</dt>
+          <dd>
+            <code>{window.location.origin}</code>
+          </dd>
+        </div>
+        <div>
+          <dt>{tr("数据目录", "Data directory")}</dt>
+          <dd>
+            <code data-lf-device-data-dir="true">{snapshot?.dataDir ?? tr("未知", "Unknown")}</code>
+          </dd>
+        </div>
+        <div>
+          <dt>{tr("群组", "Group")}</dt>
+          <dd data-lf-device-group="true">
+            {hasGroup
+              ? `${groupName ?? "group"} · ${groupMemberCount ?? status?.members.length ?? 0} ${tr("台机器", "machines")}`
+              : tr("未加入群组", "No group")}
+          </dd>
+        </div>
+      </dl>
+    </section>
+  );
+  const groupPageButtons: { key: FleetPage; label: string }[] = [
+    { key: "overview", label: tr("总览", "Overview") },
+    { key: "machines", label: tr("机器", "Machines") },
+    { key: "activity", label: tr("活动", "Activity") }
+  ];
+  const groupCard = !hasGroup ? (
+    <section className="dinv-card" data-lf-group-card="true" aria-labelledby="ds-group-title">
+      <div className="dinv-card-head">
+        <div>
+          <h2 id="ds-group-title">{tr("群组", "Group")}</h2>
+          <p className="dinv-sub">
+            {tr(
+              "这台机器还没有加入群组。只用本机不需要群组；加入后可以创建或加入自己的私有机器组，邀请机器与 AI 客户端接入，并只读查看群组成员、机器与活动。",
+              "This machine has not joined a group. A group is not needed to use it alone; once joined you can create or join your own private group, invite machines and AI clients, and view members, machines and activity read-only."
+            )}
+          </p>
+        </div>
+        <span className="dinv-tag">{tr("本机", "Local only")}</span>
+      </div>
+      <div className="dup-actions">
+        <button type="button" className="dh-btn ink" data-lf-group-create="true" onClick={() => openPanel("create")}>
+          {tr("创建群组", "Create a group")}
+        </button>
+        <button type="button" className="dh-btn" data-lf-group-join="true" onClick={() => openPanel("join")}>
+          {tr("加入群组", "Join a group")}
+        </button>
+      </div>
+      <p className="dinv-note">
+        {tr(
+          "加入群组需要管理员给出的邀请链接或邀请码；远程机器从顶栏的机器选择进入只读线程。",
+          "Joining needs an invite link or code from an admin; remote machines open as a read-only thread from the topbar machine selector."
         )}
-        pendingCount={pendingLocal}
-        onPending={goWorkbench}
-        onBack={goWorkbench}
-        actions={
-          <button
-            type="button"
-            className="d-page-ghost"
-            data-lf-page-refresh="true"
-            onClick={refreshAccess}
-          >
-            {tr("刷新", "Refresh")}
+      </p>
+    </section>
+  ) : (
+    <section className="dinv-card" data-lf-group-card="true" aria-labelledby="ds-group-title">
+      <div className="dinv-card-head">
+        <div>
+          <h2 id="ds-group-title">
+            {tr("群组", "Group")} · {groupName ?? "group"}
+          </h2>
+          <p className="dinv-sub">{groupDesc}</p>
+        </div>
+        <div className="dup-actions">
+          <button type="button" className="dh-btn" data-lf-page-group-manage="true" onClick={() => openPanel("group")}>
+            {tr("群组管理", "Group management")}
           </button>
-        }
+          <button type="button" className="dh-btn" data-lf-page-invite="true" onClick={() => openPanel("add")}>
+            {tr("邀请机器", "Invite machine")}
+          </button>
+        </div>
+      </div>
+      <div className="ds-subtabs" role="tablist" aria-label={tr("群组页面", "Group pages")} data-lf-group-tabs="true">
+        {groupPageButtons.map((item) => {
+          const on = groupPage === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              role="tab"
+              aria-selected={on}
+              className={"ds-subtab" + (on ? " on" : "")}
+              data-lf-group-subtab={item.key}
+              onClick={() => setGroupPage(item.key)}
+            >
+              {item.label}
+              {item.key === "machines" && groupMemberCount !== null && <span className="n">{groupMemberCount}</span>}
+            </button>
+          );
+        })}
+      </div>
+      <div
+        className="d-group-page"
+        data-lf-fleet="true"
+        data-lf-fleet-page={groupPage}
+        data-lf-fleet-overview={groupPage === "overview" ? "true" : undefined}
+        data-lf-fleet-machines={groupPage === "machines" ? "true" : undefined}
+        data-lf-fleet-activity={groupPage === "activity" ? "true" : undefined}
       >
-        {accessNode}
-      </DPageShell>
-    ) : null;
-
-  const navActive: "workbench" | "machine" | "group" | "access" =
-    route.kind === "access"
-      ? "access"
-      : route.kind === "fleet" && hasGroup
-        ? "group"
-        : route.kind === "machine" && (route.tab === "tools" || route.tab === "machine")
-          ? "machine"
-          : "workbench";
-  const pageContent = machinePage ?? groupPage ?? accessPage ?? undefined;
-
+        {status === null ? (
+          <p className="d-muted" role="status">{C.readingGroup}</p>
+        ) : groupPage === "overview" ? (
+          <DGroupOverview {...fleetProps} onOpenMachines={() => setGroupPage("machines")} />
+        ) : groupPage === "machines" ? (
+          <DGroupMachines {...fleetProps} onOpenMachines={() => setGroupPage("machines")} />
+        ) : (
+          <DGroupActivity {...fleetProps} onOpenMachines={() => setGroupPage("machines")} />
+        )}
+      </div>
+    </section>
+  );
+  const accessTab = (
+    <DInviteAccess
+      fetchFn={fetchFn}
+      joined={routeJoined}
+      groupName={groupName}
+      groupEndpoint={groupEndpoint}
+      localEndpoint={localEndpoint}
+      tokenFile={snapshot?.tokenFile ?? null}
+      tokenCommand={snapshot?.tokenCommand ?? null}
+      thisId={thisId}
+      thisName={facts.name}
+      onChanged={refreshAfterChange}
+    />
+  );
+  const updateTab = <DUpdateRollback fetchFn={fetchFn} />;
+  const devicesTab = (
+    <div className="d-stack" data-lf-devices="true">
+      {remoteNotice}
+      {deviceFactsCard}
+      {groupCard}
+    </div>
+  );
+  const advancedTab = selected.remote ? (
+    <div className="d-stack" data-lf-advanced="true">
+      {remoteNotice}
+      {deviceFactsCard}
+    </div>
+  ) : (
+    <div className="d-stack d-advanced" data-lf-advanced="true">
+      <p className="dinv-note" data-lf-advanced-note="true">
+        {tr(
+          "工具目录、插件、长期记忆、后台进程、令牌、最近操作与日志都在这里；这些不再是首页的一部分。",
+          "Tool catalogue, plugins, long-term memory, background processes, tokens, recent operations and logs live here; they are no longer part of the home page."
+        )}
+      </p>
+      <DSettingsTokens
+        joined={hasGroup}
+        thisId={thisId}
+        fetchFn={fetchFn}
+        tokenFile={snapshot?.tokenFile ?? null}
+        tokenCommand={snapshot?.tokenCommand ?? null}
+        onOpenAccess={() => goSettings("access")}
+        onChanged={refreshAfterChange}
+      />
+      <DMachineToolsPage {...machinePageCommon} />
+      <DMachineSystemPage
+        {...machinePageCommon}
+        version={effectiveMachine.version}
+        snapshotVersion={snapshot?.version ?? null}
+        joined={hasGroup}
+        groupName={groupName}
+        onGroup={hasGroup ? () => goFleet("overview") : undefined}
+      />
+    </div>
+  );
+  const settingsTab: SettingsTab = route.kind === "settings" ? route.tab : "access";
+  const settingsNode = (
+    <DSettings
+      tab={settingsTab}
+      onTab={(tab) => goSettings(tab)}
+      access={accessTab}
+      update={updateTab}
+      devices={devicesTab}
+      advanced={advancedTab}
+    />
+  );
+  const homeNode = (
+    <DHome
+      machineName={effectiveMachine.name}
+      tasks={desktopTasks}
+      selectedTask={taskForPage}
+      selectedView={taskView}
+      onSelectTask={(id) => selectTask(id)}
+      observation={pageObservation}
+      feedLive={feedLive}
+      operatorPaused={ai.operatorPaused}
+      remote={selected.remote}
+      nowMs={nowMs}
+      onOpenAccess={goAccess}
+      onOpenLive={() => setOverlayOpen(true)}
+    />
+  );
+  const homeStat = homeStatus({
+    tasks: desktopTasks,
+    selected: taskForPage,
+    operatorPaused: ai.operatorPaused,
+    feedLive,
+    tasksState: desktopTasksState,
+    locale
+  });
   const wbProps: DWorkbenchProps = {
     machineName: contextMachine.name,
     machineOptions: machineOptions.map((option) => ({
@@ -1977,12 +2046,10 @@ export function LocalApp({
     opsOpen,
     onToggleOps: () => setOpsOpen((open) => !open),
     onRailHome: goWorkbench,
-    navActive,
     onNavWorkbench: goWorkbench,
     onNavMachine,
-    onNavGroup: onOpenGroup,
-    onNavAccess: goAccess,
-    pageContent
+    onNavGroup,
+    onNavAccess: goAccess
   };
   // The desktop AI workbench receives the whole task list, bounded live tails and the global
   // status; its stage switches windows in place (view only) instead of navigating to 本机 tools.
@@ -1996,20 +2063,40 @@ export function LocalApp({
     onOpenTaskRun: () => setDesktopWindow("runs")
   };
 
-  return (
+  const liveOverlay = overlayOpen ? (
     <div
-      className="app d-app"
-      data-lf-shell="true"
-      data-group-state={shellGroupState}
-      data-lf-group-phase={checking ? "checking" : view.phase}
-      data-lf-out-of-sync={view.outOfSync ? "true" : undefined}
-      data-onboarding="false"
-      data-lf-status-refresh-ms={refreshMs}
+      className="dh-overlay"
+      data-lf-overlay="true"
+      role="dialog"
+      aria-modal="true"
+      aria-label={tr("实时画面 · 只读工作台", "Live view · read-only workbench")}
     >
-      {skipLink}
-      {pageContent != null ? <DWorkbench {...wbProps} /> : <DDesktopWorkbench {...desktopProps} />}
-      {bannerNodes}
-
+      <header className="dh-overlay-head">
+        <div>
+          <p className="dh-eyebrow">{tr("实时画面 · 只读工作台", "Live view · read-only workbench")}</p>
+          <span className="dh-overlay-note">
+            {tr(
+              "现有 2.2.14 只读工作台；这里没有暂停、审批、接手或结束控件，停止/恢复请用桌面托盘或 scripts/operator-stop。",
+              "The existing 2.2.14 read-only workbench; there are no pause, approval, takeover or end controls here — stop/resume from the desktop tray or scripts/operator-stop."
+            )}
+          </span>
+        </div>
+        <button
+          type="button"
+          className="dh-btn"
+          data-lf-overlay-close="true"
+          onClick={() => {
+            setLocalTools(null);
+            setOverlayOpen(false);
+          }}
+        >
+          {tr("关闭实时画面", "Close live view")}
+        </button>
+      </header>
+      <div className="body dx-body dh-live-body" data-lf-body="true" data-lf-desktop="true">
+        <DDesktopOps {...desktopProps} />
+        <DDesktopStage {...desktopProps} />
+      </div>
       {localTools !== null && (
         <DLocalToolsDrawer
           handedOver={taskForPage?.state === "handed_over"}
@@ -2024,6 +2111,42 @@ export function LocalApp({
           {localTools.tab === "screen" && embeddedScreen}
         </DLocalToolsDrawer>
       )}
+    </div>
+  ) : null;
+
+
+  const goSettingsFromRail = () => goSettings(route.kind === "settings" ? route.tab : "access");
+  return (
+    <div
+      className="app d-app dh-app"
+      data-lf-shell="true"
+      data-group-state={shellGroupState}
+      data-lf-group-phase={checking ? "checking" : view.phase}
+      data-lf-out-of-sync={view.outOfSync ? "true" : undefined}
+      data-onboarding="false"
+      data-lf-status-refresh-ms={refreshMs}
+      data-lf-overlay-open={overlayOpen ? "true" : undefined}
+    >
+      {skipLink}
+      <DShell
+        active={route.kind === "settings" ? "settings" : "home"}
+        machineOptions={machineOptions.map((option) => ({
+          key: option.key,
+          name: option.name,
+          online: option.online,
+          remote: option.remote
+        }))}
+        machineKey={effectiveMachine.key}
+        onSelectMachine={selectMachine}
+        status={homeStat}
+        groupState={shellGroupState}
+        onHome={goWorkbench}
+        onSettings={goSettingsFromRail}
+      >
+        {route.kind === "settings" ? settingsNode : homeNode}
+      </DShell>
+      {liveOverlay}
+      {bannerNodes}
 
       {refreshing && (
         <p className="sr-only" role="status">{C.checkingGroup}</p>

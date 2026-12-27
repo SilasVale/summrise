@@ -15,6 +15,22 @@ git history only and are not current instructions. Prior release and prior-state
 
 ## Current design records
 
+- [2026-12-28-phase2-iteration-plan.md](2026-12-28-phase2-iteration-plan.md) — the approved
+  post-2.2.15 plan, executed as **one release v2.2.16** (former 2.2.16/2.2.17/2.2.18 workstreams
+  in one version). It records scope, decisions, verification and the OWNER items that stay open.
+- [2026-12-28-one-task-one-thread.md](2026-12-28-one-task-one-thread.md) — the approved UI/MCP
+  design implemented in v2.2.16: 2-rail page (工作台/设置), one task/one thread, read-only live
+  workbench overlay, page-managed DSH connect + invite/QR, read-only page and the AI client hard
+  contract (required `X-Summrise-Client-*` headers, running task for work, optional plan, short
+  instructions and executable errors). Complex calls and page evidence stay in the page.
+- [2026-12-28-isolation-and-trust.md](2026-12-28-isolation-and-trust.md) — A4/A5 design and first
+  enforcement: fresh per-launch browser profile, operator-installed unsandboxed plugins,
+  page-holder destructive calls opt-in (`member_page_destructive=false` default), group
+  transport decision and partition/rejoin/failover notes for the pilot.
+- [2026-12-28-legacy-retirement.md](2026-12-28-legacy-retirement.md) — retained legacy hub-entry,
+  approval-viewer and page-component inventory, owners, deprecation date and removal gates.
+- [2026-12-28-parking-lot.md](2026-12-28-parking-lot.md) — parked creative/distributed ideas,
+  not commitments.
 - [2026-12-26-desktop-workbench.md](2026-12-26-desktop-workbench.md) — the 2.2.14 read-only desktop
   AI workbench: A multi-task / B single-task / C failure–disconnect–idle boards, the 320px
   operations sidebar, live strip, execution film, Dock, follow/pin, and the removal of every
@@ -22,7 +38,7 @@ git history only and are not current instructions. Prior release and prior-state
   redesign; the four rail destinations and the inline 本机/群组/接入与策略 pages are unchanged. The
   workbench stands in 2.2.15; break-glass stop/resume lives outside it (tray/menu +
   `scripts/operator-stop`), A2 adds `approval_ui=0` fast-fail and A3 makes plugin mutations
-  operator-only.
+  operator-only. In v2.2.16 the workbench is the page's "展开实时画面" overlay.
 - [2026-12-27-acceptance-addendum.md](2026-12-27-acceptance-addendum.md) — the 2026-12-27
   acceptance addendum filled at the 2.2.15 closeout (re-scoped `R-3`/B1, break-glass, hub rollback
   drill, OWNER items); it does not rewrite the 2026-12-20 signed record. The external pilot kit

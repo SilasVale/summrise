@@ -169,14 +169,35 @@ impl Task {
         self.plan.as_ref().map(Vec::len).unwrap_or(0)
     }
 
-    /// `task.begin`'s answer: the id, state, start time and normalized plan.
+    /// `task.begin`'s answer: the work badge the model reads. The original
+    /// `{task_id, state, started_at_ms, plan}` shape stays; the additive fields name the title,
+    /// origin, client attribution, idle bound and the next steps (continue under this current
+    /// task, and end it with an outcome).
     pub(crate) fn begin_json(&self) -> Value {
-        json!({
+        let mut badge = json!({
             "task_id": self.id.as_str(),
+            "title": self.title,
             "state": self.state.as_str(),
             "started_at_ms": self.started_at_ms,
             "plan": self.plan_json(),
-        })
+            "origin": self.origin.as_str(),
+            "idle_timeout_ms": self.idle_timeout_ms,
+            "idle_expires_at_ms": self.idle_expires_at_ms(),
+            "next": {
+                "hint": "Calls you make now run under this task; no task_id is needed per call. Call task.end when done; task.list or task.status recovers a task after reconnect.",
+                "end": {
+                    "tool": "task.end",
+                    "arguments": {
+                        "task_id": self.id.as_str(),
+                        "outcome": "completed",
+                    },
+                },
+            },
+        });
+        if let Some(client) = &self.client {
+            badge["client"] = serde_json::to_value(client).unwrap_or(Value::Null);
+        }
+        badge
     }
 
     /// `task.update`'s answer: the changed title/plan and the current step.

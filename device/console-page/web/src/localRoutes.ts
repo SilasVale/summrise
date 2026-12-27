@@ -1,14 +1,18 @@
 /**
- * The local-first page's address table (design 2026-12-17 §3.2).
+ * The local-first page's address table (design 2026-12-27: one task, one thread).
  *
  * One local origin, one hash tree:
- *   #machine/<machine>/<tab>   tab ∈ terminal|screen|files|runs|tools|machine
- *   #fleet/<page>              page ∈ overview|machines|activity (only while joined)
- *   #access                    (always available, local page settings)
+ *   #home                       the workbench (recent tasks + one task thread)
+ *   #settings/access            AI 接入: DSH connect, invite, manual MCP
+ *   #settings/update            update & rollback
+ *   #settings/devices           devices & groups (local machine facts + group pages)
+ *   #settings/advanced          tools, plugins, memory, processes, tokens, activity, logs
  *
- * `<machine>` is `this` for this machine or the short (first 12 characters) id of a group
- * machine. Legacy hashes keep working as named redirects, and the last valid route is remembered
- * locally per machine; the first run lands on `#machine/this/terminal`.
+ * Old addresses keep working as named redirects: `#access` / `#fleet/access` land on the AI 接入
+ * settings tab, `#fleet/<page>` and `#machine/.../machine` on 设备与群组, `#machine/.../tools` and
+ * `#capabilities` / `#plugins` / `#device/memory` on 高级, and the retired local tool tabs
+ * (`terminal`, `screen`, `files`, `runs`) on the workbench. Unknown fragments are not routes
+ * (in-page anchors such as `#updates` must not move the page).
  *
  * This module is pure (localStorage is the only side effect, behind guards and try/catch) so the
  * route table and the remembered-route rule are testable without rendering the page.
@@ -16,18 +20,12 @@
 
 import { parseHostlessStatus, type HostlessStatus } from "./local/localGroupModel";
 
+/** Legacy local tabs kept as named redirects; the new shell has no per-tool page routes. */
 export type LocalTab = "terminal" | "screen" | "files" | "runs" | "tools" | "machine";
 export type FleetPage = "overview" | "machines" | "activity";
+export type SettingsTab = "access" | "update" | "devices" | "advanced";
 
-export const LOCAL_TABS: readonly LocalTab[] = [
-  "terminal",
-  "screen",
-  "files",
-  "runs",
-  "tools",
-  "machine"
-];
-
+export const LOCAL_TABS: readonly LocalTab[] = ["terminal", "screen", "files", "runs", "tools", "machine"];
 export const LOCAL_TAB_LABELS: Record<LocalTab, string> = {
   terminal: "Terminal",
   screen: "Screen",
@@ -36,40 +34,45 @@ export const LOCAL_TAB_LABELS: Record<LocalTab, string> = {
   tools: "Tools",
   machine: "Machine"
 };
-
 export const FLEET_PAGES: readonly FleetPage[] = ["overview", "machines", "activity"];
-
 export const FLEET_PAGE_LABELS: Record<FleetPage, string> = {
   overview: "Overview",
   machines: "Machines",
   activity: "Activity"
 };
+export const SETTINGS_TABS: readonly SettingsTab[] = ["access", "update", "devices", "advanced"];
+export const SETTINGS_TAB_LABELS: Record<SettingsTab, string> = {
+  access: "AI 接入",
+  update: "更新与回滚",
+  devices: "设备与群组",
+  advanced: "高级"
+};
 
 export type LocalRoute =
-  | { kind: "machine"; machine: string; tab: LocalTab }
-  | { kind: "fleet"; page: FleetPage }
-  | { kind: "access" };
+  | { kind: "home" }
+  | { kind: "settings"; tab: SettingsTab; group?: FleetPage };
 
-/** Access is a local page setting, always available whether or not this machine is joined. */
-export const ACCESS_HASH = "#access";
-
+export const HOME_HASH = "#home";
+export const SETTINGS_HASH = "#settings/access";
 /** The first-run landing and the fallback for every unknown or not-joined Fleet address. */
-export const DEFAULT_LOCAL_HASH = "#machine/this/terminal";
+export const DEFAULT_LOCAL_HASH = HOME_HASH;
+/** The old Access address still answers, now as a settings tab redirect. */
+export const ACCESS_HASH = "#settings/access";
 
 export const ONBOARDED_KEY = "summrise.local.onboarded";
 export const REMEMBERED_ROUTE_KEY = "summrise.local.route";
 export const CACHED_GROUP_KEY = "summrise.local.group";
 /**
- * The selected AI task id (design/page.md §1.2, §3.1): page state, not an address. `null` (key
- * absent) means no task is selected; the page falls back to the newest running/handed-over task on
- * boot. No task deep link — the address still records a position only.
+ * The selected AI task id (page state, not an address): `null` (key absent) means no task is
+ * selected; the page falls back to the newest running/handed-over task on boot. No task deep
+ * link — the address still records a position only.
  */
 export const SELECTED_TASK_KEY = "summrise.local.task";
 /** The task the operator picked explicitly; a new active task does not steal that view. */
 export const SELECTED_TASK_PIN_KEY = "summrise.local.task.pin";
 /**
- * The hostless status cache (slice 4 §1.5), under its own key: a 2.2.0 host-shaped cache entry
- * must never be replayed as a hostless state, and the two shapes do not share a parser.
+ * The hostless status cache, under its own key: a 2.2.0 host-shaped cache entry must never be
+ * replayed as a hostless state, and the two shapes do not share a parser.
  */
 export const CACHED_HOSTLESS_GROUP_KEY = "summrise.local.group.hostless";
 
@@ -80,14 +83,12 @@ export function machineKey(id: string): string {
 
 /** The route's canonical hash. */
 export function routeHash(route: LocalRoute): string {
-  if (route.kind === "access") return ACCESS_HASH;
-  return route.kind === "fleet"
-    ? `#fleet/${route.page}`
-    : `#machine/${route.machine}/${route.tab}`;
+  if (route.kind === "home") return HOME_HASH;
+  return `#settings/${route.tab}`;
 }
 
-function isTab(value: string): value is LocalTab {
-  return (LOCAL_TABS as readonly string[]).includes(value);
+function isSettingsTab(value: string): value is SettingsTab {
+  return (SETTINGS_TABS as readonly string[]).includes(value);
 }
 
 function isFleetPage(value: string): value is FleetPage {
@@ -101,92 +102,81 @@ function splitHash(hash: string): string {
 export type ResolvedHash = {
   /** False when the fragment names nothing the page knows: a caller leaves the screen alone. */
   known: boolean;
-  /** The route to show, or null when the fragment names only a machine (no tab) / is empty. */
+  /** The route to show, or null when the fragment names nothing routable / is empty. */
   route: LocalRoute | null;
   /** The canonical hash to settle the address on, or null when unknown. */
   canonical: string | null;
 };
 
+const HOME: ResolvedHash = { known: true, route: { kind: "home" }, canonical: HOME_HASH };
+
+function settings(tab: SettingsTab, group?: FleetPage): ResolvedHash {
+  const route: LocalRoute = group === undefined ? { kind: "settings", tab } : { kind: "settings", tab, group };
+  return { known: true, route, canonical: `#settings/${tab}` };
+}
+
+const UNKNOWN: ResolvedHash = { known: false, route: null, canonical: null };
+
 /**
  * Read a fragment against the current membership.
  *
- * Access is a local page setting and is never gated on group membership: `#access`, the old
- * `#fleet/access` address and the legacy `access` alias all resolve to it whether or not this
- * machine is joined. The remaining Fleet addresses while not joined are known legacy/bookmark
- * addresses, not invalid ones: they resolve to this machine's Terminal (Fleet is never mounted
- * when not joined). An unknown fragment is `known: false` so a scroll anchor such as `#updates`
- * does not pull the page off the surface it is showing.
+ * The AI 接入 / 更新与回滚 / 高级 tabs are local page settings and are never gated on group
+ * membership. The group sub-pages (`#fleet/<page>`) redirect to 设备与群组 while joined; while not
+ * joined they redirect to the same settings tab, where the join/create entry lives. Unknown
+ * fragments are `known: false` so a scroll anchor such as `#updates` does not move the page.
  */
 export function resolveHash(hash: string, { joined }: { joined: boolean }): ResolvedHash {
   const raw = splitHash(hash).trim();
-  const fallback: ResolvedHash = {
-    known: true,
-    route: { kind: "machine", machine: "this", tab: "terminal" },
-    canonical: DEFAULT_LOCAL_HASH
-  };
-  const access: ResolvedHash = {
-    known: true,
-    route: { kind: "access" },
-    canonical: ACCESS_HASH
-  };
-  if (raw === "") return { known: false, route: null, canonical: null };
+  if (raw === "") return UNKNOWN;
 
-  // Access is a local page setting, not a Fleet page: always available, even when not joined.
-  if (raw === "access") return access;
-
-  // Canonical machine addressing: #machine/<machine>[/<tab>]
-  if (raw === "machine" || raw.startsWith("machine/")) {
-    const [, machine = "this", tab = "terminal"] = raw.split("/");
-    if (machine === "") return { known: false, route: null, canonical: null };
-    const nextTab: LocalTab = isTab(tab) ? tab : "terminal";
-    const route: LocalRoute = { kind: "machine", machine, tab: nextTab };
-    return { known: true, route, canonical: routeHash(route) };
+  // Canonical addresses.
+  if (raw === "home") return HOME;
+  if (raw === "settings") return settings("access");
+  if (raw.startsWith("settings/")) {
+    const rest = raw.slice("settings/".length);
+    if (isSettingsTab(rest)) return settings(rest);
+    return UNKNOWN;
   }
 
-  // Canonical fleet addressing: #fleet/<page>
+  // Old AI 接入 and Fleet Access addresses: always available, joined or not.
+  if (raw === "access") return settings("access");
+  if (raw === "fleet/access") return settings("access");
+
+  // Canonical group sub-pages (old Fleet): devices & groups, joined or not.
   if (raw.startsWith("fleet/")) {
     const page = raw.slice("fleet/".length);
-    // The old Fleet Access address redirects to the always-available Access route.
-    if (page === "access") return access;
-    if (!isFleetPage(page)) return { known: false, route: null, canonical: null };
-    if (!joined) return fallback;
-    const route: LocalRoute = { kind: "fleet", page };
-    return { known: true, route, canonical: routeHash(route) };
+    if (!isFleetPage(page)) return UNKNOWN;
+    return settings("devices", joined ? page : undefined);
   }
 
-  // Legacy addresses: named redirects, kept as bookmarks and as links inside reused tabs.
+  // Old per-machine pages: tools/machine were 本机 pages, the rest retired local tool tabs.
+  if (raw === "machine" || raw.startsWith("machine/")) {
+    const [, machine = "this", tab = "terminal"] = raw.split("/");
+    if (machine === "") return UNKNOWN;
+    if (tab === "tools") return settings("advanced");
+    if (tab === "machine") return settings("devices");
+    return HOME;
+  }
+
+  // Older legacy hub/device aliases, kept as named redirects.
   const legacyDevice = /^device(?:\/([^/]+))?(?:\/.*)?$/.exec(raw);
   if (legacyDevice) {
     const tab = legacyDevice[1] ?? "terminal";
-    // Retired device tabs keep answering: Overview was the machine's facts (now Machine), Memory
-    // moved to Tools.
-    const mapped: LocalTab = tab === "overview" ? "machine" : tab === "memory" ? "tools" : isTab(tab) ? tab : "terminal";
-    const route: LocalRoute = { kind: "machine", machine: "this", tab: mapped };
-    return { known: true, route, canonical: routeHash(route) };
+    if (tab === "tools" || tab === "memory") return settings("advanced");
+    if (tab === "machine" || tab === "overview") return settings("devices");
+    return HOME;
   }
-  if (raw === "home") {
-    if (joined) return { known: true, route: { kind: "fleet", page: "overview" }, canonical: "#fleet/overview" };
-    return fallback;
-  }
-  if (raw === "machines" || raw === "activity") {
-    if (joined) {
-      const route: LocalRoute = { kind: "fleet", page: raw };
-      return { known: true, route, canonical: routeHash(route) };
-    }
-    return fallback;
-  }
-  if (raw === "capabilities" || raw === "plugins") {
-    return { known: true, route: { kind: "machine", machine: "this", tab: "tools" }, canonical: "#machine/this/tools" };
-  }
-  return { known: false, route: null, canonical: null };
+  if (raw === "capabilities" || raw === "plugins") return settings("advanced");
+  if (raw === "machines" || raw === "activity") return settings("devices", joined ? raw : undefined);
+
+  return UNKNOWN;
 }
 
 /**
  * The address a boot should show.
  *
  * A valid fragment wins and is settled on its canonical spelling. With no fragment, the remembered
- * route is restored when it still resolves under the current membership; otherwise the first-run
- * address (`#machine/this/terminal`) applies.
+ * route is restored when it still resolves; otherwise the workbench (`#home`) applies.
  */
 export function bootHash(
   hash: string,

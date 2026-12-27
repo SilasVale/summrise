@@ -462,6 +462,31 @@ async fn real_process_hostless_group_direct_calls_and_activity_survive_creator_s
         run_started.elapsed()
     );
 
+    // R3 hard contract on the real `/mcp/all` target: a fleet tools/call without the
+    // X-Summrise-Client-* identity headers is refused `client_identity_required` with the missing
+    // headers and next step, before any target work.
+    {
+        let anonymous = cluster
+            .fleet_anonymous("C", &fleet_token, &tools_call(3, "state.get", json!({})))
+            .await;
+        assert_eq!(anonymous.status(), 200, "{}", anonymous.text());
+        let body = anonymous.json();
+        assert_eq!(body["result"]["isError"], true, "{body}");
+        assert_eq!(
+            body["result"]["structuredContent"]["code"], "client_identity_required",
+            "{body}"
+        );
+        assert_eq!(
+            body["result"]["structuredContent"]["missing"],
+            json!(["X-Summrise-Client-Id", "X-Summrise-Client-Name"]),
+            "{body}"
+        );
+        assert_eq!(
+            body["result"]["structuredContent"]["next"]["action"], "configure_mcp_client",
+            "{body}"
+        );
+    }
+
     // 6. Stop the creator/bootstrap process A: there is no host to fall back to (there never was).
     cluster.stop("A");
     assert!(!cluster.node_mut("A").is_running(), "A process is stopped");

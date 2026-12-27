@@ -14,7 +14,7 @@ use summrise_core::task::{
 };
 
 use crate::capabilities::Ctx;
-use crate::mcp::{parse, ToolError};
+use crate::mcp::{parse, ToolError, TASK_TITLE_INVALID_HINT};
 use crate::txns::TaskError;
 
 /// Whether `tool` is one this capability declares.
@@ -34,7 +34,9 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BeginArgs {
-    title: String,
+    /// `title` is required, but parsed as an untyped value so a missing, null or non-string title
+    /// answers the stable `task_title_invalid` argument refusal instead of a generic schema one.
+    title: Option<Value>,
     plan: Option<Value>,
     key: Option<String>,
     idle_timeout_ms: Option<u64>,
@@ -52,7 +54,9 @@ struct UpdateArgs {
 #[serde(deny_unknown_fields)]
 struct EndArgs {
     task_id: String,
-    outcome: String,
+    /// Required (`"completed"` or `"aborted"`); optional at parse time so a missing outcome
+    /// answers a named `-32602` argument error rather than a serde shape message.
+    outcome: Option<String>,
     reason: Option<String>,
 }
 
@@ -78,8 +82,21 @@ pub async fn call(
     match tool {
         "task.begin" => {
             let arguments: BeginArgs = parse(arguments, tool)?;
-            let title = validate_title(&arguments.title)
-                .map_err(|error| text_error(tool, "title", error))?;
+            let raw_title = match arguments.title {
+                None | Some(Value::Null) => return Err(title_invalid(
+                    tool,
+                    "is required; pass one non-empty line of 1..=200 characters (plan is optional)",
+                )),
+                Some(Value::String(title)) => title,
+                Some(_) => {
+                    return Err(title_invalid(
+                        tool,
+                        "must be a string: one non-empty line of 1..=200 characters",
+                    ))
+                }
+            };
+            let title = validate_title(&raw_title)
+                .map_err(|error| title_invalid(tool, &format!("{error}")))?;
             let plan = match &arguments.plan {
                 Some(value) => {
                     parse_plan_input(value).map_err(|error| text_error(tool, "plan", error))?
@@ -184,7 +201,12 @@ pub async fn call(
         "task.end" => {
             let arguments: EndArgs = parse(arguments, tool)?;
             let id = task_id(tool, &arguments.task_id)?;
-            let state = match arguments.outcome.as_str() {
+            let Some(outcome) = arguments.outcome.as_deref() else {
+                return Err(ToolError::Arguments(format!(
+                    "{tool}: outcome is required: \"completed\" or \"aborted\""
+                )));
+            };
+            let state = match outcome {
                 "completed" => TaskState::Completed,
                 "aborted" => TaskState::Aborted,
                 // Never echo the value: `outcome` is an unbounded client string.
@@ -310,6 +332,19 @@ fn task_id(tool: &str, text: &str) -> Result<TaskId, ToolError> {
 /// naming the field, and the value is never echoed.
 fn text_error(tool: &str, field: &str, error: TaskTextError) -> ToolError {
     ToolError::Arguments(format!("{tool}: {field} {error}"))
+}
+
+/// A bad or missing `task.begin.title`: `-32602` with the stable `task_title_invalid` code in
+/// `error.data` (and the field named in the message, never the value).
+fn title_invalid(tool: &str, detail: &str) -> ToolError {
+    ToolError::ArgumentsNamed {
+        message: format!("{tool}: task_title_invalid: title {detail}"),
+        data: json!({
+            "code": "task_title_invalid",
+            "field": "title",
+            "hint": TASK_TITLE_INVALID_HINT,
+        }),
+    }
 }
 
 /// Map a store refusal to the tool-level closed error: text errors are argument errors, every

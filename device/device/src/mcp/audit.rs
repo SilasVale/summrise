@@ -118,6 +118,7 @@ pub(crate) async fn record_task_expiry(
         scope: Some(scope),
         task_id: Some(task_id),
         plan_step: None,
+        client_id: None,
         client_name,
         client_version,
         caller_device_id: caller_device_id.as_deref(),
@@ -184,6 +185,9 @@ pub(crate) struct AuditIdentity<'a> {
     pub(crate) task_id: Option<&'a str>,
     /// The plan step index the call named (`_meta.summrise.plan_step`), when valid.
     pub(crate) plan_step: Option<usize>,
+    /// The stable client id captured from the verified `X-Summrise-Client-Id` hint, when one was
+    /// sent (additive; omitted from JSON when absent).
+    pub(crate) client_id: Option<&'a str>,
     /// The AI client's self-reported name/version (bounded attribution, never identity).
     pub(crate) client_name: Option<&'a str>,
     pub(crate) client_version: Option<&'a str>,
@@ -245,6 +249,8 @@ struct AuditBegin<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     plan_step: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    client_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     client_name: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     client_version: Option<&'a str>,
@@ -302,6 +308,8 @@ struct AuditEnd<'a> {
     task_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan_step: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     client_name: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -534,6 +542,7 @@ impl Audit {
             scope: identity.scope,
             task_id: identity.task_id,
             plan_step: identity.plan_step,
+            client_id: identity.client_id,
             client_name: identity.client_name,
             client_version: identity.client_version,
         })
@@ -573,6 +582,7 @@ impl Audit {
             scope: None,
             task_id: None,
             plan_step: None,
+            client_id: None,
             client_name: None,
             client_version: None,
         })
@@ -663,6 +673,7 @@ impl Audit {
                 scope: identity.scope,
                 task_id: identity.task_id,
                 plan_step: identity.plan_step,
+                client_id: identity.client_id,
                 client_name: identity.client_name,
                 client_version: identity.client_version,
                 duration_ms,

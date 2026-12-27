@@ -7,17 +7,17 @@
 //! real PTY sessions and the real source-driven `/api/local/observe` SSE stream. No in-process
 //! router, no fixture state.
 //!
-//! 1. `ai_door_core_profile_tasks_caps_and_internal_refusals` — install-token `/mcp`:
-//!    `clientInfo` → `tools/list` core profile (task.*, browser.click/type, no txn.*, no
+//! 1. `ai_door_core_profile_tasks_caps_and_internal_refusals` — install-token `/mcp` with the
+//!    R3 identity headers: `tools/list` core profile (task.*, browser.click/type, no txn.*, no
 //!    browser.cast, no full-profile management tools); `txn.begin` and `browser.cast` by name
-//!    are refused with zero auto task and zero audit rows; a bare `host.facts` auto-creates an
-//!    auto task (scrubbed title) visible in `GET /api/local/tasks`; explicit `task.begin`
-//!    plan/key replay and `task_key_conflict`; `task.update`/`status`/`list`; `files.read`
+//!    are refused with zero task and zero audit rows; a bare ambient `host.facts` creates no
+//!    task, while a bare non-ambient `files.list` is refused `task_required` before any side
+//!    effect and creates no task; explicit `task.begin` answers the work badge, plan/key replay
+//!    and `task_key_conflict`; `task.update`/`status`/`list`; `files.read`
 //!    default 64 KiB page + cursor reassembly and explicit `max_bytes` full read; `runs.exec`
 //!    default 64 KiB output cap (`truncated` + `note`, `next:null`, no re-run hint) and explicit
 //!    `max_output_bytes` larger pages; run sessions attach to the task;
-//!    `task.end` receipt keeps the run readable and refuses a later call naming the ended task;
-//!    a later bare call starts a fresh auto task.
+//!    `task.end` receipt keeps the run readable and refuses a later call naming the ended task.
 //! 2. `page_door_keeps_raw_legacy_shapes` — `POST /api/local/mcp` (Panel): full tool catalogue
 //!    including the internal `txn.*`/`browser.cast`; `files.read` >64 KiB returns the raw full
 //!    file in one block (no first-64K page or metadata); `files.write` returns the raw
@@ -330,9 +330,15 @@ async fn mcp_rpc(
     sid: Option<&str>,
     body: Value,
 ) -> (u16, Option<String>, Value) {
+    // A product AI client sends the v2.2.16 hard-contract identity headers on every request;
+    // initialize/tools/list stay open, tools/call requires them. Attribution comes from these
+    // verified headers (display only).
     let mut request = http
         .post(device.url("/mcp"))
         .header("authorization", format!("Bearer {}", token_hex()))
+        .header("x-summrise-client-id", "final-e2e-ai")
+        .header("x-summrise-client-name", "final-e2e-ai")
+        .header("x-summrise-client-version", "0.1.0")
         .header("content-type", "application/json")
         .header("accept", "application/json, text/event-stream");
     if let Some(sid) = sid {
@@ -442,6 +448,9 @@ fn spawn_call(
         let response = http
             .post(format!("{origin}/mcp"))
             .header("authorization", format!("Bearer {}", token_hex()))
+            .header("x-summrise-client-id", "final-e2e-ai")
+            .header("x-summrise-client-name", "final-e2e-ai")
+            .header("x-summrise-client-version", "0.1.0")
             .header("content-type", "application/json")
             .header("accept", "application/json, text/event-stream")
             .header("mcp-session-id", &sid)
@@ -745,7 +754,7 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
         );
     }
 
-    // ── internal tools refused by name at call time: zero auto task, zero audit rows ──
+    // ── internal tools refused by name at call time: zero task, zero audit rows ──
     let txn_refused = call_tool(
         &http,
         &device,
@@ -789,37 +798,47 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
         "internal tool refusals wrote no call audit rows: {audit:?}"
     );
 
-    // ── a bare call auto-creates an ad-hoc task (origin auto, scrubbed title, no plan) ──
+    // ── R3 hard contract: a bare ambient read needs no task and leaves no task behind ──
     let facts = call_tool(&http, &device, &sid, 5, "host.facts", json!({})).await;
     assert_eq!(
         facts["result"]["isError"],
         json!(false),
         "host.facts succeeds: {facts}"
     );
-    let auto_task = {
-        let (status, tasks) = get_json(&http, &device.url("/api/local/tasks")).await;
-        assert_eq!(status, 200, "tasks page read: {tasks}");
-        let rows = tasks["tasks"].as_array().expect("tasks array");
-        let auto = rows
-            .iter()
-            .find(|task| task["origin"] == "auto")
-            .unwrap_or_else(|| panic!("the bare call auto task appears on the page: {tasks}"));
-        assert_eq!(auto["state"], "running", "{auto}");
-        assert_eq!(auto["paused"], false, "{auto}");
-        assert_eq!(auto["ai_detached"], false, "{auto}");
-        assert_eq!(auto["plan_steps"], 0, "an auto task has no plan: {auto}");
-        let title = auto["title"].as_str().expect("auto task title");
-        assert!(
-            title.starts_with("host.facts"),
-            "the auto title is derived from the tool: {title:?}"
-        );
-        assert!(
-            !title.contains('\n') && !title.contains('\r') && title.len() <= 200,
-            "the auto title is one bounded scrubbed line: {title:?}"
-        );
-        assert_eq!(auto["client"]["name"], "final-e2e-ai", "{auto}");
-        auto["task_id"].as_str().expect("auto task id").to_owned()
-    };
+    let (status, tasks) = get_json(&http, &device.url("/api/local/tasks")).await;
+    assert_eq!(status, 200, "tasks page read: {tasks}");
+    assert_eq!(
+        tasks["total"], 0,
+        "a bare ambient read creates no task: {tasks}"
+    );
+
+    // ── R3 hard contract: a bare non-ambient call is refused `task_required` before any side
+    //    effect, with the executable next step, and creates no auto task ──
+    let bare_work = call_tool(
+        &http,
+        &device,
+        &sid,
+        50,
+        "files.list",
+        json!({ "path": "." }),
+    )
+    .await;
+    assert_refused(
+        &bare_work,
+        "bare work call without a task",
+        &["task_required"],
+    );
+    assert_eq!(
+        bare_work["result"]["structuredContent"]["next"]["tool"],
+        json!("task.begin"),
+        "{bare_work}"
+    );
+    let (status, tasks) = get_json(&http, &device.url("/api/local/tasks")).await;
+    assert_eq!(status, 200, "tasks page read: {tasks}");
+    assert_eq!(
+        tasks["total"], 0,
+        "the task_required refusal created no task: {tasks}"
+    );
 
     // ── explicit task.begin with plan/key, idempotent replay, key conflict ──
     let begin_body = json!({
@@ -830,7 +849,6 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
     let begun = call_tool(&http, &device, &sid, 6, "task.begin", begin_body.clone()).await;
     let begin = ok_json(&begun, "task.begin");
     let task_id = begin["task_id"].as_str().expect("task id").to_owned();
-    assert_ne!(task_id, auto_task, "explicit begin mints a new task");
     assert_eq!(begin["state"], "running", "{begin}");
     assert_eq!(begin["plan"][0]["title"], "Read code", "{begin}");
     assert_eq!(begin["plan"][1]["title"], "Patch", "{begin}");
@@ -924,10 +942,6 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
     assert!(
         ids.contains(&task_id.as_str()),
         "task.list names the explicit task: {ids:?}"
-    );
-    assert!(
-        ids.contains(&auto_task.as_str()),
-        "task.list names the auto task: {ids:?}"
     );
     let explicit_row = listed_tasks["tasks"]
         .as_array()
@@ -1147,7 +1161,7 @@ async fn ai_door_core_profile_tasks_caps_and_internal_refusals() {
     assert_eq!(run_session["tool"], "runs.exec", "{run_session}");
     assert_eq!(run_session["state"], "open", "{run_session}");
 
-    // ── task.end: receipt, retained status, ended-task refusal, kept run, fresh auto task ──
+    // ── task.end: receipt, retained status, ended-task refusal, and the kept run still readable ──
     let ended = call_tool(
         &http,
         &device,

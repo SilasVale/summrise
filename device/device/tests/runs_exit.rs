@@ -10,6 +10,7 @@
 #![cfg(unix)]
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -261,12 +262,25 @@ impl Device {
         );
     }
 
-    /// rmcp's own client with the install token as its bearer, exactly as a product client is
-    /// configured. This is the "loopback MCP fixture": the wire is real HTTP, not a router call.
+    /// rmcp's own client with the install token as its bearer and the v2.2.16 AI hard-contract
+    /// identity headers a product client sends on every request. This is the "loopback MCP
+    /// fixture": the wire is real HTTP, not a router call.
     async fn connect(&self) -> RunningService<RoleClient, ()> {
         self.wait_healthy().await;
-        let config = StreamableHttpClientTransportConfig::with_uri(self.url("/mcp"))
+        let mut custom_headers = HashMap::new();
+        for (name, value) in [
+            ("x-summrise-client-id", "runs-exit"),
+            ("x-summrise-client-name", "Runs exit wire"),
+            ("x-summrise-client-version", "0.1.0"),
+        ] {
+            custom_headers.insert(
+                reqwest::header::HeaderName::from_static(name),
+                reqwest::header::HeaderValue::from_static(value),
+            );
+        }
+        let mut config = StreamableHttpClientTransportConfig::with_uri(self.url("/mcp"))
             .auth_header(token_hex());
+        config.custom_headers = custom_headers;
         ().serve(StreamableHttpClientTransport::from_config(config))
             .await
             .unwrap_or_else(|error| {

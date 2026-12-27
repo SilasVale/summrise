@@ -1421,6 +1421,9 @@ mod tests {
     fn gateway_pad_request(pad: usize, token: &str) -> (Value, Value) {
         let mut request = rpc_call();
         request["params"]["arguments"]["pad"] = json!("x".repeat(pad));
+        // The gateway stamps the A7 contract marker on every tools/call; include it in the frame
+        // size the boundary is computed from.
+        request["_summrise_gateway_client"] = json!({ "contract": true });
         let params = json!({ "fleet_token": token, "request": request, "page": false });
         (request, params)
     }
@@ -2120,7 +2123,11 @@ mod tests {
             group["params"].get("fleet_token").is_none(),
             "page calls carry no AI token"
         );
-        assert_eq!(group["params"]["request"], rpc_call());
+        assert_eq!(
+            group["params"]["request"],
+            rpc_call(),
+            "a page bridge call keeps the raw request and is not AI-contract stamped"
+        );
     }
 
     #[tokio::test]
@@ -2540,7 +2547,12 @@ mod tests {
             group["params"].get("device").is_none(),
             "the aggregate target is chosen at the host"
         );
-        assert_eq!(group["params"]["request"], rpc_call());
+        let mut stamped = rpc_call();
+        stamped["_summrise_gateway_client"] = json!({ "contract": true });
+        assert_eq!(
+            group["params"]["request"], stamped,
+            "the gateway stamps the A7 contract marker on every tools/call before forwarding"
+        );
 
         // A host error status/body is relayed with its status: a 401 token family stays 401.
         set_test_dial(Arc::new(|_, _| {

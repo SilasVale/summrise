@@ -31,6 +31,14 @@ use common::*;
 
 const ALL: &str = "/mcp/all";
 
+/// The v2.2.16 AI hard contract: every tools/call on an AI door carries the identity headers.
+/// Harmless on initialize/tools/list, so the fixture sends them on every aggregate/device POST.
+const IDENTITY: &[(&str, &str)] = &[
+    ("x-summrise-client-id", "hub-test"),
+    ("x-summrise-client-name", "Hub test"),
+    ("x-summrise-client-version", "0.1.0"),
+];
+
 fn device_door(id: &str) -> String {
     format!("/mcp/{id}")
 }
@@ -137,7 +145,7 @@ async fn aggregate_call_to_node(fx: &Fixture, id: u64) -> (HttpResponse, String)
     let before_pairs = begins(&fx.node_events()).len();
     let body = tools_call(id, "state.get", json!({"device": fx.node_id}));
     let response = fx
-        .mcp(ALL, Some(&fx.fleet_token), &[], body.to_string())
+        .mcp(ALL, Some(&fx.fleet_token), IDENTITY, body.to_string())
         .await;
     assert_eq!(response.status(), 200, "{}", response.text());
     assert_state_ok(&response);
@@ -171,7 +179,7 @@ async fn initialize_ping_and_unknown_method_are_local_with_no_rows() {
         .mcp(
             ALL,
             Some(&fx.fleet_token),
-            &[],
+            IDENTITY,
             jsonrpc("initialize", Some(41), json!({})).to_string(),
         )
         .await;
@@ -186,7 +194,7 @@ async fn initialize_ping_and_unknown_method_are_local_with_no_rows() {
         .mcp(
             ALL,
             Some(&fx.fleet_token),
-            &[],
+            IDENTITY,
             jsonrpc("ping", Some(42), Value::Null).to_string(),
         )
         .await;
@@ -200,7 +208,7 @@ async fn initialize_ping_and_unknown_method_are_local_with_no_rows() {
         .mcp(
             ALL,
             Some(&fx.fleet_token),
-            &[],
+            IDENTITY,
             jsonrpc("ping", None, Value::Null).to_string(),
         )
         .await;
@@ -211,7 +219,7 @@ async fn initialize_ping_and_unknown_method_are_local_with_no_rows() {
         .mcp(
             ALL,
             Some(&fx.fleet_token),
-            &[],
+            IDENTITY,
             jsonrpc("resources/list", Some(43), json!({})).to_string(),
         )
         .await;
@@ -224,7 +232,7 @@ async fn initialize_ping_and_unknown_method_are_local_with_no_rows() {
         .mcp(
             &device_door(&fx.node_id),
             Some(&fx.node_token),
-            &[],
+            IDENTITY,
             jsonrpc("initialize", Some(44), json!({})).to_string(),
         )
         .await;
@@ -255,7 +263,7 @@ async fn fleet_tools_list_without_an_online_scoped_device_is_a_readable_mcp_erro
     let before = row_counts(&fx);
     let body = jsonrpc("tools/list", Some(1), json!({}));
     let response = fx
-        .mcp(ALL, Some(&fx.fleet_b_only), &[], body.to_string())
+        .mcp(ALL, Some(&fx.fleet_b_only), IDENTITY, body.to_string())
         .await;
     // A non-2xx answer is hidden by streamable-HTTP clients as a transport error; /mcp/all
     // answers request-level failures at HTTP 200 with a readable JSON-RPC error instead.
@@ -292,7 +300,7 @@ async fn fleet_tools_list_selects_the_online_hub_self_when_it_is_in_scope() {
     let before = row_counts(&fx);
     let body = jsonrpc("tools/list", Some(2), json!({}));
     let response = fx
-        .mcp(ALL, Some(&fx.fleet_token), &[], body.to_string())
+        .mcp(ALL, Some(&fx.fleet_token), IDENTITY, body.to_string())
         .await;
     assert_eq!(response.status(), 200, "{}", response.text());
     let json = response.json();
@@ -401,7 +409,7 @@ async fn device_tools_list_is_filtered_without_device_argument_or_aliases() {
     let door = device_door(&fx.node_id);
     let body = jsonrpc("tools/list", Some(7), json!({}));
     let response = fx
-        .mcp(&door, Some(&fx.node_token), &[], body.to_string())
+        .mcp(&door, Some(&fx.node_token), IDENTITY, body.to_string())
         .await;
     assert_eq!(response.status(), 200, "{}", response.text());
     let json = response.json();
@@ -466,7 +474,7 @@ async fn device_tools_call_forwards_and_writes_one_pair() {
     let door = device_door(&fx.node_id);
     let body = tools_call(1, "state.get", json!({}));
     let response = fx
-        .mcp(&door, Some(&fx.node_token), &[], body.to_string())
+        .mcp(&door, Some(&fx.node_token), IDENTITY, body.to_string())
         .await;
     assert_eq!(response.status(), 200, "{}", response.text());
     assert_state_ok(&response);
@@ -559,7 +567,7 @@ async fn grant_bearer_reaches_target_without_token_id() {
     let door = device_door(&fx.node_id);
     let body = tools_call(1, "state.get", json!({}));
     let response = fx
-        .mcp(&door, Some(&fx.grant_bearer), &[], body.to_string())
+        .mcp(&door, Some(&fx.grant_bearer), IDENTITY, body.to_string())
         .await;
     assert_eq!(response.status(), 200, "{}", response.text());
     assert_state_ok(&response);
@@ -599,7 +607,7 @@ async fn self_targets_on_all_three_doors_run_on_the_hub_without_dialing() {
     // (a) `/mcp/all` with an explicit device id naming the hub.
     let body = tools_call(1, "state.get", json!({"device": fx.hub_id}));
     let response = fx
-        .mcp(ALL, Some(&fx.fleet_token), &[], body.to_string())
+        .mcp(ALL, Some(&fx.fleet_token), IDENTITY, body.to_string())
         .await;
     assert_eq!(response.status(), 200, "{}", response.text());
     assert_state_ok(&response);
@@ -619,7 +627,7 @@ async fn self_targets_on_all_three_doors_run_on_the_hub_without_dialing() {
     let door = device_door(&fx.hub_id);
     let body = tools_call(2, "state.get", json!({}));
     let response = fx
-        .mcp(&door, Some(&fx.hub_token), &[], body.to_string())
+        .mcp(&door, Some(&fx.hub_token), IDENTITY, body.to_string())
         .await;
     assert_eq!(response.status(), 200, "{}", response.text());
     assert_state_ok(&response);
@@ -670,7 +678,7 @@ async fn token_refusals_are_401_with_zero_ingress_and_zero_pairs() {
         ("another device's token", &node_door, &fx.hub_token),
     ];
     for (label, path, token) in cases {
-        let response = fx.mcp(path, Some(token), &[], list_body.clone()).await;
+        let response = fx.mcp(path, Some(token), IDENTITY, list_body.clone()).await;
         assert_eq!(response.status(), 401, "{label}: {}", response.text());
         assert_eq!(
             response.json()["error"],
@@ -696,7 +704,12 @@ async fn unknown_device_and_out_of_scope_share_the_same_aggregate_error() {
     let ghost_door = device_door(&fx.ghost_id);
     let body = jsonrpc("tools/list", Some(1), json!({}));
     let response = fx
-        .mcp(&ghost_door, Some(&fx.ghost_token), &[], body.to_string())
+        .mcp(
+            &ghost_door,
+            Some(&fx.ghost_token),
+            IDENTITY,
+            body.to_string(),
+        )
         .await;
     assert_eq!(response.status(), 404, "{}", response.text());
     assert_eq!(response.json()["error"], "unknown_device");
@@ -709,12 +722,17 @@ async fn unknown_device_and_out_of_scope_share_the_same_aggregate_error() {
     // echoed id and compare.
     let out_of_scope = tools_call(2, "state.get", json!({"device": fx.hub_id}));
     let response_out = fx
-        .mcp(ALL, Some(&fx.fleet_b_only), &[], out_of_scope.to_string())
+        .mcp(
+            ALL,
+            Some(&fx.fleet_b_only),
+            IDENTITY,
+            out_of_scope.to_string(),
+        )
         .await;
     let nonexistent = "ff".repeat(32);
     let unknown = tools_call(2, "state.get", json!({"device": nonexistent}));
     let response_unknown = fx
-        .mcp(ALL, Some(&fx.fleet_b_only), &[], unknown.to_string())
+        .mcp(ALL, Some(&fx.fleet_b_only), IDENTITY, unknown.to_string())
         .await;
     assert_eq!(response_out.status(), 200, "{}", response_out.text());
     assert_eq!(
@@ -792,7 +810,12 @@ async fn grant_bearer_refusals_are_403_with_zero_ingress_and_zero_pairs() {
 
     // Corrupted signature: invalid_grant_signature.
     let response = fx
-        .mcp(&node_door, Some(&fx.grant_bad_signature), &[], body.clone())
+        .mcp(
+            &node_door,
+            Some(&fx.grant_bad_signature),
+            IDENTITY,
+            body.clone(),
+        )
         .await;
     assert_eq!(response.status(), 403, "{}", response.text());
     assert_eq!(response.json(), json!({"error":"invalid_grant_signature"}));
@@ -800,7 +823,9 @@ async fn grant_bearer_refusals_are_403_with_zero_ingress_and_zero_pairs() {
 
     // A valid grant for node B presented on the hub device door: grant_device_mismatch.
     let hub_door = device_door(&fx.hub_id);
-    let response = fx.mcp(&hub_door, Some(&fx.grant_bearer), &[], body).await;
+    let response = fx
+        .mcp(&hub_door, Some(&fx.grant_bearer), IDENTITY, body)
+        .await;
     assert_eq!(response.status(), 403, "{}", response.text());
     assert_eq!(response.json(), json!({"error":"grant_device_mismatch"}));
     assert_no_new_rows("grant device mismatch", &fx, &before).await;
@@ -851,7 +876,7 @@ async fn wire_gates_and_budgets_refuse_before_any_row_or_dial() {
         .mcp(
             &node_door,
             Some(&fx.node_token),
-            &[],
+            IDENTITY,
             "{not json".to_string(),
         )
         .await;
@@ -861,7 +886,7 @@ async fn wire_gates_and_budgets_refuse_before_any_row_or_dial() {
 
     // `/mcp` with no principal: 401 with no WWW-Authenticate; a bearer alone is not an authority.
     let wrapper = proxy_wrapper(&fx.node_id, raw_ping(2));
-    let response = fx.mcp("/mcp", None, &[], wrapper.to_string()).await;
+    let response = fx.mcp("/mcp", None, IDENTITY, wrapper.to_string()).await;
     assert_eq!(response.status(), 401, "{}", response.text());
     assert_eq!(response.json()["error"], "unauthorized");
     assert_eq!(
@@ -872,7 +897,7 @@ async fn wire_gates_and_budgets_refuse_before_any_row_or_dial() {
     assert_no_new_rows("/mcp no principal", &fx, &before).await;
 
     let response = fx
-        .mcp("/mcp", Some(&fx.node_token), &[], wrapper.to_string())
+        .mcp("/mcp", Some(&fx.node_token), IDENTITY, wrapper.to_string())
         .await;
     assert_eq!(response.status(), 401, "{}", response.text());
     assert_eq!(response.json()["error"], "unauthorized");
@@ -899,7 +924,7 @@ async fn wire_gates_and_budgets_refuse_before_any_row_or_dial() {
     let huge = "x".repeat(1024 * 1024 + 1024);
     let body = tools_call(4, "state.get", json!({"pad": huge}));
     let response = fx
-        .mcp(&node_door, Some(&fx.node_token), &[], body.to_string())
+        .mcp(&node_door, Some(&fx.node_token), IDENTITY, body.to_string())
         .await;
     assert_eq!(response.status(), 413, "{}", response.text());
     assert_eq!(response.json()["error"], "payload_too_large");
@@ -909,7 +934,7 @@ async fn wire_gates_and_budgets_refuse_before_any_row_or_dial() {
     let huge = "x".repeat(8 * 1024 * 1024 + 1024);
     let body = json!({"jsonrpc":"2.0","id":5,"method":"ping","pad": huge});
     let response = fx
-        .mcp(&node_door, Some(&fx.node_token), &[], body.to_string())
+        .mcp(&node_door, Some(&fx.node_token), IDENTITY, body.to_string())
         .await;
     assert_eq!(response.status(), 413, "{}", response.text());
     assert_eq!(response.json()["error"], "payload_too_large");

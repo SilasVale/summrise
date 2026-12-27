@@ -16,11 +16,12 @@ use super::admission::{
     admit_membership, admit_target, parse_epoch_proof, AdmissionContext, AdmittedCall,
 };
 use super::audit::{
-    diagnostics_from_response, token_display_name, CallDiagnostics, GroupAuditRow, RowFacts,
-    RowRole,
+    diagnostics_from_response, json_content_object, token_display_name, CallDiagnostics,
+    GroupAuditRow, RowFacts, RowRole,
 };
 use super::frame::{parse_call_params, DirectCallParams, ReplayCache};
 use super::{DirectBackend, DirectError, DirectFuture, DirectHold, DirectStateView};
+use crate::mcp::{ClientHint, TaskCapture};
 use crate::remote::{CallControl, CancelReason};
 
 /// Bounded window a deadline-expired call gets to write its audit end row after cancellation.
@@ -106,6 +107,9 @@ pub struct ExecOutcome {
     /// Bounded display/diagnostic facts extracted from the response (`runs.exec` run id, exit
     /// code, closed error kind). Empty for a transport failure or an answer with none.
     pub diagnostics: CallDiagnostics,
+    /// The task this call actually resolved (explicit, inherited, current, auto-created for the
+    /// call, or the one `task.begin` minted), exposed for the target's authoritative row (A4).
+    pub task_id: Option<String>,
 }
 
 /// The local execution seam. Production is [`DeviceServerExecutor`] over the device's existing
@@ -160,9 +164,10 @@ impl DirectExecutor for DeviceServerExecutor {
                 trace: Some(&call.trace),
             };
             let watched = control.clone();
+            let capture = TaskCapture::new();
             let mut response = self
                 .server
-                .handle_controlled(&call.request, caller, control)
+                .handle_controlled_capturing(&call.request, caller, control, capture.clone())
                 .await;
             if let Some(patterns) = &call.tool_list_filter {
                 filter_tools_list(&mut response, patterns);
@@ -198,6 +203,7 @@ impl DirectExecutor for DeviceServerExecutor {
                 outcome,
                 refusal,
                 diagnostics,
+                task_id: capture.get().map(|task| task.as_str().to_owned()),
             }
         })
     }
@@ -231,10 +237,17 @@ fn bounded_id(value: Option<&Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn ids_from_object(object: &serde_json::Map<String, Value>) -> (Option<String>, Option<String>) {
-    let session = bounded_id(object.get("session"))
+fn ids_from_object(
+    tool: Option<&str>,
+    object: &serde_json::Map<String, Value>,
+) -> (Option<String>, Option<String>) {
+    let mut session = bounded_id(object.get("session"))
         .or_else(|| bounded_id(object.get("session_id")))
         .or_else(|| bounded_id(object.get("sessionId")));
+    // `terminal.create` answers `{"id": <session id>, "kind", "shell"}`: its `id` is the session.
+    if session.is_none() && tool == Some("terminal.create") {
+        session = bounded_id(object.get("id"));
+    }
     let txn = bounded_id(object.get("txn"))
         .or_else(|| bounded_id(object.get("txn_id")))
         .or_else(|| bounded_id(object.get("txnId")));
@@ -251,7 +264,7 @@ fn extract_ids(response: &Value, call: &AdmittedCall) -> (Option<String>, Option
         .pointer("/result/structuredContent")
         .and_then(Value::as_object)
     {
-        let (found_session, found_txn) = ids_from_object(object);
+        let (found_session, found_txn) = ids_from_object(call.tool.as_deref(), object);
         if session.is_none() {
             session = found_session;
         }
@@ -259,20 +272,14 @@ fn extract_ids(response: &Value, call: &AdmittedCall) -> (Option<String>, Option
             txn = found_txn;
         }
     }
-    if session.is_none() || txn.is_none() {
-        if let Some(text) = response
-            .pointer("/result/content/0/text")
-            .and_then(Value::as_str)
-            .filter(|text| text.len() <= 16 * 1024)
-        {
-            if let Ok(Value::Object(object)) = serde_json::from_str::<Value>(text) {
-                let (found_session, found_txn) = ids_from_object(&object);
-                if session.is_none() {
-                    session = found_session;
-                }
-                if txn.is_none() {
-                    txn = found_txn;
-                }
+    if (session.is_none() || txn.is_none()) && !matches!(call.tool.as_deref(), Some("runs.exec")) {
+        if let Some(object) = json_content_object(response) {
+            let (found_session, found_txn) = ids_from_object(call.tool.as_deref(), &object);
+            if session.is_none() {
+                session = found_session;
+            }
+            if txn.is_none() {
+                txn = found_txn;
             }
         }
     }
@@ -657,6 +664,7 @@ impl DirectTarget {
                     elapsed,
                     now,
                     &CallDiagnostics::default(),
+                    None,
                 )
                 .await;
                 return Err(DirectError::new(
@@ -679,6 +687,7 @@ impl DirectTarget {
                 elapsed,
                 now,
                 &outcome.diagnostics,
+                outcome.task_id.as_deref(),
             )
             .await;
             return Ok(outcome.response);
@@ -694,6 +703,7 @@ impl DirectTarget {
                 elapsed,
                 now,
                 &outcome.diagnostics,
+                outcome.task_id.as_deref(),
             )
             .await;
             return Err(DirectError::new(
@@ -723,6 +733,7 @@ impl DirectTarget {
                 duration_ms,
                 now,
                 &diagnostics,
+                outcome.task_id.as_deref(),
             )
             .await;
             return Ok(Self::target_oversized_answer_inner(
@@ -742,6 +753,7 @@ impl DirectTarget {
             duration_ms,
             now,
             &outcome.diagnostics,
+            outcome.task_id.as_deref(),
         )
         .await;
         Ok(outcome.response)
@@ -883,6 +895,7 @@ impl DirectTarget {
         elapsed: u64,
         now: u64,
         diagnostics: &CallDiagnostics,
+        task_id: Option<&str>,
     ) {
         self.record_execution_row_with_ids(
             admitted,
@@ -895,6 +908,7 @@ impl DirectTarget {
             elapsed.max(1),
             now,
             diagnostics,
+            task_id,
         )
         .await;
     }
@@ -912,9 +926,13 @@ impl DirectTarget {
         duration_ms: u64,
         now: u64,
         diagnostics: &CallDiagnostics,
+        task_id: Option<&str>,
     ) {
         let hold = &admitted.hold;
         let token_id = admitted.token_id.as_deref().unwrap_or("");
+        // The gateway-stamped client attribution travels in the forwarded request; the target row
+        // records it as display attribution only (never authorization).
+        let hint = ClientHint::from_request(&admitted.request);
         let row = GroupAuditRow::new(RowFacts {
             role: RowRole::Target,
             ts_ms: now,
@@ -926,12 +944,16 @@ impl DirectTarget {
             credential_kind: admitted.credential_kind,
             credential_id: &admitted.credential_id,
             credential_name: token_display_name(&view.snapshot.tokens, token_id).as_deref(),
+            client_id: hint.as_ref().and_then(|hint| hint.id.as_deref()),
+            client_name: hint.as_ref().and_then(|hint| hint.name.as_deref()),
+            client_version: hint.as_ref().and_then(|hint| hint.version.as_deref()),
             token_id,
             holder_id: &hold.holder_id(),
             method: &admitted.method,
             tool: admitted.tool.as_deref(),
             session_id,
             txn_id,
+            task_id,
             epoch: view.epoch,
             duration_ms,
             status,
@@ -988,6 +1010,7 @@ impl DirectTarget {
         };
         let credential_name =
             matched.and_then(|record| token_display_name(&view.snapshot.tokens, &record.id));
+        let hint = ClientHint::from_request(&parsed.request);
         let row = GroupAuditRow::new(RowFacts {
             role: RowRole::Target,
             ts_ms: now,
@@ -999,6 +1022,9 @@ impl DirectTarget {
             credential_kind,
             credential_id: &credential_id,
             credential_name: credential_name.as_deref(),
+            client_id: hint.as_ref().and_then(|hint| hint.id.as_deref()),
+            client_name: hint.as_ref().and_then(|hint| hint.name.as_deref()),
+            client_version: hint.as_ref().and_then(|hint| hint.version.as_deref()),
             // A hash-matched active record names the token; an unknown/revoked or malformed
             // bearer leaves the id and name empty (never the presented bearer).
             token_id,
@@ -1007,6 +1033,7 @@ impl DirectTarget {
             tool: tool.as_deref(),
             session_id: None,
             txn_id: None,
+            task_id: None,
             epoch: view.epoch,
             duration_ms: started.elapsed().as_millis() as u64,
             status: error.http_status(),
@@ -1056,12 +1083,16 @@ impl DirectTarget {
                 credential_kind: "",
                 credential_id: "",
                 credential_name: None,
+                client_id: None,
+                client_name: None,
+                client_version: None,
                 token_id: "",
                 holder_id: "",
                 method: "",
                 tool: None,
                 session_id: None,
                 txn_id: None,
+                task_id: None,
                 epoch: view.epoch,
                 duration_ms: started.elapsed().as_millis() as u64,
                 status: error.http_status(),
@@ -1171,6 +1202,82 @@ mod tests {
             624_000,
             "a caller cannot extend a runs.* call past the class ceiling"
         );
+    }
+
+    fn admitted_for(request: Value, tool: &str) -> AdmittedCall {
+        AdmittedCall {
+            request,
+            method: "tools/call".to_owned(),
+            tool: Some(tool.to_owned()),
+            hold: DirectHold::token("77", "11".repeat(32)),
+            credential_kind: "fleet_token",
+            credential_id: "77".to_owned(),
+            token_id: Some("77".to_owned()),
+            caller_device_id: "11".repeat(32),
+            door: crate::group::direct_mcp::frame::Door::Fleet,
+            allow_destructive: false,
+            scope: Vec::new(),
+            tool_list_filter: None,
+            trace: "ab".repeat(16),
+            session_hint: None,
+            txn_hint: None,
+        }
+    }
+
+    #[test]
+    fn result_extraction_reads_json_content_for_terminal_create_txn_begin_and_runs_exec() {
+        // terminal.create: the text content's `id` is the session id.
+        let created = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": {
+                "isError": false,
+                "content": [{"type": "text", "text": "{\"id\":\"term-1\",\"kind\":\"pty\",\"shell\":\"bash\"}"}]
+            }
+        });
+        let call = admitted_for(created.clone(), "terminal.create");
+        let (session, txn) = extract_ids(&created, &call);
+        assert_eq!(session.as_deref(), Some("term-1"));
+        assert!(txn.is_none());
+
+        // txn.begin: the text content's `txn` is the transaction id.
+        let begun = json!({
+            "jsonrpc": "2.0", "id": 2,
+            "result": {
+                "isError": false,
+                "content": [{"type": "text", "text": "{\"txn\":\"txn-atomic-1\",\"state\":\"open\"}"}]
+            }
+        });
+        let call = admitted_for(begun.clone(), "txn.begin");
+        let (session, txn) = extract_ids(&begun, &call);
+        assert!(session.is_none());
+        assert_eq!(txn.as_deref(), Some("txn-atomic-1"));
+
+        // runs.exec completed envelope: run id and exit code from the JSON content.
+        let long = json!({
+            "jsonrpc": "2.0", "id": 3,
+            "result": {
+                "isError": false,
+                "content": [{"type": "text", "text": "{\"id\":\"run-long\",\"exit_code\":0,\"timed_out\":false,\"stdout\":\"done\"}"}]
+            }
+        });
+        let call = admitted_for(long.clone(), "runs.exec");
+        let diagnostics = diagnostics_from_response(Some("runs.exec"), &long);
+        assert_eq!(diagnostics.run_id.as_deref(), Some("run-long"));
+        assert_eq!(diagnostics.exit_code, Some(0));
+        let (session, txn) = extract_ids(&long, &call);
+        assert!(session.is_none() && txn.is_none());
+
+        // runs.exec accepted envelope (wait:false): the run id only.
+        let short = json!({
+            "jsonrpc": "2.0", "id": 4,
+            "result": {
+                "isError": false,
+                "content": [{"type": "text", "text": "{\"id\":\"run-short\",\"state\":\"accepted\",\"accepted\":true}"}]
+            }
+        });
+        let diagnostics = diagnostics_from_response(Some("runs.exec"), &short);
+        assert_eq!(diagnostics.run_id.as_deref(), Some("run-short"));
+        assert_eq!(diagnostics.exit_code, None);
     }
 
     #[test]

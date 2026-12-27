@@ -459,9 +459,9 @@ async fn journal_day_counts_the_day_by_door_and_failure() {
     assert_eq!(document["day_start_ms"], json!(now - 3_600_000));
     assert_eq!(document["day_end_ms"], json!(now + 60_000));
     // The read's own started half is a row of the day too; it has no outcome yet, so it is not a
-    // call in any bucket. The read is a bare AI call, so its ad-hoc auto task emits one
-    // `task.started` row as well (D4 C).
-    assert_eq!(document["scanned"], 7, "{document}");
+    // call in any bucket. A6: `journal.day` is an ambient read, so the read leaves no running
+    // auto task and emits no `task.started` row.
+    assert_eq!(document["scanned"], 6, "{document}");
     assert_eq!(document["more"], false, "{document}");
     assert_eq!(
         document["calls"]["loopback"],
@@ -484,9 +484,8 @@ async fn journal_day_counts_the_day_by_door_and_failure() {
         json!({ "calls": 1, "failed": 0 })
     );
     assert_eq!(document["oldest_seq"], 1);
-    // The read's auto `task.started` and its own `call.started` are the newest rows while it
-    // runs; the started half is the last one written.
-    assert_eq!(document["last_seq"], 7);
+    // The read's own `call.started` is the newest row while it runs; it is the last one written.
+    assert_eq!(document["last_seq"], 6);
     assert!(
         document["oldest_ts"]
             .as_str()

@@ -4583,11 +4583,11 @@ describe("Access is hub-only", () => {
     fireEvent.click(screen.getByRole("button", { name: /仅使用本机/ }));
     await waitFor(() => expect(document.querySelector("[data-lf-shell]")?.getAttribute("data-onboarding")).toBe("false"));
 
-    // Option D: one 56px icon rail with a single aria-current (the workbench), no Access entry and
-    // no Fleet group while local; the 320px AI-ops column shows the no-task state and the stage
-    // shows an honest idle AI-operations desktop (no fabricated local session windows) with the Dock.
+    // 2026-12-27 one-task/one-thread shell: a two-destination rail (工作台 / 设置) with a single
+    // aria-current, no Access entry and no Fleet group while local; the home page shows the
+    // empty/connect CTA and the 2.2.14 live workbench stays hidden until 展开实时画面 is asked for.
     const rail = screen.getByRole("navigation", { name: "主导航" });
-    expect(within(rail).queryByRole("button", { name: "Access" })).toBeNull();
+    expect(within(rail).getAllByRole("button").map((button) => button.getAttribute("data-lf-rail-btn"))).toEqual(["home", "settings"]);
     expect(screen.queryByRole("navigation", { name: "Fleet" })).toBeNull();
     expect(screen.queryByRole("navigation", { name: "Machine workspace" })).toBeNull();
     const currentIn = (root: HTMLElement) =>
@@ -4595,13 +4595,14 @@ describe("Access is hub-only", () => {
         .getAllByRole("button")
         .filter((button) => button.getAttribute("aria-current") === "page");
     expect(currentIn(rail)).toHaveLength(1);
-    expect(currentIn(rail)[0]).toHaveAttribute("data-lf-rail-btn", "workbench");
+    expect(currentIn(rail)[0]).toHaveAttribute("data-lf-rail-btn", "home");
     expect(document.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
-    expect(document.querySelector("[data-lf-ops-empty]")?.textContent ?? "").toContain("当前没有 AI 任务");
-    expect(document.querySelector("[data-lf-stage]")).toBeTruthy();
-    expect(document.querySelector("[data-lf-dock]")).toBeTruthy();
-    expect(document.querySelector("[data-lf-window]")).toBeNull();
-    expect(document.querySelector('[data-lf-idle="true"]')).toBeTruthy();
+    expect(window.location.hash).toBe("#home");
+    expect(document.querySelector("[data-lf-home-empty]")?.textContent ?? "").toContain("让 AI 可以操作这台电脑");
+    expect(document.querySelector("[data-lf-home-connect]")).toBeTruthy();
+    expect(document.querySelector("[data-lf-overlay]")).toBeNull();
+    expect(document.querySelector("[data-lf-desktop]")).toBeNull();
+    expect(document.querySelector("[data-lf-ops]")).toBeNull();
 
     // None of the hub's reads ran: no fleet, tokens, audit, tools, health or workspace calls.
     for (const read of [
@@ -4628,16 +4629,19 @@ describe("Access is hub-only", () => {
     render(<App />);
 
     await waitFor(() => expect(document.querySelector("[data-lf-shell]")?.getAttribute("data-onboarding")).toBe("false"));
-    // Access is a local page setting now: the bookmark stays on #access and renders the inline page.
-    await waitFor(() => expect(document.querySelector('[data-lf-page="access"]')).toBeTruthy());
-    expect(window.location.hash).toBe("#access");
-    expect(document.querySelector("[data-lf-access-page]")).toBeTruthy();
-    expect(document.querySelector("[data-lf-access-mode='page']")).toBeTruthy();
+    // 2026-12-27: #access redirects to the AI 接入 settings tab, which mounts the page access
+    // panel (DInviteAccess) instead of the old Access page or sheet.
+    await waitFor(() => expect(document.querySelector('[data-lf-settings="true"]')).toBeTruthy());
+    await waitFor(() => expect(window.location.hash).toBe("#settings/access"));
+    expect(document.querySelector('[data-lf-settings-tab="access"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(document.querySelector("[data-lf-invite-access]")).toBeTruthy();
+    expect(document.querySelector("[data-lf-access-page]")).toBeNull();
     expect(document.querySelector("[data-lf-stage]")).toBeNull();
     expect(document.querySelector("[data-lf-fleet-sheet]")).toBeNull();
     expect(screen.queryByRole("heading", { name: "Access is on the hub", level: 1 })).toBeNull();
-    expect(screen.getByRole("heading", { name: /接入与策略|Access & policy/, level: 1 })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /接入与策略|Access & policy/, level: 1 })).toBeNull();
     expect(document.querySelector(".access-page")).toBeNull();
+    expect(document.querySelector("[data-lf-rail] [aria-current='page']")?.getAttribute("data-lf-rail-btn")).toBe("settings");
     expect(screen.queryByRole("link", { name: "Open Access on the hub" })).toBeNull();
     for (const read of [mocks.workspace, mocks.tokens, mocks.installer, mocks.devices, mocks.audit]) {
       expect(read).not.toHaveBeenCalled();

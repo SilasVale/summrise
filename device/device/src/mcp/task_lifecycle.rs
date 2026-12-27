@@ -80,6 +80,9 @@ pub(super) struct ScopeInput<'a> {
     pub(super) trace: &'a str,
     pub(super) subject: Option<&'a Value>,
     pub(super) session_handle: Option<&'a SessionHandle>,
+    /// Whether this call arrived through an AI door (the v2.2.16 hard contract: no auto task;
+    /// non-ambient work with no running task is refused `task_required`).
+    pub(super) enforce_contract: bool,
 }
 
 /// A refusal decided during scope resolution, before `authorize`/`admit`.
@@ -158,6 +161,43 @@ impl ScopeRefusal {
             plan_step: None,
             counted: Some(task.txn.clone()),
             carried: Some(task.txn.clone()),
+        }
+    }
+
+    /// The owner paused all AI work: answer `operator_paused` before asking the caller to begin
+    /// a task (`task.begin` is paused too — the model must stop and tell the owner).
+    fn operator_paused(name: &str) -> ScopeRefusal {
+        ScopeRefusal {
+            kind: "operator_paused",
+            message: format!(
+                "{name}: operator_paused: the operator paused all AI work on this device; it \
+                 resumes only when the operator resumes it"
+            ),
+            data: Some(json!({
+                "code": "operator_paused",
+                "scope": "all",
+                "retryable": true,
+                "retry_after_ms": 1000,
+                "hint": "The owner paused AI work. Do not retry; stop and tell the owner.",
+            })),
+            task_id: None,
+            plan_step: None,
+            counted: None,
+            carried: None,
+        }
+    }
+
+    /// A7 hard contract: a non-ambient call on an AI door with no running task. The sentence is
+    /// the documented model-readable one; `data` carries the executable `task.begin` next step.
+    fn task_required() -> ScopeRefusal {
+        ScopeRefusal {
+            kind: "task_required",
+            message: super::contract::TASK_REQUIRED_MESSAGE.to_owned(),
+            data: Some(super::contract::task_required_data()),
+            task_id: None,
+            plan_step: None,
+            counted: None,
+            carried: None,
         }
     }
 
@@ -540,10 +580,62 @@ impl DeviceServer {
                 }
             }
             (None, None) => {
-                // An explicit `txn` that names a task transaction is a task context (task state,
-                // owner and pause rules apply); any other explicit/implicit legacy context keeps
-                // the pre-Task path.
-                if let Some(txn_id) = &explicit_legacy {
+                // A7 hard contract: on an enforced AI door any non-ambient call with no running
+                // task is refused `task_required` before any side effect. Legacy transaction state
+                // never stands in for a task, and no auto task is created. Ambient reads stay
+                // task-free (they still need the identity headers, enforced in `call.rs`). An
+                // explicit `txn` that names a task transaction still binds that task.
+                if input.enforce_contract {
+                    let explicit_txn_task = explicit_legacy.as_ref().and_then(|txn_id| {
+                        self.txns.get(txn_id).and_then(|txn| txn.task().cloned())
+                    });
+                    if let Some(task) = explicit_txn_task {
+                        Some(task)
+                    } else {
+                        let current = input.current.clone().and_then(|id| {
+                            self.txns
+                                .task(&id)
+                                .filter(|task| !task.state.is_ended())
+                                .map(|task| task.id)
+                        });
+                        match current {
+                            Some(id) => {
+                                from_current = true;
+                                Some(id)
+                            }
+                            None => {
+                                if !matches!(input.meta.plan_step, PlanStepMeta::Absent) {
+                                    return Err(ScopeRefusal::no_plan_step(name));
+                                }
+                                if core_registry::ambient_read(name) {
+                                    return Ok(TxnResolution {
+                                        policy,
+                                        session: session.clone(),
+                                        candidate: None,
+                                        counted: None,
+                                        carried: None,
+                                        explicit: false,
+                                        task: None,
+                                        plan_step: None,
+                                        step_title: None,
+                                        auto_task: false,
+                                        supersede_auto: None,
+                                    });
+                                }
+                                // Owner pause outranks the task hint: `task.begin` is paused too,
+                                // so a paused client must stop and tell the owner rather than be
+                                // told to begin a task it cannot begin.
+                                if self.operator.control.is_operator_paused() {
+                                    return Err(ScopeRefusal::operator_paused(name));
+                                }
+                                return Err(ScopeRefusal::task_required());
+                            }
+                        }
+                    }
+                } else if let Some(txn_id) = &explicit_legacy {
+                    // An explicit `txn` that names a task transaction is a task context (task
+                    // state, owner and pause rules apply); any other explicit/implicit legacy
+                    // context keeps the pre-Task path.
                     self.txns.get(txn_id).and_then(|txn| txn.task().cloned())
                 } else if legacy_tool || has_implicit_legacy || auto_task_excluded(holder) {
                     None
@@ -566,6 +658,26 @@ impl DeviceServer {
                             // authorization/audit preflight (see `call.rs`).
                             if !matches!(input.meta.plan_step, PlanStepMeta::Absent) {
                                 return Err(ScopeRefusal::no_plan_step(name));
+                            }
+                            // A6: a bare call to the session-free read-only ambient set needs no
+                            // task and must not leave a running auto task; it falls through to
+                            // the legacy transaction resolution, which answers no task for an
+                            // exempt read. Calls that need a task/session (and any ambient call
+                            // made under a current task) keep the current behavior.
+                            if core_registry::ambient_read(name) {
+                                return Ok(TxnResolution {
+                                    policy,
+                                    session: session.clone(),
+                                    candidate: None,
+                                    counted: None,
+                                    carried: None,
+                                    explicit: false,
+                                    task: None,
+                                    plan_step: None,
+                                    step_title: None,
+                                    auto_task: false,
+                                    supersede_auto: None,
+                                });
                             }
                             return Ok(TxnResolution {
                                 policy,

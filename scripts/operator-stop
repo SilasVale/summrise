@@ -5,8 +5,12 @@ Talks only to the local loopback operator API (no token, no cookie, no page):
 
   stop    POST /api/local/operator/stop
           pause all AI work, cancel in-flight AI calls and pending approvals
+  stop --task <id>
+          pause one running task and cancel its pending approvals
   resume  POST /api/local/operator/pause {"scope":"all","paused":false}
           resume AI work
+  resume --task <id>
+          resume one paused task
   status  GET  /api/local/operator
           read the operator snapshot (read-only)
 
@@ -139,7 +143,17 @@ def require_snapshot(status: int, raw: str) -> dict:
     return body
 
 
-def command_stop(port: int, timeout: float, reason: Optional[str]) -> dict:
+def command_stop(port: int, timeout: float, reason: Optional[str], task: Optional[str] = None) -> dict:
+    if task is not None:
+        body = {"scope": "task", "task_id": task, "paused": True}
+        if reason is not None:
+            body["reason"] = reason
+        status, raw = call(port, "POST", "/api/local/operator/pause", body, timeout)
+        result = require_ok(status, raw, "stop task")
+        paused = result.get("paused", result.get("operator_paused"))
+        if paused is not True:
+            raise CliError(1, "stop task failed: the local API answered but the task is not paused")
+        return result
     body = {} if reason is None else {"reason": reason}
     status, raw = call(port, "POST", "/api/local/operator/stop", body, timeout)
     result = require_ok(status, raw, "stop")
@@ -149,12 +163,17 @@ def command_stop(port: int, timeout: float, reason: Optional[str]) -> dict:
     return result
 
 
-def command_resume(port: int, timeout: float, reason: Optional[str]) -> dict:
-    body = {"scope": "all", "paused": False}
+def command_resume(port: int, timeout: float, reason: Optional[str], task: Optional[str] = None) -> dict:
+    body = {"scope": "task", "task_id": task, "paused": False} if task is not None else {"scope": "all", "paused": False}
     if reason is not None:
         body["reason"] = reason
     status, raw = call(port, "POST", "/api/local/operator/pause", body, timeout)
-    result = require_ok(status, raw, "resume")
+    result = require_ok(status, raw, "resume task" if task is not None else "resume")
+    if task is not None:
+        paused = result.get("paused", result.get("operator_paused"))
+        if paused is True:
+            raise CliError(1, "resume task failed: the local API answered but the task is still paused")
+        return result
     paused = result.get("operator_paused", result.get("paused"))
     if paused is True:
         raise CliError(1, "resume failed: the local API answered but AI work is still paused")
@@ -186,6 +205,12 @@ def summary_stop(body: dict) -> str:
     approvals = body.get("approvals_cancelled")
     calls = calls if isinstance(calls, int) else 0
     approvals = approvals if isinstance(approvals, int) else 0
+    if body.get("scope") == "task":
+        task = str(body.get("task_id") or "?")
+        return (
+            f"AI task {task} paused — {plural(approvals, 'approval')} cancelled"
+            f"{state_facts(body)}"
+        )
     return (
         f"AI work stopped — {plural(calls, 'call')} cancelled, "
         f"{plural(approvals, 'approval')} cancelled{state_facts(body)}"
@@ -193,6 +218,8 @@ def summary_stop(body: dict) -> str:
 
 
 def summary_resume(body: dict) -> str:
+    if body.get("scope") == "task":
+        return f"AI task {body.get('task_id') or '?'} resumed{state_facts(body)}"
     return f"AI work resumed{state_facts(body)}"
 
 
@@ -238,6 +265,12 @@ def main(argv: Optional[list] = None) -> int:
         choices=["stop", "resume", "status"],
         help="stop all AI work, resume it, or read the operator snapshot",
     )
+    parser.add_argument(
+        "--task",
+        default=None,
+        metavar="TASK_ID",
+        help="with stop/resume: pause or resume one task instead of all AI work",
+    )
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"local device port (default: {DEFAULT_PORT})")
     parser.add_argument(
         "--timeout",
@@ -252,12 +285,14 @@ def main(argv: Optional[list] = None) -> int:
         parser.error("--port must be between 1 and 65535")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
+    if args.task is not None and args.command == "status":
+        parser.error("--task is only valid with stop or resume")
     try:
         if args.command == "stop":
-            result = command_stop(args.port, args.timeout, args.reason)
+            result = command_stop(args.port, args.timeout, args.reason, args.task)
             summary = summary_stop(result)
         elif args.command == "resume":
-            result = command_resume(args.port, args.timeout, args.reason)
+            result = command_resume(args.port, args.timeout, args.reason, args.task)
             summary = summary_resume(result)
         else:
             result = command_status(args.port, args.timeout)

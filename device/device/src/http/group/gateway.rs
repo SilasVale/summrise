@@ -237,6 +237,10 @@ pub(crate) fn gateway_result(result: Value) -> Response {
 pub(crate) async fn gateway_mcp_all(State(app): State<AppState>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let headers = parts.headers;
+    // Optional AI-client attribution headers (display only, never authorization). Parsed before
+    // the body is spent and carried into the direct fleet path; a malformed or absent value never
+    // refuses the call.
+    let client = crate::mcp::ClientHint::from_headers(&headers);
 
     // Body bound: the declared length first, then the collected bytes (8 MiB).
     if let Some(declared) = headers
@@ -332,17 +336,23 @@ pub(crate) async fn gateway_mcp_all(State(app): State<AppState>, request: Reques
 
     // Hostless: validate the fleet token locally, resolve the target and call it directly.
     if direct_mcp::enabled_for(&app.data) {
-        return direct_mcp::caller::fleet_mcp_observed(
+        return direct_mcp::caller::fleet_mcp_observed_with_client(
             &token,
             &request,
             Some(&app.operator.access),
+            &client,
         )
         .await;
     }
     let budget = mcp_budget(&request);
+    // Legacy host-op path: the only place the hint can ride is the forwarded MCP request. Stamp
+    // it (after stripping any client-supplied copy) so the host's gateway_call can lift it into
+    // the reconstructed `/mcp/all` request's headers without changing the group op schema.
+    let mut forwarded = request.clone();
+    client.stamp(&mut forwarded);
     let params = json!({
         "fleet_token": token,
-        "request": request,
+        "request": forwarded,
         "page": false,
     });
     // The forward rides one group frame: a request that cannot fit is a closed 413, never a

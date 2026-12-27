@@ -40,6 +40,7 @@ use crate::watchdog;
 mod access;
 mod app_state;
 mod audit_query;
+mod connect;
 mod events_local;
 mod gate;
 mod group;
@@ -72,7 +73,9 @@ mod status_wire;
 mod tasks;
 mod token_file;
 mod txn_facts;
+mod update_ops;
 
+use connect::local_connect;
 use journal_read::journal_read_api;
 use local_entry::{local_health, local_not_found, local_session};
 use local_mcp::local_mcp_call;
@@ -99,6 +102,7 @@ use tasks::{local_task_detail, local_tasks};
 use token_file::parse_token_file;
 use token_file::{bearer_token, constant_time_eq, decode_hex_32, load_token};
 use txn_facts::txn_facts;
+use update_ops::{local_rollback, local_update_state};
 pub(crate) mod router;
 
 pub(crate) use app_state::AppState;

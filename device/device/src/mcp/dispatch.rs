@@ -12,9 +12,10 @@ use summrise_core::task::{FLEET_TOKEN_CLIENT_NAME, LOCAL_AI_CLIENT_NAME};
 use summrise_core::{ClientAttribution, Holder, HolderKind};
 
 use super::{
-    jsonrpc_error, jsonrpc_result, parse_call_meta, Answer, Call, CallContext, CallFailure, Caller,
-    DeviceServer,
+    jsonrpc_error, jsonrpc_result, parse_call_meta, Answer, Arrival, Call, CallContext,
+    CallFailure, Caller, ClientHint, DeviceServer, TaskCapture,
 };
+use crate::mcp::call_failure::jsonrpc_error_data;
 use crate::remote::CallControl;
 
 impl DeviceServer {
@@ -40,7 +41,10 @@ impl DeviceServer {
         let context = CallContext {
             meta: Default::default(),
             client,
+            client_id: None,
             session: None,
+            task_capture: None,
+            enforce_contract: false,
         };
         let (outcome, journal_seq) = self
             .execute_call_with_context(call.tool, call.arguments, call.caller, control, context)
@@ -62,7 +66,22 @@ impl DeviceServer {
         caller: Caller<'_>,
         control: Option<CallControl>,
     ) -> Value {
-        self.handle_acknowledged_controlled(request, caller, control)
+        self.handle_acknowledged_controlled_with(request, caller, control, None)
+            .await
+            .0
+    }
+
+    /// [`handle_controlled`] with a [`TaskCapture`] the call path fills with the task it actually
+    /// resolved (explicit, inherited, auto-created or `task.begin`'s minted task). Used by the
+    /// group target hook so its authoritative row names `task_id` without a second task lookup.
+    pub(crate) async fn handle_controlled_capturing(
+        &self,
+        request: &Value,
+        caller: Caller<'_>,
+        control: Option<CallControl>,
+        capture: TaskCapture,
+    ) -> Value {
+        self.handle_acknowledged_controlled_with(request, caller, control, Some(capture))
             .await
             .0
     }
@@ -81,6 +100,18 @@ impl DeviceServer {
         request: &Value,
         caller: Caller<'_>,
         control: Option<CallControl>,
+    ) -> (Value, Option<u64>) {
+        self.handle_acknowledged_controlled_with(request, caller, control, None)
+            .await
+    }
+
+    /// The one raw JSON-RPC handler with the optional task capture the target hook passes.
+    pub(crate) async fn handle_acknowledged_controlled_with(
+        &self,
+        request: &Value,
+        caller: Caller<'_>,
+        control: Option<CallControl>,
+        task_capture: Option<TaskCapture>,
     ) -> (Value, Option<u64>) {
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         let method = request.get("method").and_then(Value::as_str);
@@ -169,11 +200,39 @@ impl DeviceServer {
                 // attribution comes only from the verified door (see [`raw_client`]). The parsed
                 // claim stays ignored so a raw client cannot label itself `本机 AI` or another
                 // client's name.
-                let client = raw_client(caller);
+                //
+                // The gateway-stamped client hint is different: it is captured from the
+                // `X-Summrise-Client-*` HTTP headers on the AI door and stamped into the
+                // forwarded request after a gateway strips any client-supplied copy. It is read
+                // only for a mesh admission (a gateway forward / direct target call), never from
+                // the client payload, and it is display attribution plus fleet-token task-holder
+                // scoping — never authorization.
+                let hint = if caller.arrival() == Arrival::Mesh {
+                    ClientHint::from_request(request)
+                } else {
+                    None
+                };
+                // The hard contract (A7) is enforced only for a mesh-arriving call whose gateway
+                // stamped the `tools/call` with `"contract": true` (local `/mcp` enforces in the
+                // registry itself). Raw `Owner`/`Grant`/legacy mesh calls without the marker stay
+                // exempt. On an enforced door attribution is the verified header hint only: no
+                // session/clientInfo/fallback may stand in for the required identity headers.
+                let enforce_contract = hint.as_ref().is_some_and(ClientHint::is_contract);
+                let client = if enforce_contract {
+                    hint.as_ref().and_then(ClientHint::attribution)
+                } else {
+                    hint.as_ref()
+                        .and_then(ClientHint::attribution)
+                        .or_else(|| raw_client(caller))
+                };
+                let client_id = hint.and_then(|hint| hint.id);
                 let context = CallContext {
                     meta,
                     client,
+                    client_id,
                     session: None,
+                    task_capture,
+                    enforce_contract,
                 };
                 let (outcome, journal_seq) = self
                     .execute_call_with_context(name, arguments, caller, control, context)
@@ -187,6 +246,11 @@ impl DeviceServer {
                             &format!("the tool result could not be serialized: {error}"),
                         ),
                     },
+                    // A `-32602` argument error that names a stable code carries it in
+                    // JSON-RPC `error.data` beside the sentence.
+                    Err(CallFailure::ArgumentsNamed(message, data)) => {
+                        jsonrpc_error_data(id, ErrorCode::INVALID_PARAMS.0, &message, data)
+                    }
                     // A capability refusal is MCP's tool-level error, not a protocol failure.
                     // A refusal that names facts carries them in `structuredContent`, beside the
                     // sentence a person reads.

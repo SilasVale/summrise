@@ -16,10 +16,9 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData as McpError, ServerHandler};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
-use summrise_core::task::LOCAL_AI_CLIENT_NAME;
 use summrise_core::{registry, ClientAttribution, ToolDef, TxnPolicy, WORKING_TXN_ARG};
 
-use super::{named_field, CallFailure, Caller, DeviceServer};
+use super::{named_field, CallFailure, Caller, ClientHint, DeviceServer};
 
 impl ServerHandler for DeviceServer {
     fn get_info(&self) -> ServerConfig {
@@ -31,12 +30,13 @@ impl ServerHandler for DeviceServer {
         // The negotiated initialize answer must name a revision that still has the
         // handshake; rmcp 3's default is the sessionless LATEST, so pin explicitly.
         info.protocol_version = ProtocolVersion::LATEST_WITH_INITIALIZE;
-        info.instructions = Some(
+        info.instructions = Some(format!(
             "Summrise device: files inside the device's files root, its append-only memory, \
              terminal sessions (local PTY or SSH), a headless browser, reachability monitors, one-shot
-             command runs with a short history, and plugins that add tools under their own namespace."
-                .into(),
-        );
+             command runs with a short history, and plugins that add tools under their own namespace. \
+             {}",
+            super::SOP
+        ));
         info.capabilities = ServerCapabilities::builder()
             .enable_tools_with(tools_capability)
             .build();
@@ -55,10 +55,19 @@ impl ServerHandler for DeviceServer {
         request: InitializeRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ServerConfig, McpError> {
-        let client = ClientAttribution::sanitized(
-            request.client_info.name.as_str(),
-            Some(request.client_info.version.as_str()),
-        );
+        // A verified `X-Summrise-Client-*` header is display attribution only and wins over the
+        // handshake's self-description when present; an absent/malformed header falls back to
+        // today's `initialize.clientInfo`.
+        let header_client = context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| ClientHint::from_headers(&parts.headers).attribution());
+        let client = header_client.or_else(|| {
+            ClientAttribution::sanitized(
+                request.client_info.name.as_str(),
+                Some(request.client_info.version.as_str()),
+            )
+        });
         self.set_session_client(client);
         // Access observations: this stateful `/mcp` session's captured clientInfo and presence
         // (display attribution only; the session's weak handle is how `connected` is derived).
@@ -112,26 +121,23 @@ impl ServerHandler for DeviceServer {
             Ok(meta) => meta,
             Err(message) => return Err(McpError::invalid_params(message, None)),
         };
-        // Client attribution priority on `/mcp`: the connection's captured `initialize.clientInfo`,
-        // then this request's own clientInfo, then the local-AI fallback. A caller-supplied
-        // `_meta.summrise.client` is ignored (F5): only the connection handshake may name the
-        // client, and attribution is never an access fact.
-        let client = self
-            .session_client()
-            .or_else(|| {
-                context.client_info().and_then(|info| {
-                    ClientAttribution::sanitized(info.name.as_str(), Some(info.version.as_str()))
-                })
-            })
-            .unwrap_or_else(|| ClientAttribution::fallback(LOCAL_AI_CLIENT_NAME));
+        // A7 hard contract: local `/mcp` is an AI door, so every `tools/call` requires the
+        // verified `X-Summrise-Client-Id` and `X-Summrise-Client-Name` headers. Attribution on
+        // this door is header-only; when a header is missing the call path refuses
+        // `client_identity_required` before any side effect (no session/clientInfo/local-AI
+        // fallback may stand in for the required identity). A caller-supplied
+        // `_meta.summrise.client` is ignored (F5): attribution is never an access fact.
+        let parts = context.extensions.get::<axum::http::request::Parts>();
+        let hint = parts
+            .map(|parts| ClientHint::from_headers(&parts.headers))
+            .unwrap_or_default();
+        let client = hint.attribution();
         // D10 stateful disconnect: every tool call of a stateful `/mcp` session carries a
         // cancellation control linked to the request token (an explicit cancel or the session
         // closing cancels the in-flight tool), and the session registry remembers the call's
         // control plus the connection handle, so a closed session or an abandoned request stream
         // cancels the call, cancels its pending approval and marks the task `ai_detached`.
-        let mcp_session = context
-            .extensions
-            .get::<axum::http::request::Parts>()
+        let mcp_session = parts
             .and_then(|parts| parts.headers.get("mcp-session-id"))
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
@@ -172,8 +178,11 @@ impl ServerHandler for DeviceServer {
         }
         let call_context = super::CallContext {
             meta,
-            client: Some(client),
+            client,
+            client_id: hint.id.clone(),
             session: Some(self.session_handle()),
+            task_capture: None,
+            enforce_contract: true,
         };
         let outcome = self
             .execute_call_with_context(
@@ -368,6 +377,12 @@ pub(super) fn with_working_txn_arg(name: &str, mut schema: Value) -> Value {
 #[derive(Debug)]
 pub(crate) enum ToolError {
     Arguments(String),
+    /// A `-32602` argument error that also carries stable structured facts in `error.data`
+    /// (e.g. `{"code": "task_title_invalid"}` for a bad `task.begin.title`).
+    ArgumentsNamed {
+        message: String,
+        data: Value,
+    },
     Refused(String),
     /// A child process ran and returned a nonzero, timed-out or unavailable exit status. It keeps
     /// the client's tool-error envelope while the existing audit error kind records execution.

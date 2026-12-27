@@ -37,6 +37,7 @@ mod activity;
 pub mod admission;
 pub mod audit;
 pub mod caller;
+mod caller_audit;
 pub mod exec;
 mod fleet_methods;
 pub mod frame;

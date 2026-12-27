@@ -1,6 +1,7 @@
 mod audit;
 mod body;
 mod browser_tests;
+mod contract;
 mod dispatch;
 mod fixture;
 mod forward;

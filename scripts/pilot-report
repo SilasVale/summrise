@@ -504,6 +504,12 @@ def build_report(evidence_dir, data, read_errors, sample):
         ("Tools exercised", tools_cell),
         ("Group create / join", group_cell),
         ("Workbench live observation", bool_text(checks.get("workbench_live_ok"))),
+        ("One-task thread (2.2.16)", bool_text(checks.get("thread_live_ok"))),
+        ("Expanded live workbench overlay (2.2.16)", bool_text(checks.get("workbench_overlay_ok"))),
+        (
+            "AI hard contract (identity / task)",
+            f"{bool_text(checks.get('contract_identity_ok'))} / {bool_text(checks.get('contract_task_ok'))}",
+        ),
         ("Failure state", bool_text(checks.get("failure_state_ok"))),
         (
             "Disconnect recovery",
@@ -651,6 +657,10 @@ SAMPLE_FILES = {
         "group_ok": True,
         "first_task_ok": True,
         "workbench_live_ok": True,
+        "thread_live_ok": True,
+        "workbench_overlay_ok": True,
+        "contract_identity_ok": True,
+        "contract_task_ok": True,
         "failure_state_ok": True,
         "disconnect_recovery_ok": True,
         "break_glass_stop_ok": True,

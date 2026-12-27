@@ -698,9 +698,31 @@ async fn a_second_connection_does_not_share_the_first_connections_current_task()
 
     let mut second = Client::authorized(&device);
     second.initialize().await;
-    // The second connection's bare call begins its own auto task, not the first's task.
+    // Hard contract: the second connection has no current task, so its bare work call is
+    // refused `task_required` rather than riding the first connection's task.
+    let listed = call_meta(&mut second, "files.list", json!({ "path": "." }), None).await;
+    assert_eq!(listed["result"]["isError"], true, "{listed}");
+    assert_eq!(
+        listed["result"]["structuredContent"]["code"], "task_required",
+        "{listed}"
+    );
+    // The second connection begins its own task; that becomes its current task.
+    let second_begun = call_meta(
+        &mut second,
+        "task.begin",
+        json!({ "title": "Second work" }),
+        None,
+    )
+    .await;
+    assert_eq!(second_begun["result"]["isError"], false, "{second_begun}");
+    let second_task = answer_json(&second_begun)["task_id"]
+        .as_str()
+        .expect("second task id")
+        .to_owned();
+    assert_ne!(first_task, second_task, "two connections, two tasks");
     let listed = call_meta(&mut second, "files.list", json!({ "path": "." }), None).await;
     assert_eq!(listed["result"]["isError"], false, "{listed}");
+
     let status = call_meta(
         &mut first,
         "task.status",
@@ -722,7 +744,7 @@ async fn a_second_connection_does_not_share_the_first_connections_current_task()
     assert_eq!(
         tasks["tasks"].as_array().expect("tasks").len(),
         2,
-        "the second connection's bare call began its own auto task: {tasks}"
+        "each connection's own task is listed once: {tasks}"
     );
     assert_eq!(status["state"], "running");
 }
@@ -1244,11 +1266,10 @@ async fn semantic_argument_failures_create_no_auto_task_or_orphan_events() {
     }
 }
 
-/// F1: a null `txn` is not a legacy context and is dropped before validation or dispatch on
-/// every tool, including ExemptRead tools that do not advertise it (`host.facts`,
-/// `plugins.list`). A bare call therefore behaves as if it had omitted `txn`: its auto task is
-/// real and running, `task.started`, `call.started`, `call.finished` and both audit halves all
-/// name that one task, and there is no discarded/orphan task, event or audit row.
+/// F1 + A6: a null `txn` is not a legacy context and is dropped before validation or dispatch on
+/// every tool, including the session-free ambient reads (`host.facts`, `plugins.list`). A bare
+/// call to an ambient read creates no task and leaves no running auto task: no `task.started`,
+/// no task/txn on the call events or audit halves, and no discarded/orphan task.
 #[tokio::test]
 async fn null_txn_on_exempt_reads_is_dropped_before_dispatch_without_orphan_task_state() {
     for tool in ["host.facts", "plugins.list"] {
@@ -1257,30 +1278,18 @@ async fn null_txn_on_exempt_reads_is_dropped_before_dispatch_without_orphan_task
         let called = raw_call(&server, tool, json!({ "txn": null }), None, Caller::Owner).await;
         assert_eq!(called["result"]["isError"], false, "{tool}: {called}");
 
+        // A6: an ambient read leaves no task behind at all.
         let tasks = server.txns().tasks();
-        assert_eq!(
-            tasks.len(),
-            1,
-            "{tool}: exactly its auto task exists: {tasks:?}"
-        );
-        let task_id = tasks[0].id.as_str().to_owned();
         assert!(
-            tasks[0].title.starts_with(tool),
-            "{tool}: the task is titled from the tool: {:?}",
-            tasks[0].title
+            tasks.is_empty(),
+            "{tool}: a bare ambient read creates no task: {tasks:?}"
         );
 
         let events = journal_of(&bus);
-        let task_events: Vec<_> = events
-            .iter()
-            .filter(|event| event.kind.starts_with("task."))
-            .collect();
-        assert_eq!(
-            task_events.len(),
-            1,
-            "{tool}: one task.started and no other task event: {events:?}"
+        assert!(
+            events.iter().all(|event| !event.kind.starts_with("task.")),
+            "{tool}: an ambient read publishes no task event: {events:?}"
         );
-        assert_eq!(task_events[0].kind, "task.started", "{tool}");
         let calls: Vec<_> = events
             .iter()
             .filter(|event| event.kind.starts_with("call."))
@@ -1296,11 +1305,10 @@ async fn null_txn_on_exempt_reads_is_dropped_before_dispatch_without_orphan_task
             events.iter().all(|event| event.kind != "call.denied"),
             "{tool}: a valid null-txn call is not denied: {events:?}"
         );
-        for event in task_events.iter().chain(calls.iter()) {
-            assert_eq!(
-                event.payload["task_id"],
-                json!(task_id),
-                "{tool}: {} names the live auto task: {}",
+        for event in &events {
+            assert!(
+                event.payload.get("task_id").is_none(),
+                "{tool}: {} names no task: {}",
                 event.kind,
                 event.payload
             );
@@ -1310,15 +1318,6 @@ async fn null_txn_on_exempt_reads_is_dropped_before_dispatch_without_orphan_task
                 event.kind,
                 event.payload
             );
-        }
-        for event in &events {
-            if let Some(id) = event.payload.get("task_id").and_then(Value::as_str) {
-                assert_eq!(
-                    id, task_id,
-                    "{tool}: {} names no other (orphan) task: {}",
-                    event.kind, event.payload
-                );
-            }
         }
 
         let lines = audit_lines_of(&config);
@@ -1334,42 +1333,29 @@ async fn null_txn_on_exempt_reads_is_dropped_before_dispatch_without_orphan_task
             .collect();
         assert_eq!(ends.len(), 1, "{tool}: one audit end row: {lines:?}");
         let end = ends[0];
-        assert_eq!(
-            begin["task_id"],
-            json!(task_id),
-            "{tool}: audit begin names the task: {begin}"
-        );
-        assert_eq!(
-            end["task_id"],
-            json!(task_id),
-            "{tool}: audit end agrees with begin on the task: {begin} / {end}"
-        );
-        assert_eq!(
-            begin["txn"], end["txn"],
-            "{tool}: both audit halves join on one internal txn: {begin} / {end}"
+        // The null `txn` was dropped before the gate: no task and no txn join key on either half.
+        assert!(
+            begin.get("task_id").is_none(),
+            "{tool}: no task on the audit begin row: {begin}"
         );
         assert!(
-            begin["txn"]
-                .as_str()
-                .is_some_and(|txn| txn.starts_with("txn-")),
-            "{tool}: the audit row keeps the internal txn join key: {begin}"
+            end.get("task_id").is_none(),
+            "{tool}: no task on the audit end row: {end}"
+        );
+        assert!(
+            begin.get("txn").is_none() || begin["txn"].is_null(),
+            "{tool}: no txn join key: {begin}"
+        );
+        assert_eq!(
+            begin.get("txn"),
+            end.get("txn"),
+            "{tool}: both audit halves agree: {begin} / {end}"
         );
         assert_eq!(end["ok"], true, "{tool}: the call succeeded: {end}");
         assert!(
             end.get("error_kind").is_none(),
             "{tool}: a successful call has no error kind: {end}"
         );
-        for line in lines
-            .iter()
-            .filter(|line| line["tool"] == tool && line["event"] == "begin")
-        {
-            if let Some(id) = line.get("task_id").and_then(Value::as_str) {
-                assert_eq!(
-                    id, task_id,
-                    "{tool}: audit begin names no orphan task: {line}"
-                );
-            }
-        }
     }
 }
 
@@ -1760,23 +1746,40 @@ async fn legacy_doors_carry_no_ai_client_attribution_and_ignore_payload_client()
     );
 }
 
-/// F5: on `/mcp`, attribution is the captured `initialize.clientInfo` first, then the request's own
-/// `clientInfo`, then `本机 AI`. A blank handshake models a client that sent no usable name.
+/// F5 + R3: on `/mcp` the hard contract requires `X-Summrise-Client-*` identity headers on every
+/// `tools/call`. `initialize` and `tools/list` stay open, and `initialize.clientInfo` is display
+/// observation only: it cannot stand in for the required headers, and when headers are sent they
+/// win over it.
 #[tokio::test]
-async fn rmcp_request_client_info_falls_back_after_initialize_and_before_local_ai() {
-    let device = start("mcp-f5-request-client-info").await;
-    let mut blank = Client::authorized(&device);
-    blank
-        .initialize_with_client_info(json!({ "name": "   ", "version": "" }))
-        .await;
+async fn rmcp_requires_identity_headers_and_headers_win_over_client_info() {
+    let device = start("mcp-f5-identity-headers").await;
 
-    // Request-level clientInfo is the second source when initialize captured nothing usable.
-    let response = blank
+    // Handshake without headers still works, and its instructions carry the short SOP.
+    let mut anonymous = Client::authorized(&device).without_identity();
+    let handshake = anonymous
+        .initialize_with_client_info(json!({ "name": "request-client", "version": "2.0" }))
+        .await;
+    let instructions = handshake["result"]["instructions"]
+        .as_str()
+        .expect("the initialize result carries instructions");
+    assert!(
+        instructions.contains("X-Summrise-Client-Id") && instructions.contains("task.begin"),
+        "the SOP names identity and the task workflow: {instructions}"
+    );
+    assert!(
+        instructions.len() < 1536,
+        "the SOP stays short: {}",
+        instructions.len()
+    );
+
+    // A tools/call with request-level clientInfo but no headers is refused: clientInfo is not
+    // proof and is never a fallback on the enforced door.
+    let response = anonymous
         .request(
             "tools/call",
             json!({
                 "name": "task.begin",
-                "arguments": { "title": "Request-level client" },
+                "arguments": { "title": "No headers" },
                 "_meta": {
                     "io.modelcontextprotocol/clientInfo": {
                         "name": "request-client",
@@ -1788,67 +1791,75 @@ async fn rmcp_request_client_info_falls_back_after_initialize_and_before_local_a
         .await;
     assert_eq!(response.status(), 200, "the request is answered");
     let message = message_json(response).await;
-    assert_eq!(message["result"]["isError"], false, "{message}");
+    assert_eq!(message["result"]["isError"], true, "{message}");
+    let data = &message["result"]["structuredContent"];
+    assert_eq!(data["code"], "client_identity_required", "{data}");
+    assert_eq!(
+        data["missing"],
+        json!(["X-Summrise-Client-Id", "X-Summrise-Client-Name"]),
+        "{data}"
+    );
+    assert!(
+        data["next"]["action"] == "configure_mcp_client" && data["next"]["reconnect"] == true,
+        "the refusal says how to fix it: {data}"
+    );
+    assert!(
+        device.config.data.join("events.jsonl").exists(),
+        "the refusal is audited"
+    );
     let lines = audit_lines(&device);
-    let begin = lines
+    let denied = lines
         .iter()
         .rev()
         .find(|line| line["tool"] == "task.begin" && line["event"] == "begin")
-        .expect("the request-level task.begin begin row");
-    assert_eq!(begin["client_name"], "request-client", "{begin}");
-    assert_eq!(begin["client_version"], "2.0", "{begin}");
+        .expect("the denied task.begin begin row");
+    assert_eq!(denied["decision"], "deny", "{denied}");
+    assert!(
+        denied.get("client_name").is_none(),
+        "no clientInfo fallback attribution is recorded: {denied}"
+    );
+    let denied_end = lines
+        .iter()
+        .rev()
+        .find(|line| line["event"] == "end" && line["id"] == denied["id"])
+        .expect("the denied task.begin end row");
+    assert_eq!(
+        denied_end["error_kind"], "client_identity_required",
+        "{denied_end}"
+    );
 
-    // With no request-level clientInfo either, the local-AI fallback applies.
-    let response = blank
-        .request(
-            "tools/call",
-            json!({
-                "name": "task.begin",
-                "arguments": { "title": "Fallback client" }
-            }),
-        )
+    // With headers, the verified headers win over initialize.clientInfo and the request-level
+    // claim, and the task is attributed to them.
+    let mut headered = Client::authorized(&device)
+        .with_header("X-Summrise-Client-Id", "hdr-client")
+        .with_header("X-Summrise-Client-Name", "Header Client")
+        .with_header("X-Summrise-Client-Version", "9.9");
+    headered
+        .initialize_with_client_info(json!({ "name": "request-client", "version": "2.0" }))
         .await;
-    assert_eq!(response.status(), 200, "the request is answered");
-    let message = message_json(response).await;
-    assert_eq!(message["result"]["isError"], false, "{message}");
+    let begun = headered
+        .call_raw("task.begin", json!({ "title": "Header wins" }))
+        .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task_id = serde_json::from_str::<Value>(text_of(&begun)).expect("begin answer")["task_id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
+    let status = headered
+        .call_raw("task.status", json!({ "task_id": task_id }))
+        .await;
+    let status: Value = serde_json::from_str(text_of(&status)).expect("status answer");
+    assert_eq!(status["client"]["name"], "Header Client", "{status}");
+    assert_eq!(status["client"]["version"], "9.9", "{status}");
     let lines = audit_lines(&device);
     let begin = lines
         .iter()
         .rev()
         .find(|line| line["tool"] == "task.begin" && line["event"] == "begin")
-        .expect("the fallback task.begin begin row");
-    assert_eq!(begin["client_name"], "本机 AI", "{begin}");
-    assert!(begin.get("client_version").is_none(), "{begin}");
-
-    // The captured initialize clientInfo still wins over a request-level claim.
-    let mut captured = Client::authorized(&device);
-    captured.initialize().await;
-    let response = captured
-        .request(
-            "tools/call",
-            json!({
-                "name": "task.begin",
-                "arguments": { "title": "Captured client" },
-                "_meta": {
-                    "io.modelcontextprotocol/clientInfo": {
-                        "name": "request-client",
-                        "version": "2.0"
-                    }
-                }
-            }),
-        )
-        .await;
-    assert_eq!(response.status(), 200, "the request is answered");
-    let message = message_json(response).await;
-    assert_eq!(message["result"]["isError"], false, "{message}");
-    let lines = audit_lines(&device);
-    let begin = lines
-        .iter()
-        .rev()
-        .find(|line| line["tool"] == "task.begin" && line["event"] == "begin")
-        .expect("the captured-client task.begin begin row");
-    assert_eq!(begin["client_name"], "device-test", "{begin}");
-    assert_eq!(begin["client_version"], "0.1.0", "{begin}");
+        .expect("the headered task.begin begin row");
+    assert_eq!(begin["client_id"], "hdr-client", "{begin}");
+    assert_eq!(begin["client_name"], "Header Client", "{begin}");
+    assert_eq!(begin["client_version"], "9.9", "{begin}");
 }
 
 /// F3/F4: after takeover the effective holder (panel) operates the task's existing sessions,
@@ -2778,5 +2789,107 @@ async fn full_auto_task_rotates_on_next_session_while_explicit_task_refuses_with
         status["sessions"].as_array().expect("sessions").len(),
         MAX_TASK_SESSIONS,
         "{status}"
+    );
+}
+
+/// A2/A5 on the local `/mcp` AI door: the optional `X-Summrise-Client-*` headers are recorded in
+/// the audit rows (`client_id` plus the sanitized name/version) and become the task's client
+/// attribution; the install holder/credential identity stays `install` (the ruled fleet-token
+/// scoping only applies to `HolderKind::Token`), and malformed headers never refuse the call —
+/// they fall back to today's `initialize.clientInfo` attribution.
+#[tokio::test]
+async fn local_mcp_client_headers_are_recorded_in_audit_and_malformed_values_are_refused() {
+    let device = start("mcp-r1-client-headers").await;
+    let mut client = Client::authorized(&device)
+        .with_header("X-Summrise-Client-Id", "dsh-local")
+        .with_header("X-Summrise-Client-Name", "  DeepSeek\tHarness  ")
+        .with_header("X-Summrise-Client-Version", "0.4.0");
+    client.initialize().await;
+
+    let begun = client
+        .call_raw("task.begin", json!({ "title": "Headered task" }))
+        .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task_id = serde_json::from_str::<Value>(text_of(&begun)).expect("begin answer")["task_id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
+    let status = client
+        .call_raw("task.status", json!({ "task_id": task_id }))
+        .await;
+    let status: Value = serde_json::from_str(text_of(&status)).expect("status answer");
+    assert_eq!(status["client"]["name"], "DeepSeekHarness", "{status}");
+    assert_eq!(status["client"]["version"], "0.4.0", "{status}");
+
+    let lines = audit_lines_of(&device.config);
+    let begin = lines
+        .iter()
+        .find(|line| line["tool"] == "task.begin" && line["event"] == "begin")
+        .expect("task.begin begin row");
+    assert_eq!(begin["client_id"], "dsh-local", "{begin}");
+    assert_eq!(begin["client_name"], "DeepSeekHarness", "{begin}");
+    assert_eq!(begin["client_version"], "0.4.0", "{begin}");
+    assert_eq!(
+        begin["holder_id"], "install",
+        "the local /mcp install holder keeps its legacy identity even with a client id: {begin}"
+    );
+    assert_eq!(begin["holder_kind"], "install", "{begin}");
+    let end = lines
+        .iter()
+        .find(|line| line["tool"] == "task.begin" && line["event"] == "end")
+        .expect("task.begin end row");
+    assert_eq!(end["client_id"], "dsh-local", "{end}");
+    assert_eq!(end["client_name"], "DeepSeekHarness", "{end}");
+    assert_eq!(end["client_version"], "0.4.0", "{end}");
+
+    // R3 hard contract: malformed headers no longer fall back. An invalid id and a blank name
+    // are refused `client_identity_required` on even `task.list` (identity is required on every
+    // tools/call), naming both headers and the configuration next step, before any task work.
+    let mut malformed = Client::authorized(&device)
+        .with_header("X-Summrise-Client-Id", "not a valid id")
+        .with_header("X-Summrise-Client-Name", "   ")
+        .with_header("X-Summrise-Client-Version", "1");
+    malformed.initialize().await;
+    let refused = malformed.call_raw("task.list", json!({})).await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let data = &refused["result"]["structuredContent"];
+    assert_eq!(data["code"], "client_identity_required", "{data}");
+    assert_eq!(
+        data["missing"],
+        json!(["X-Summrise-Client-Id", "X-Summrise-Client-Name"]),
+        "{data}"
+    );
+    assert_eq!(data["next"]["action"], "configure_mcp_client", "{data}");
+    assert_eq!(data["next"]["reconnect"], true, "{data}");
+    let lines = audit_lines_of(&device.config);
+    let denied = lines
+        .iter()
+        .rev()
+        .find(|line| line["tool"] == "task.list" && line["event"] == "begin")
+        .expect("task.list refusal begin row");
+    assert_eq!(denied["decision"], "deny", "{denied}");
+    assert!(denied.get("client_id").is_none(), "{denied}");
+    assert!(denied.get("client_name").is_none(), "{denied}");
+    let denied_end = lines
+        .iter()
+        .rev()
+        .find(|line| line["event"] == "end" && line["id"] == denied["id"])
+        .expect("task.list refusal end row");
+    assert_eq!(
+        denied_end["error_kind"], "client_identity_required",
+        "{denied_end}"
+    );
+
+    // Only the missing header is named: a valid id with no name names just the name header.
+    let mut name_missing = Client::authorized(&device).without_header("X-Summrise-Client-Name");
+    name_missing.initialize().await;
+    let refused = name_missing.call_raw("task.list", json!({})).await;
+    let data = &refused["result"]["structuredContent"];
+    assert_eq!(data["code"], "client_identity_required", "{data}");
+    assert_eq!(data["missing"], json!(["X-Summrise-Client-Name"]), "{data}");
+    assert_eq!(
+        data["next"]["headers"],
+        json!(["X-Summrise-Client-Name"]),
+        "{data}"
     );
 }

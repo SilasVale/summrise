@@ -967,8 +967,8 @@ function PluginsCard({ device }: { device: Device }) {
           </div>
           <p className="d-machine-warn" data-lf-plugin-add-warning="true">
             {tr(
-              "安装插件会在本机运行它的代码；添加前会说明来源与工具。",
-              "Installing a plugin runs its code on this machine; its source and tools are described before it is added."
+              "插件以设备用户身份运行未沙箱代码（服务以 SYSTEM 运行时即 SYSTEM）；只从你信任的目录安装，添加前会说明来源与工具。",
+              "Plugins run unsandboxed code as the device user (SYSTEM when the service runs as SYSTEM); install only from directories you trust — the source and tools are described before it is added."
             )}
           </p>
           {addError !== null && (

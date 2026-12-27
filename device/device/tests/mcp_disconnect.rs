@@ -186,6 +186,9 @@ async fn mcp_rpc(
     let mut request = http
         .post(device.url("/mcp"))
         .header("authorization", format!("Bearer {}", token_hex()))
+        .header("x-summrise-client-id", "disconnect-test")
+        .header("x-summrise-client-name", "Disconnect test")
+        .header("x-summrise-client-version", "0.1.0")
         .header("content-type", "application/json")
         .header("accept", "application/json, text/event-stream");
     if let Some(sid) = sid {
@@ -287,6 +290,9 @@ fn spawn_abandonable_call(
         let response = http
             .post(url)
             .header("authorization", format!("Bearer {}", token_hex()))
+            .header("x-summrise-client-id", "disconnect-test")
+            .header("x-summrise-client-name", "Disconnect test")
+            .header("x-summrise-client-version", "0.1.0")
             .header("content-type", "application/json")
             .header("accept", "application/json, text/event-stream")
             .header("mcp-session-id", &sid)
@@ -307,6 +313,9 @@ async fn drop_after_headers(http: &reqwest::Client, device: &Device, sid: &str, 
     let response = http
         .post(device.url("/mcp"))
         .header("authorization", format!("Bearer {}", token_hex()))
+        .header("x-summrise-client-id", "disconnect-test")
+        .header("x-summrise-client-name", "Disconnect test")
+        .header("x-summrise-client-version", "0.1.0")
         .header("content-type", "application/json")
         .header("accept", "application/json, text/event-stream")
         .header("mcp-session-id", sid)
@@ -598,6 +607,9 @@ async fn a_closed_mcp_session_detaches_but_a_dropped_standalone_get_stream_does_
     let get_stream = http
         .get(device.url("/mcp"))
         .header("authorization", format!("Bearer {}", token_hex()))
+        .header("x-summrise-client-id", "disconnect-test")
+        .header("x-summrise-client-name", "Disconnect test")
+        .header("x-summrise-client-version", "0.1.0")
         .header("accept", "text/event-stream")
         .header("mcp-session-id", &sid)
         .header("mcp-protocol-version", "2025-06-18")
@@ -648,6 +660,9 @@ async fn a_closed_mcp_session_detaches_but_a_dropped_standalone_get_stream_does_
     let deleted = http
         .delete(device.url("/mcp"))
         .header("authorization", format!("Bearer {}", token_hex()))
+        .header("x-summrise-client-id", "disconnect-test")
+        .header("x-summrise-client-name", "Disconnect test")
+        .header("x-summrise-client-version", "0.1.0")
         .header("mcp-session-id", &sid)
         .header("mcp-protocol-version", "2025-06-18")
         .send()
@@ -747,6 +762,9 @@ async fn fast_drop_siblings_and_non_tool_stream_drops_are_scoped() {
             let response = http
                 .post(device_url)
                 .header("authorization", format!("Bearer {}", token_hex()))
+                .header("x-summrise-client-id", "disconnect-test")
+                .header("x-summrise-client-name", "Disconnect test")
+                .header("x-summrise-client-version", "0.1.0")
                 .header("content-type", "application/json")
                 .header("accept", "application/json, text/event-stream")
                 .header("mcp-session-id", &sid)
@@ -900,6 +918,9 @@ async fn explicit_notifications_cancelled_is_not_classified_as_a_disconnect() {
             let response = http
                 .post(url)
                 .header("authorization", format!("Bearer {}", token_hex()))
+                .header("x-summrise-client-id", "disconnect-test")
+                .header("x-summrise-client-name", "Disconnect test")
+                .header("x-summrise-client-version", "0.1.0")
                 .header("content-type", "application/json")
                 .header("accept", "application/json, text/event-stream")
                 .header("mcp-session-id", &sid)
@@ -1039,6 +1060,9 @@ async fn a_closed_session_detaches_every_running_task_of_the_holder() {
     let deleted = http
         .delete(device.url("/mcp"))
         .header("authorization", format!("Bearer {}", token_hex()))
+        .header("x-summrise-client-id", "disconnect-test")
+        .header("x-summrise-client-name", "Disconnect test")
+        .header("x-summrise-client-version", "0.1.0")
         .header("mcp-session-id", &sid)
         .header("mcp-protocol-version", "2025-06-18")
         .send()

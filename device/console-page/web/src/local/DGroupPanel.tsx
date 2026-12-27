@@ -932,7 +932,7 @@ export function DGroupPanel(props: DGroupPanelProps) {
     <>
       <p className="d-muted">
         {tr(
-          "粘贴管理员发来的邀请链接或一次性邀请码。加入后本机仍保留自己的数据；群组中的 AI 任务在远程机器上只读观察，确认与接管只在任务所在机器的本机页面操作。",
+          "粘贴管理员发来的邀请链接或一次性邀请码。加入后本机仍保留自己的数据；群组中的 AI 任务只读观察。要停止或恢复 AI，请用任务所在机器的桌面托盘 Stop/Resume AI Work 或 scripts/operator-stop；页面没有审批或接管入口。",
           "Paste the invite link or one-time invite code from an admin. After joining, this machine keeps its own data; AI tasks in the group are observed read-only on remote machines, and confirmation and takeover happen only on the local page of the machine running the task."
         )}
       </p>

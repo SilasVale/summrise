@@ -94,6 +94,15 @@ fn default_policy() -> GroupPolicy {
     GroupPolicy::default()
 }
 
+/// The pre-v2.2.16 default (`allow_member_destructive = true`), named explicitly by tests that
+/// exercise a policy change away from it. New groups default to false.
+fn legacy_policy() -> GroupPolicy {
+    GroupPolicy {
+        allow_member_destructive: true,
+        invite_ttl_ms: 600_000,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn tok(
     epoch: u64,
@@ -158,6 +167,32 @@ fn genesis_with(
     anchor_public: &str,
     tokens: Vec<TokenRecord>,
 ) -> FenceRecord {
+    genesis_with_policy(
+        name,
+        members,
+        admins,
+        epoch,
+        as_of_ms,
+        anchor_public,
+        default_policy(),
+        tokens,
+    )
+}
+
+/// A genesis with an explicit policy (the pre-v2.2.16 tests that exercise a policy change from
+/// the old `allow_member_destructive = true` default name it here instead of relying on the
+/// default, which is now `false`).
+#[allow(clippy::too_many_arguments)]
+fn genesis_with_policy(
+    name: &str,
+    members: &[&SigningKey],
+    admins: &[&SigningKey],
+    epoch: u64,
+    as_of_ms: u64,
+    anchor_public: &str,
+    policy: GroupPolicy,
+    tokens: Vec<TokenRecord>,
+) -> FenceRecord {
     let member_ids = ids(members);
     let admin_ids = ids(admins);
     let mut fence = FenceRecord {
@@ -175,7 +210,7 @@ fn genesis_with(
             &admin_ids,
             epoch,
             anchor_public,
-            default_policy(),
+            policy,
             tokens,
             Vec::new(),
         ),
@@ -736,14 +771,23 @@ fn conflicting_admin_fences_deadlock_and_anchor_recovery_resolves() {
 #[test]
 fn same_target_fences_resolve_by_lowest_id_and_applied_fence_re_folds() {
     let (a, b, c) = (key(1), key(2), key(3));
-    let g = genesis("Local", &[&a, &b, &c], &[&a, &b, &c]);
+    let g = genesis_with_policy(
+        "Local",
+        &[&a, &b, &c],
+        &[&a, &b, &c],
+        1,
+        T0,
+        &anchor_pub(),
+        legacy_policy(),
+        Vec::new(),
+    );
     let remove_c_epoch2 = snapshot(
         "Local",
         &ids(&[&a, &b, &c]),
         &ids(&[&a, &b]),
         2,
         &anchor_pub(),
-        default_policy(),
+        legacy_policy(),
         Vec::new(),
         Vec::new(),
     );
@@ -753,7 +797,7 @@ fn same_target_fences_resolve_by_lowest_id_and_applied_fence_re_folds() {
         &ids(&[&a, &b]),
         3,
         &anchor_pub(),
-        default_policy(),
+        legacy_policy(),
         Vec::new(),
         Vec::new(),
     );
@@ -1043,7 +1087,16 @@ fn recovery_requires_anchor_signature_stale_head_and_epoch_bump() {
 fn recovery_wins_over_a_concurrent_admin_fence_and_clears_old_tokens() {
     let a = key(1);
     let b = key(2);
-    let g = genesis("Local", &[&a, &b], &[&a]);
+    let g = genesis_with_policy(
+        "Local",
+        &[&a, &b],
+        &[&a],
+        1,
+        T0,
+        &anchor_pub(),
+        legacy_policy(),
+        Vec::new(),
+    );
     let mut led = ledger(g.clone());
     let mint = token_mint(&a, &g, 0x31, 0x32, &[dev(1)], None);
     insert_all(&mut led, std::slice::from_ref(&mint));
@@ -1073,7 +1126,7 @@ fn recovery_wins_over_a_concurrent_admin_fence_and_clears_old_tokens() {
         &ids(&[&a]),
         3,
         &anchor_pub(),
-        default_policy(),
+        legacy_policy(),
         Vec::new(),
         Vec::new(),
     );
@@ -1197,13 +1250,14 @@ fn admin_removal_and_policy_change_bump_epoch_and_clear_tokens() {
         None,
         &dev(1),
     );
-    let g = genesis_with(
+    let g = genesis_with_policy(
         "Local",
         &[&a, &b, &c],
         &[&a, &b, &c],
         1,
         T0,
         &anchor_pub(),
+        legacy_policy(),
         vec![token.clone()],
     );
     let remove_c = snapshot(
@@ -1212,7 +1266,7 @@ fn admin_removal_and_policy_change_bump_epoch_and_clear_tokens() {
         &ids(&[&a, &b]),
         2,
         &anchor_pub(),
-        default_policy(),
+        legacy_policy(),
         Vec::new(),
         Vec::new(),
     );
@@ -1233,13 +1287,14 @@ fn admin_removal_and_policy_change_bump_epoch_and_clear_tokens() {
     assert!(state.tokens.is_empty(), "old-epoch tokens must be cleared");
 
     // Same tree with a policy fence: epoch bump required and tokens clear.
-    let g = genesis_with(
+    let g = genesis_with_policy(
         "Local",
         &[&a, &b, &c],
         &[&a],
         1,
         T0,
         &anchor_pub(),
+        legacy_policy(),
         vec![token],
     );
     let policy = snapshot(

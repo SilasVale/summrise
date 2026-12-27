@@ -2137,7 +2137,7 @@ function MachinesBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
         </span>
         <span>
           {tr(
-            "群组页面只读观察：暂停、接管、确认与结束任务只在任务所在机器的本机页面操作。打开其他机器会切换顶栏当前机器，用于查看它的任务与工具。",
+            "群组页面只读观察；本页不能暂停、审批或结束远程任务。要停止或恢复 AI，请用任务所在机器的桌面托盘 Stop/Resume AI Work 或 scripts/operator-stop。打开其他机器会切换顶栏当前机器，用于查看它的只读线程。",
             "Group pages are read-only: pause, takeover, approval and ending a task happen only on the task machine's local page. Opening another machine switches the topbar's current machine so you can view its tasks and tools."
           )}
         </span>
@@ -2453,7 +2453,7 @@ function ExplainerCard(): JSX.Element {
           </dt>
           <dd>
             {tr(
-              "这里不能暂停、接管或确认任务；请到任务所在机器的本机页面操作。",
+              "这里不能暂停或结束任务；请用任务所在机器的桌面托盘 Stop/Resume AI Work 或 scripts/operator-stop。",
               "Tasks cannot be paused, taken over or confirmed here; go to the local page of the machine running the task."
             )}
           </dd>

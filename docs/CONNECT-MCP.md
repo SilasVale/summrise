@@ -72,6 +72,9 @@ surface — built-in tools plus running plugin tools — behind the same authori
 ```http
 POST http://127.0.0.1:<port>/mcp
 Authorization: Bearer <the 64 hex characters in <data>/token>
+X-Summrise-Client-Id: dsh-local
+X-Summrise-Client-Name: DeepSeek Harness
+X-Summrise-Client-Version: 0.4.0-alpha.1
 Content-Type: application/json
 Accept: application/json, text/event-stream
 ```
@@ -85,11 +88,18 @@ Accept: application/json, text/event-stream
   requests without the install token are refused `401` before the body is read; body cap 8 MiB.
   The MCP session is stateful: the server tracks the session/stream, honors
   `notifications/cancelled`, and treats stream/request close as caller disconnect (§6).
-- **`initialize` captures `clientInfo`.** `clientInfo.name` / `version` are recorded on the
-  session (or on `/mcp/all`, per token record + caller; last `initialize` wins) and appear as
-  `client_name` / `client_version` on audit rows, Call/Task events and the page's AI clients list.
-  They are display attribution only — never identity proof and never a policy key. Fallback: token
-  name or `本机 AI`.
+- **Identity headers and `initialize`.** Every `tools/call` must carry a valid
+  `X-Summrise-Client-Id` and `X-Summrise-Client-Name` (optional
+  `X-Summrise-Client-Version`); the gateway captures them, strips any client-supplied copy, and the
+  target records `client_id` / `client_name` / `client_version` on audit rows, Call/Task events and
+  the page's AI clients list. Missing or invalid headers are refused
+  `client_identity_required` before side effects; `initialize` / `tools/list` work without them.
+  `initialize.clientInfo` remains display attribution for connections without headers and never
+  proof. All of it is display attribution, never identity proof and never a policy key.
+- **Short instructions.** `initialize.instructions` carries the task/identity/no-approval SOP
+  (DSH injects it into the model's system prompt; other clients see the same rules in tool
+  descriptions and executable errors). Reconnect with `task.list` / `task.status` to recover a
+  running task.
 - **`tools/list` is the advertised AI profile.** The core profile (38 tools) is advertised by
   default; a credential switched to the **full** profile on the Access page also sees 19 management
   tools (57 advertised); the 7 operator-only/internal tools (`txn.*`, `browser.cast`,
@@ -100,8 +110,43 @@ Accept: application/json, text/event-stream
   `params.arguments.device` to list another machine's catalogue.
 - **What the install token authorizes.** Standing permission for this machine's tools, including
   destructive ones, and for the core/full profile the credential is assigned. It does **not** waive
-  approval: a Call that hits the confirmation policy still creates a pending approval decided on
-  this machine's local page (§7). It does not grant page access or admin rights.
+  approval: the 2.2.14+ page declares `approval_ui=0`, so a Call that hits the confirmation policy
+  fails fast `approval_unavailable` when only non-approval viewers are connected (a legacy
+  approval-capable `/events` viewer keeps the pending/allow/deny flow; §7). It does not grant page
+  access or admin rights.
+
+## v2.2.16 AI client hard contract
+
+This applies to the two AI doors: local `/mcp` (install token) and `/mcp/all` (fleet token). The
+page bridges (`/api/local/mcp`, `/api/group/mcp`) and retained legacy doors are not AI doors and
+stay exempt.
+
+| Element | Rule | Refusal |
+|---|---|---|
+| Identity headers | `X-Summrise-Client-Id` required on every `tools/call`; `X-Summrise-Client-Name` required; `X-Summrise-Client-Version` optional. The gateway stamps the accepted hint; the target reads only the stamped value. | `client_identity_required`, with the missing header named and the next step in `structuredContent.next`; no side effect, no task |
+| Task | Any non-ambient call must belong to a running task owned by this holder (current or explicit `_meta.summrise.task`). `task.begin` starts one; `task.list` / `task.status` recover one after reconnect. | `task_required` before side effects, with `next: task.begin({title:"..."})`; no ad-hoc auto task is created |
+| Ambient reads | Session-free read-only tools (`state.get`, `host.facts`, `runs.list/get/status`, `plugins.list/inspect`, `task.list/status`, `terminal.list`, `browser.list`, `monitor.list/status`, `forward.list`, `system.process_list`, `journal.get/read/day`) need no task, but still need identity. | identity refusal only |
+| Title / plan | `task.begin.title` is required and valid (1..=200 single line, no control characters); `plan` is optional (≤12 steps; invisible when absent). | `-32602` with `task_title_invalid`; no task |
+| End | `task.end` requires `outcome: "completed"|"aborted"`; `reason` is optional. | `-32602` / task state refusal; no state change |
+| Approval | No per-call approval surface on the page. A call that needs an Ask fails fast `approval_unavailable` / `no_approval_surface`; do not retry, tell the owner. | tool-level refusal |
+| Stop / resume | Owner action only: desktop tray/menu **Stop AI Work** / **Resume AI Work**, `scripts/operator-stop` (`stop|resume|status`, `--task <id>` for one task), or the local operator API. The page and AI have no stop/pause control. | `operator_paused`; a paused task refuses with `task_paused` |
+| Provenance | Audit rows carry the client id/name/version, task id, holder, target and (for runs/sessions/txn) run/session/txn ids. Client id scopes fleet-token task ownership; it never authorizes. | — |
+
+**Error examples (model-readable: refusals are tool results with a clear sentence; the hard-contract
+refusals below use the exact sentence as the content text and carry `structuredContent`, while the
+other refusals prefix theirs with `<tool>: <code>: ` and also carry `structuredContent.code`):**
+
+- `client_identity_required`: `This client has no identity. Add X-Summrise-Client-Id and X-Summrise-Client-Name in the MCP client config and reconnect.` (`structuredContent.next.action = "configure_mcp_client"`)
+- `task_required`: `This call needs a running task. Call task.begin({title: "..."}) and retry.` (`structuredContent.next.tool = "task.begin"`)
+- `task_title_invalid`: `-32602` error; `error.data.code = "task_title_invalid"` and `error.data.hint` asks for one non-empty line of 1..=200 characters without control characters (`plan` is optional).
+- `task.end` without `outcome`: `-32602` error whose message says `outcome is required: "completed" or "aborted"`.
+- `operator_paused`: `... the operator paused all AI work on this device; it resumes only when the operator resumes it`; `structuredContent.hint`: `The owner paused AI work. Do not retry; stop and tell the owner.`
+- `approval_unavailable`: the sentence names why no page can decide (for example `no local page is connected to decide this call; open the local page and retry`, or a deadline too short to wait); do not retry it in a loop.
+- `task_ended`: `... the task is <completed|aborted>; begin a new task with \`task.begin\`` (a call that raced an end while waiting says `the task ended (<state>) while the approval waited`).
+
+`task.begin` answers a **work badge**: `{task_id, title, state, started_at_ms, plan, origin,
+client?, idle_timeout_ms, idle_expires_at_ms, next}`. `next` says how to continue under the task
+and how to end it; no per-call `task_id` is needed while it is the current task.
 
 ## Task API — the way new clients work
 
@@ -110,7 +155,7 @@ old-client compatibility goal.
 
 | Tool | Arguments | Answer / behavior |
 |---|---|---|
-| `task.begin` | `title` (required, one line 1..=200), `plan?` (≤12 steps, each `{title}` 1..=80; bare strings accepted, objects always returned), `key?` (idempotency key scoped to the holder), `idle_timeout_ms?` (5 min..2 h, default 30 min); on `/mcp/all` also `device?` | `{task_id, state:"running", started_at_ms, plan}`. The task lands on the target machine; holder = calling AI client (token + caller). Repeating `begin` with the same `key` and same title/plan returns the same task. Becomes the connection's/holder's current task. |
+| `task.begin` | `title` (required, one line 1..=200), `plan?` (≤12 steps, each `{title}` 1..=80; bare strings accepted, objects always returned), `key?` (idempotency key scoped to the holder), `idle_timeout_ms?` (5 min..2 h, default 30 min); on `/mcp/all` also `device?` | Work badge `{task_id, title, state:"running", started_at_ms, plan, origin, client?, idle_timeout_ms, idle_expires_at_ms, next}`. The task lands on the target machine; holder = calling AI client (token + caller). Repeating `begin` with the same `key` and same title/plan returns the same task. Becomes the connection's/holder's current task. An invalid/missing title is `-32602` `task_title_invalid`. |
 | `task.update` | `task_id`, `title?`, `plan?` (at least one; `plan: []` clears) | `{task_id, state, title, plan, current_step}`; holder only, while running; audited. |
 | `task.end` | `task_id`, `outcome: "completed"\|"aborted"`, `reason?` (≤200) | Receipt `{task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms}` plus `browser_pages: {closed, kept, failed}` when the task-end browser sweep ran. Ends the task and its call permission; closes the task's browser pages (each page that really closed is announced as a closed `task.session`; kept/failed pages stay open and are reported honestly in `browser_pages`), keeps terminal Sessions and Runs for the operator. Ended task → `task_ended`. |
 | `task.status` | `task_id` | State, title, plan, current step, sessions (each `{id, kind, tool, state, started_at_ms, holder, target?}`; `kind` is `terminal`, `browser` or `run`, and `target` is the page target or run id), `session_limit` (the per-task attribution cap, 128), counters, `last_activity_ms`, `idle_expires_at_ms`, `ai_detached`/`detached_at_ms`, `paused`. Read-only for the holder. `task.list` summaries and task events carry the same additive `session_limit`. |
@@ -128,7 +173,8 @@ task (a task-bound caller cannot destroy machine/legacy pages or another task's 
 task-less AI caller is refused while any task-owned page/row exists; operator Panel/Console doors
 still continue a task's pages).
 
-**Session quota and automatic-task rotation (2.2.11).** Each Task may attribute at most
+**Session quota and automatic-task rotation (2.2.11; retained for old/legacy auto tasks, not used
+by the v2.2.16 AI doors).** Each Task may attribute at most
 `MAX_TASK_SESSIONS = 128` Sessions (`terminal.create`, `browser.open`, `runs.exec`; closed
 records remain counted). When a bare AI call that creates a session resolves to its current
 task, that task is `origin=auto`, running and unpaused, has reached the per-task limit, and
@@ -160,33 +206,45 @@ non-list call without `device` on a multi-machine token remains `-32602` ambiguo
 
 - **Current task.** On `/mcp` the current task is per MCP connection; on stateless `/mcp/all` it is
   per holder (token record + caller) — the last `task.begin` for that holder wins, with no
-  cross-caller bleed. `task.begin` sets it; calls omit `_meta.summrise.task`.
+  cross-caller bleed. In v2.2.16 a fleet-token holder is additionally scoped by the verified
+  client id (`token:<record>:<caller>#<client_id>`), so two clients sharing one fleet token do
+  not share a current task; the local `/mcp` install holder stays connection-scoped. `task.begin`
+  sets it; calls omit `_meta.summrise.task`.
+
+> **Install-token limit.** The local install door keeps the legacy `install` holder (the page's
+> install row and the operator tasks still read it), so two concurrent clients sharing the one
+> install token still share `task.list`/`task.status` visibility on that door; their MCP
+> connections' *current* tasks are separate. Use one install token per concurrent local client,
+> or a fleet token for multi-client access (fleet holders are client-scoped).
 - **Explicit `_meta.summrise`.** `{"task": "<task_id>", "plan_step": <0..n-1>}`; explicit `task`
   always wins over the current binding. `plan_step` maps the Call to a plan step (one step may
   contain several Calls). Malformed `_meta.summrise` (non-object, unknown key, wrong type) is
   JSON-RPC `-32602`; a valid task with a bad step is tool-level `plan_step_invalid`.
 - **Session inheritance.** A call naming a Session belonging to a task inherits that task; an
   explicit task that conflicts with the inherited one → `task_session_mismatch`.
-- **Auto ad-hoc task.** A bare call with no task context creates an ad-hoc task for that
-  connection/holder (`origin: "auto"`; title derived server-side from the first tool + scrubbed
-  argument summary; no plan; default 30-min idle timeout) and binds subsequent calls to it until an
-  explicit `task.begin`/`task.end` or expiry. The page marks auto tasks as auto/no-plan. A
-  full automatic task rotates to a fresh one on the next bare session-creating call (see
-  "Session quota and automatic-task rotation" above); explicit and inherited tasks do not.
-- **Strict mode.** `task_required` exists only in an optional strict mode; it is not the default.
+- **Task required (v2.2.16 default on the AI doors).** A bare non-ambient call with no running
+  task is refused `task_required` before any side effect, with `next: task.begin({title:"..."})`;
+  the AI doors do not auto-create a task. Ambient session-free reads stay task-free. The old
+  auto-task path (`origin: "auto"`, title derived from the tool + scrubbed arguments) remains only
+  for the retained legacy/raw bridge and older tasks; the page marks those as auto/no-plan. A full
+  automatic task still rotates on the next bare session-creating call there; AI-door tasks are
+  explicit or inherited and never rotate.
+- **Strictness.** `task_required` is enforced on `/mcp` and `/mcp/all`; the page bridges and
+  retained legacy doors keep their prior transaction behavior.
 - **Errors.** Unknown/evicted → `task_unknown`; ended → `task_ended`; foreign holder →
   `task_not_owned`; paused → `task_paused`/`operator_paused`; handed-over → `task_handed_over`;
   foreign Session → `session_not_owned`; plan issue → `plan_step_invalid`; capacity →
   `too_many_tasks`; a Task at its 128-session attribution limit → `too_many_sessions` (data
-  `max: 128`; bare automatic session-creating calls rotate instead of refusing).
+  `max: 128`; legacy bare automatic session-creating calls rotate instead of refusing, AI-door
+  tasks must be ended and a new one begun).
 
 **States and limits.** States are exactly `running`, `handed_over`, `completed`, `aborted`,
 `expired`; `paused` and `ai_detached` are flags on `running`. Live tasks share the working
 capacity (20) with a per-holder cap of 8; ended tasks are retained (64, oldest evicted →
 `task_unknown`). Idle expiry 30 min default (optional `idle_timeout_ms` [5 min, 2 h]) is
 last-resort cleanup; paused and handed-over tasks are excluded. A Task holds at most 128 session
-attributions; a bare session-creating call on a full automatic task rotates to a fresh task as
-above. A device restart loses live tasks, sessions, pending approvals and handover; old ids
+attributions; legacy bare automatic tasks rotate as above, while AI-door tasks do not. A device
+restart loses live tasks, sessions, pending approvals and handover; old ids
 answer `task_unknown`; no resurrection.
 
 ## AI tool profiles and the built-in catalogue
@@ -616,15 +674,25 @@ hostless store is `<data>/group-audit.jsonl` with one rotated generation (`group
     url: http://127.0.0.1:<port>/mcp
     headers:
       Authorization: Bearer <the 64 hex characters in <data>/token>
+      X-Summrise-Client-Id: dsh-local
+      X-Summrise-Client-Name: DeepSeek Harness
+      X-Summrise-Client-Version: 0.4.0-alpha.1
+    toolLoading: on-demand
 ```
 
 Replace `<port>` with `<data>\device.port` and the bearer with the install token (on a Windows
 install, `<install>\data\token`; earlier releases used `C:\ProgramData\Summrise\token`). Keep the header out of the repository or have
-the deployment inject it from a secret. Tools appear under `mcp__summrise-device__<tool>`.
+the deployment inject it from a secret. On this machine the page's **设置 → AI 接入 → 复制 DSH
+接入配置** calls `POST /api/local/connect` and copies this complete block (including the identity
+headers and `toolLoading: on-demand`) without rendering the token inline. Tools appear under
+`mcp__summrise-device__<tool>`.
 
 For a joined group, the same client points at `http://127.0.0.1:<port>/mcp/all` with a fleet token
-(`srm_…`), minted in **接入与策略** (or the group panel); every tool call names its target in `device` unless the
+(`srm_…`), minted in **设置 → AI 接入** (or the group panel); every tool call names its target in `device` unless the
 token names exactly one machine. The target verifies the caller, token, epoch and scope directly.
+The same two identity headers apply to `/mcp/all`. A token's own `allow_destructive` and the group
+policy gate destructive tools; a page-minted invite uses `allow_destructive: false`, one device and
+the core tools with a 30-minute TTL.
 The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.15;
 the hostless cutover was executed on 2026-12-20 and the 2026-12-20 acceptance is signed **accepted
 canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
@@ -676,25 +744,31 @@ curl -sS -X POST "$ENDPOINT" \
 curl -sS -X POST "$ENDPOINT" \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' \
+  -H 'X-Summrise-Client-Id: curl-check' -H 'X-Summrise-Client-Name: Curl check' \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"task.begin","arguments":{"title":"Inspect this machine","plan":[{"title":"Read host facts"}]}}}'
 
 # 3. a call inside the current task (task is inherited; _meta.summrise.plan_step maps it to step 0)
 curl -sS -X POST "$ENDPOINT" \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' \
+  -H 'X-Summrise-Client-Id: curl-check' -H 'X-Summrise-Client-Name: Curl check' \
   -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"host.facts","arguments":{},"_meta":{"summrise":{"plan_step":0}}}}'
 
 # 4. end the Task with a receipt
 curl -sS -X POST "$ENDPOINT" \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' \
+  -H 'X-Summrise-Client-Id: curl-check' -H 'X-Summrise-Client-Name: Curl check' \
   -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"task.end","arguments":{"task_id":"<task-id from step 2>","outcome":"completed"}}}'
 ```
 
-`task.begin` answers `{task_id, state:"running", started_at_ms, plan}`. Step 3 has no `txn`
+`task.begin` answers the work badge (`task_id`, `title`, `state`, `started_at_ms`, `plan`,
+`origin`, `client?`, `idle_timeout_ms`, `idle_expires_at_ms`, `next`). Step 3 has no `txn`
 argument; the current task supplies the work context. An explicit task uses
-`"_meta":{"summrise":{"task":"<task-id>","plan_step":0}}`. A bare call with no task creates an
-ad-hoc task automatically. A request without the bearer is `401` before the body is read.
+`"_meta":{"summrise":{"task":"<task-id>","plan_step":0}}`. A bare non-ambient call with no task
+is refused `task_required`; ambient reads need no task but still need the identity headers. A
+request without the bearer is `401` before the body is read. `tools/list` needs no headers; the
+example above adds them on `tools/call`.
 
 `tools/list` returns the core profile (or full, if the credential is set to full), filtered by the
 token's tools:
@@ -706,9 +780,10 @@ curl -sS -X POST "$ENDPOINT" \
   -d '{"jsonrpc":"2.0","id":5,"method":"tools/list","params":{}}'
 ```
 
-A Call that hits the confirmation policy does not return a result until the local page operator
-chooses `允许一次` or `拒绝` within the bounded wait; without an active page it returns
-`approval_unavailable`. For `/mcp/all`, use a fleet token and add `device` to a call (or rely on
+A Call that hits the confirmation policy fails fast with `approval_unavailable` / cause
+`no_approval_surface` on the 2.2.14+ page (there is no per-call approval surface); a legacy
+approval-capable `/events` viewer keeps the bounded pending/allow/deny flow. For `/mcp/all`, use
+a fleet token and add `device` to a call (or rely on
 the single-machine token rule). The full quickstart is in [`QUICKSTART.md`](QUICKSTART.md).
 
 ## Legacy and retired

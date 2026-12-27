@@ -201,8 +201,10 @@ token and no page login):
 
 - **Desktop:** tray and application-menu **Stop AI Work** / **Resume AI Work** call the local
   operator routes and report the result; no system-wide hotkey.
-- **CLI:** `scripts/operator-stop` (`stop|resume|status --port <port>`; default `:7737` for the
-  Linux hub, `--port 18080` on a device; the authoritative port is `<data>/device.port`).
+- **CLI:** `scripts/operator-stop` (`stop|resume|status --port <port>`; `stop --task <id>` pauses
+  one running task and cancels its pending approvals, `resume --task <id>` resumes one; default
+  `:7737` for the Linux hub, `--port 18080` on a device; the authoritative port is
+  `<data>/device.port`).
 - **Stop:** `POST /api/local/operator/stop` pauses all AI work, cancels in-flight AI calls and
   pending approvals, and returns counts. The audit row is the existing `operator.paused` record
   with reason `operator_stop`.

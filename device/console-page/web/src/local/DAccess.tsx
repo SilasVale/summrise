@@ -986,7 +986,7 @@ export function DAccess(props: DAccessProps) {
             <h2>{tr("接入与策略", "Access & policy")}</h2>
             <p>
               {tr(
-                "本机 AI 客户端的接入端点、工具集档案、确认策略与令牌；所有操作仅在本机页面生效，AI 客户端不能读取或修改策略，也不能自行批准。",
+                "本机 AI 客户端的接入端点、工具集档案、确认策略与令牌；所有操作仅在本机页面生效，AI 客户端不能读取或修改策略，也不能自行批准。此版本没有逐次审批入口：需要确认的调用会立即失败（approval_unavailable）。",
                 "Endpoints, tools profiles, confirmation policy and tokens for AI clients on this machine. All actions take effect only on this machine's local page; AI clients cannot read or change the policy or approve their own calls."
               )}
             </p>
@@ -1096,7 +1096,7 @@ export function DAccess(props: DAccessProps) {
             <p>
               {props.joined
                 ? tr(
-                    "群组令牌按显式机器范围访问目标机器；目标机器本机页面负责确认与接管。",
+                    "群组令牌按显式机器范围访问目标机器；本页没有审批或接管入口，停止/恢复 AI 请用目标机器的桌面托盘或 scripts/operator-stop。",
                     "Group tokens reach the target machine through an explicit machine scope; the target machine's local page handles approval and takeover."
                   )
                 : tr("尚未加入群组：只有本机 /mcp 可用。加入后此处显示群组端点。", "Not in a group yet: only local /mcp is available. The group endpoint appears here after you join.")}
@@ -1771,7 +1771,7 @@ export function DAccess(props: DAccessProps) {
               </p>
               <p className="d-access-subdesc">
                 {tr(
-                  "只有目标机器本机页面能确认 · AI 不能自行批准 · 仅本次调用 · 参数不可改",
+                  "本页没有逐次审批入口：需要确认的调用会立即失败（approval_unavailable）· AI 不能自行批准 · 停止/恢复用桌面托盘或 scripts/operator-stop",
                   "Only the target machine's local page can confirm · AI cannot approve on its own · This call only · Arguments cannot be changed"
                 )}
               </p>

@@ -1,0 +1,372 @@
+/**
+ * Pure model for the 2026-12-27 one-task/one-thread workbench: the home status pill and the
+ * read-only task thread entries (calls + inline output/screenshot/file attachment).
+ *
+ * Honest by construction: every entry comes from existing records — the task document's calls,
+ * the observation stream's bounded frames, and the call's own args/reason. There is no user
+ * prompt (the protocol does not record one) and no fabricated output or result. A call with no
+ * frame has no output; an ended call with no reason gets no invented failure sentence.
+ */
+import {
+  desktopRunningTasks,
+  desktopTaskHasFailure
+} from "./dDesktopModel";
+import type { AiCallState, AiTask, AiTaskView } from "./localAiModel";
+import type { ObserveState, ObservedFrame } from "./observeState";
+
+export type HomeStatusKind =
+  | "waiting"
+  | "idle"
+  | "history"
+  | "running"
+  | "paused"
+  | "disconnected"
+  | "reconnecting"
+  | "failed"
+  | "connecting";
+
+export type HomeStatus = {
+  kind: HomeStatusKind;
+  tone: "operating" | "warn" | "muted" | "idle" | "stale";
+  text: string;
+};
+
+export type HomeLocale = "zh" | "en";
+
+/** The home topbar status: no AI client, idle, running, paused, AI detached, reconnecting, failed, history. */
+export function homeStatus(input: {
+  tasks: readonly AiTask[];
+  selected: AiTask | null;
+  operatorPaused: boolean;
+  feedLive: boolean;
+  tasksState: "connecting" | "ok" | "failed";
+  locale?: HomeLocale;
+}): HomeStatus {
+  const { tasks, selected, operatorPaused, feedLive, tasksState } = input;
+  const en = input.locale === "en";
+  const t = (zh: string, english: string): string => (en ? english : zh);
+  if (!feedLive && tasksState !== "connecting") {
+    return { kind: "reconnecting", tone: "stale", text: t("实时连接中断 · 正在重连", "Live connection lost · Reconnecting") };
+  }
+  if (tasksState === "connecting" && !feedLive) {
+    return { kind: "connecting", tone: "muted", text: t("连接中…", "Connecting…") };
+  }
+  const known = selected !== null && !tasks.some((task) => task.id === selected.id) ? [...tasks, selected] : tasks;
+  const running = desktopRunningTasks(known);
+  if (selected !== null && selected.state === "running" && selected.aiDetached) {
+    return { kind: "disconnected", tone: "warn", text: t("AI 已断开", "AI disconnected") };
+  }
+  if (operatorPaused || running.some((task) => task.paused)) {
+    return { kind: "paused", tone: "warn", text: t("AI 已暂停", "AI paused") };
+  }
+  if (running.length > 0) {
+    const count = running.length;
+    if (running.some(desktopTaskHasFailure)) {
+      const text =
+        count === 1
+          ? t("1 个任务运行中 · 最近运行失败", "1 task running · recent run failed")
+          : en
+            ? `${count} tasks running · recent run failed`
+            : `${count} 个任务运行中 · 最近运行失败`;
+      return { kind: "failed", tone: "warn", text };
+    }
+    if (count === 1) return { kind: "running", tone: "operating", text: t("AI 正在操作", "AI is working") };
+    return { kind: "running", tone: "operating", text: en ? `${count} tasks running` : `${count} 个任务运行中` };
+  }
+  if (tasks.length === 0) {
+    return { kind: "waiting", tone: "idle", text: t("等待 AI 客户端", "Waiting for an AI client") };
+  }
+  if (selected !== null && selected.state !== "running") {
+    return { kind: "history", tone: "idle", text: t("AI 空闲", "AI idle") };
+  }
+  return { kind: "idle", tone: "idle", text: t("AI 空闲", "AI idle") };
+}
+
+/** Two-digit clock in the page's local time: `HH:MM` or `HH:MM:SS`. */
+export function formatClock(ms: number | null | undefined, seconds = false): string | null {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return null;
+  const date = new Date(ms);
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  if (!seconds) return `${hh}:${mm}`;
+  return `${hh}:${mm}:${String(date.getSeconds()).padStart(2, "0")}`;
+}
+
+/** A compact duration: `0.4s`, `1.8s`, `12s`, `1m 05s`. */
+export function formatDuration(ms: number | null | undefined): string | null {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return null;
+  if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
+  const total = Math.round(ms / 1000);
+  if (total < 60) return `${total}s`;
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
+}
+
+/** The state word for a task: the paused flag wins over the wire state. */
+export function taskStateLabel(
+  task: Pick<AiTask, "state" | "paused">,
+  locale: HomeLocale = "zh"
+): { label: string; tone: "ok" | "warn" | "muted" | "bad" } {
+  const en = locale === "en";
+  if (task.paused && task.state === "running") return { label: en ? "Paused" : "已暂停", tone: "warn" };
+  switch (task.state) {
+    case "running":
+      return { label: en ? "Running" : "进行中", tone: "ok" };
+    case "handed_over":
+      return { label: en ? "Handed over" : "已交接", tone: "muted" };
+    case "completed":
+      return { label: en ? "Completed" : "已完成", tone: "ok" };
+    case "aborted":
+      return { label: en ? "Stopped" : "已中止", tone: "bad" };
+    default:
+      return { label: en ? "Expired" : "已过期", tone: "muted" };
+  }
+}
+
+/** The origin line: the credential source (always known) and the self-reported client (when present). */
+export function taskOriginLabel(task: AiTask, locale: HomeLocale = "zh", remote = false, machineName = ""): string {
+  const en = locale === "en";
+  const source = remote
+    ? en
+      ? `Group${machineName !== "" ? ` · ${machineName}` : ""}`
+      : `群组${machineName !== "" ? ` · ${machineName}` : ""}`
+    : en
+      ? "This machine AI"
+      : "本机 AI";
+  const client =
+    task.client !== null && task.client.name !== ""
+      ? `${task.client.name}${task.client.version !== "" ? ` ${task.client.version}` : ""}`
+      : null;
+  return client === null ? `${en ? "Source" : "来源"} ${source}` : `${en ? "Source" : "来源"} ${source} · ${en ? "Client" : "客户端"} ${client}`;
+}
+
+/** The recent-task row meta: client (or source) and the start time (`HH:MM` today, else `MM-DD HH:MM`). */
+export function recentTaskMeta(task: AiTask, nowMs: number, locale: HomeLocale = "zh"): string {
+  const en = locale === "en";
+  const client =
+    task.client !== null && task.client.name !== ""
+      ? `${task.client.name}${task.client.version !== "" ? ` ${task.client.version}` : ""}`
+      : en
+        ? "This machine AI"
+        : "本机 AI";
+  const at = task.startedAtMs ?? task.updatedAtMs ?? task.lastActivityMs ?? task.endedAtMs;
+  if (at === null || !Number.isFinite(at)) return `${client} · ${en ? "time unknown" : "时间未知"}`;
+  const date = new Date(at);
+  const clock = formatClock(at) ?? "";
+  const sameDay = new Date(nowMs).toDateString() === date.toDateString();
+  const when = sameDay ? clock : `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")} ${clock}`;
+  return `${client} · ${when}`;
+}
+
+/** How many other tasks besides the selected one are running still. */
+export function otherRunningCount(tasks: readonly AiTask[], selectedId: string | null): number {
+  return desktopRunningTasks(tasks).filter((task) => task.id !== selectedId).length;
+}
+
+export type ThreadOutput = { kind: "text"; text: string; truncated: boolean };
+
+export type ThreadImage = {
+  mime: string;
+  data: string;
+  width: number | null;
+  height: number | null;
+};
+
+export type ThreadEntry = {
+  key: string;
+  trace: string | null;
+  tool: string;
+  title: string;
+  state: AiCallState;
+  durationMs: number | null;
+  elapsedMs: number | null;
+  startedAtMs: number | null;
+  endedAtMs: number | null;
+  argsSummary: string;
+  refusal: string | null;
+  sessionId: string | null;
+  runId: string | null;
+  output: ThreadOutput | null;
+  image: ThreadImage | null;
+  /** A file path an attachment strip may show (only for `files.*` calls with a real path). */
+  attachment: string | null;
+  /** One honest failure/cancel sentence; null when there is no recorded reason. */
+  failureText: string | null;
+  /** True when this entry is a raw observation frame with no matching call card. */
+  frameOnly: boolean;
+};
+
+const CALL_REASON: Record<string, { zh: string; en: string }> = {
+  executed_failure: { zh: "运行失败（退出码非 0）", en: "Run failed (non-zero exit)" },
+  operator_paused: { zh: "操作员已暂停", en: "Paused by the operator" },
+  task_paused: { zh: "任务已暂停", en: "Task paused" },
+  task_ended: { zh: "任务已结束", en: "Task ended" },
+  timeout: { zh: "超时", en: "Timed out" },
+  approval_denied: { zh: "未获批准", en: "Not approved" },
+  approval_unavailable: { zh: "此版本没有审批入口，调用被拒绝", en: "No approval surface in this build; the call was refused" },
+  arguments: { zh: "参数无效", en: "Invalid arguments" },
+  internal: { zh: "内部错误", en: "Internal error" }
+};
+
+/** One sentence for a failed/refused call; null when the record gives no reason. */
+export function callFailureText(entry: {
+  state: AiCallState;
+  refusal: string | null;
+  reason: string | null;
+  errorKind: string | null;
+}, locale: HomeLocale = "zh"): string | null {
+  if (entry.state !== "failed" && entry.state !== "denied" && entry.state !== "refused" && entry.state !== "expired") return null;
+  const en = locale === "en";
+  const raw = entry.reason ?? entry.errorKind ?? "";
+  if (raw !== "") {
+    const known = CALL_REASON[raw];
+    if (known !== undefined) return en ? known.en : known.zh;
+    return en ? `Failed (${raw})` : `失败（${raw}）`;
+  }
+  if (entry.refusal !== null && entry.refusal !== "") return entry.refusal;
+  if (entry.state === "denied") return en ? "Not approved" : "未获批准";
+  if (entry.state === "expired") return en ? "Expired" : "已过期";
+  return null;
+}
+
+function frameBodyText(frame: ObservedFrame): { text: string; truncated: boolean } | null {
+  const body = frame.frame;
+  if (body === null) return null;
+  if (body.format === "run") {
+    const text = body.tail ?? "";
+    return text === "" ? null : { text, truncated: body.truncated === true };
+  }
+  if (body.format === "text") {
+    const text = body.text ?? "";
+    return text === "" ? null : { text, truncated: body.truncated === true };
+  }
+  return null;
+}
+
+function frameBodyImage(frame: ObservedFrame): ThreadImage | null {
+  const body = frame.frame;
+  if (body === null || body.format !== "image") return null;
+  const data = body.data ?? "";
+  if (data === "") return null;
+  const mime = body.mime === "image/png" || body.mime === "image/jpeg" ? body.mime : "image/png";
+  return {
+    mime,
+    data,
+    width: typeof body.width === "number" && Number.isFinite(body.width) ? body.width : null,
+    height: typeof body.height === "number" && Number.isFinite(body.height) ? body.height : null
+  };
+}
+
+/** Latest frame per call/session, in arrival order. */
+function framesOf(observation: ObserveState): ObservedFrame[] {
+  return Object.values(observation.frames).sort((left, right) => left.revision - right.revision);
+}
+
+function matchingFrame(
+  frames: readonly ObservedFrame[],
+  trace: string | null,
+  sessionId: string | null,
+  runId: string | null
+): ObservedFrame | null {
+  let found: ObservedFrame | null = null;
+  for (const frame of frames) {
+    const body = frame.frame;
+    const byCall = trace !== null && frame.call === trace;
+    const bySession = sessionId !== null && frame.sessionId === sessionId;
+    const byRun = runId !== null && body !== null && body.runId === runId;
+    if (byCall || bySession || byRun) found = frame;
+  }
+  return found;
+}
+
+/**
+ * The thread's activity entries: every call card with its own observation output/screenshot when
+ * one exists, plus any observation frame that belongs to no visible call card. Sorted by start
+ * time (stable; entries without a start time keep their relative order at the end).
+ */
+export function threadEntries(input: {
+  task: AiTask | null;
+  view: AiTaskView | null;
+  observation: ObserveState | null;
+}): ThreadEntry[] {
+  const { task, view, observation } = input;
+  if (task === null || view === null) return [];
+  const frames = observation !== null ? framesOf(observation) : [];
+  const matched = new Set<string>();
+  const rows: { entry: ThreadEntry; order: number; at: number | null }[] = [];
+  view.cards.forEach((card, index) => {
+    const call = card.call;
+    const frame = matchingFrame(frames, card.trace, call.sessionId, call.runId);
+    if (frame !== null) matched.add(frame.sessionId + ":" + frame.revision);
+    const text = frame !== null ? frameBodyText(frame) : null;
+    const image = frame !== null ? frameBodyImage(frame) : null;
+    const attachment =
+      card.tool.startsWith("files.") && card.meta.trim() !== "" ? card.meta.trim().slice(0, 240) : null;
+    rows.push({
+      order: index,
+      at: call.startedAtMs,
+      entry: {
+        key: card.trace !== "" ? card.trace : `call-${index}`,
+        trace: card.trace !== "" ? card.trace : null,
+        tool: card.tool,
+        title: card.title,
+        state: card.state,
+        durationMs: card.durationMs,
+        elapsedMs: card.elapsedMs,
+        startedAtMs: call.startedAtMs,
+        endedAtMs: call.endedAtMs,
+        argsSummary: card.meta,
+        refusal: card.refusal,
+        sessionId: call.sessionId,
+        runId: call.runId,
+        output: text === null ? null : { kind: "text", text: text.text, truncated: text.truncated },
+        image,
+        attachment,
+        failureText: callFailureText({ state: card.state, refusal: card.refusal, reason: call.reason, errorKind: call.errorKind }),
+        frameOnly: false
+      }
+    });
+  });
+  // Frames with no visible call card stay visible as their own read-only entry (no invented tool
+  // title beyond the frame's own tool name).
+  for (const frame of frames) {
+    if (matched.has(frame.sessionId + ":" + frame.revision)) continue;
+    const text = frameBodyText(frame);
+    const image = frameBodyImage(frame);
+    if (text === null && image === null) continue;
+    rows.push({
+      order: rows.length,
+      at: frame.atMs,
+      entry: {
+        key: `frame-${frame.sessionId}-${frame.revision}`,
+        trace: frame.call,
+        tool: frame.tool,
+        title: frame.kind === "browser" ? "浏览器画面" : frame.kind === "terminal" ? "终端输出" : "运行输出",
+        state: "done",
+        durationMs: null,
+        elapsedMs: null,
+        startedAtMs: frame.atMs,
+        endedAtMs: null,
+        argsSummary: "",
+        refusal: null,
+        sessionId: frame.sessionId,
+        runId: null,
+        output: text === null ? null : { kind: "text", text: text.text, truncated: text.truncated },
+        image,
+        attachment: null,
+        failureText: null,
+        frameOnly: true
+      }
+    });
+  }
+  // Stable chronological order: entries with a start time first (by time), the rest keep order.
+  const withTime = rows.filter((row) => row.at !== null).sort((left, right) => (left.at ?? 0) - (right.at ?? 0) || left.order - right.order);
+  const withoutTime = rows.filter((row) => row.at === null).sort((left, right) => left.order - right.order);
+  return [...withTime, ...withoutTime].map((row) => row.entry);
+}
+
+/** A stable, bounded copy of the task id (the raw id is copied verbatim, never truncated). */
+export function taskIdForCopy(task: AiTask | null): string {
+  return task === null ? "" : task.id;
+}

@@ -27,7 +27,7 @@ pub const CAPABILITY: Capability = Capability {
             name: "files.read",
             destructive: false,
             description: concat!(
-                "Read a file inside one of this machine's files roots: workspace by default, or shared when the operator configured it (the optional root argument). ",
+                "Use when you need the contents of a file inside the device's files root (source, logs, configs).\n\nRead a file inside one of this machine's files roots: workspace by default, or shared when the operator configured it (the optional root argument). ",
                 "The answer is one page of at most 64 KiB by default; pass `cursor` (raw byte offset) and `max_bytes` (at most 1 MiB) to retrieve more of a file up to 1 MiB, and a truncated page carries a small JSON metadata block with `truncated`, `cursor`, `next_cursor` and `next`. A file larger than 1 MiB is refused, not paged. Through `/mcp/all` pages are capped lower (128 KiB text / 640 KiB base64) and a note says so; `next` stays reachable."
             ),
             schema: Some(read_schema),
@@ -35,19 +35,19 @@ pub const CAPABILITY: Capability = Capability {
         ToolDef {
             name: "files.write",
             destructive: true,
-            description: "Write a file inside one of this machine's files roots; its parent must exist. Pass root: \"shared\" to use the operator-configured second root.",
+            description: "Use when you need to create or replace a file inside the device's files root.\n\nWrite a file inside one of this machine's files roots; its parent must exist. Pass root: \"shared\" to use the operator-configured second root.",
             schema: Some(write_schema),
         },
         ToolDef {
             name: "files.mkdir",
             destructive: false,
-            description: "Create one directory inside one of this machine's files roots; never overwrites. Pass root: \"shared\" to use the operator-configured second root.",
+            description: "Use when you need a new directory inside the device's files root before writing files.\n\nCreate one directory inside one of this machine's files roots; never overwrites. Pass root: \"shared\" to use the operator-configured second root.",
             schema: Some(mkdir_schema),
         },
         ToolDef {
             name: "files.list",
             destructive: false,
-            description: "List a directory inside one of this machine's files roots, sorted, at most 1000 entries. Pass root: \"shared\" to use the operator-configured second root.",
+            description: "Use when you need to see the entries of a directory inside the device's files root.\n\nList a directory inside one of this machine's files roots, sorted, at most 1000 entries. Pass root: \"shared\" to use the operator-configured second root.",
             schema: Some(list_schema),
         },
     ],

@@ -15,6 +15,7 @@ use crate::mcp::ToolError;
 fn error_summary(error: ToolError) -> String {
     match error {
         ToolError::Arguments(message)
+        | ToolError::ArgumentsNamed { message, .. }
         | ToolError::Refused(message)
         | ToolError::Internal(message)
         | ToolError::ExecutedFailure { message, .. } => message,

@@ -215,6 +215,10 @@ impl DeviceServer {
                 };
                 if let Some(task_id) = &answer_task {
                     end_identity.task_id = Some(task_id.as_str());
+                    // A4: the target row names the task `task.begin` actually minted.
+                    if let Some(capture) = &audit.task_capture {
+                        capture.set(task_id);
+                    }
                 }
                 // A `task.*` call's end row joins the task's transaction (like `txn.begin`'s end
                 // row joins its minted transaction).
@@ -579,28 +583,19 @@ impl DeviceServer {
                 (Err(failure), seq)
             }
             Err(error) => {
-                type FailureConstructor = fn(String) -> CallFailure;
-                let (kind, message, data, failure): (
-                    &'static str,
-                    String,
-                    Option<Value>,
-                    FailureConstructor,
-                ) = match error {
-                    ToolError::Arguments(message) => {
-                        ("arguments", message, None, CallFailure::Arguments)
-                    }
-                    ToolError::Refused(message) => ("refused", message, None, CallFailure::Refused),
-                    ToolError::ExecutedFailure { message, data } => (
-                        "executed_failure",
-                        message,
-                        Some(data),
-                        CallFailure::Refused,
-                    ),
-                    ToolError::Internal(message) => {
-                        ("internal", message, None, CallFailure::Internal)
-                    }
-                    ToolError::Declined { .. } => unreachable!("handled above"),
-                };
+                let (kind, message, data, named): (&'static str, String, Option<Value>, bool) =
+                    match error {
+                        ToolError::Arguments(message) => ("arguments", message, None, false),
+                        ToolError::ArgumentsNamed { message, data } => {
+                            ("arguments", message, Some(data), true)
+                        }
+                        ToolError::Refused(message) => ("refused", message, None, false),
+                        ToolError::ExecutedFailure { message, data } => {
+                            ("executed_failure", message, Some(data), false)
+                        }
+                        ToolError::Internal(message) => ("internal", message, None, false),
+                        ToolError::Declined { .. } => unreachable!("handled above"),
+                    };
                 let mut end_identity = audit.audit_identity();
                 if end_identity.session.is_none() {
                     end_identity.session = session;
@@ -658,9 +653,15 @@ impl DeviceServer {
                     subject,
                     Self::denied_payload(audit, kind, resolution.carried.as_ref()),
                 );
-                let failure = match data {
-                    Some(data) => CallFailure::RefusedNamed(message, data),
-                    None => failure(message),
+                let failure = match (named, data) {
+                    (true, Some(data)) => CallFailure::ArgumentsNamed(message, data),
+                    (false, Some(data)) => CallFailure::RefusedNamed(message, data),
+                    (_, None) => match kind {
+                        "arguments" => CallFailure::Arguments(message),
+                        "refused" => CallFailure::Refused(message),
+                        "internal" => CallFailure::Internal(message),
+                        _ => CallFailure::Refused(message),
+                    },
                 };
                 (Err(failure), seq)
             }

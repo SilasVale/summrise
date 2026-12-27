@@ -301,6 +301,18 @@ function makeServer(initial: Mode = "local", initialRole: "admin" | "member" = "
             issuer: "dev-this-0001",
             epoch: 2,
             revoked: false
+          },
+          {
+            id: "tok-invite-0001",
+            name: "李工的 DSH",
+            kind: "fleet",
+            device_ids: ["dev-this-0001"],
+            allow_destructive: false,
+            created_ms: Date.now() - 60_000,
+            expires_ms: Date.now() + 1_700_000,
+            issuer: "dev-this-0001",
+            epoch: 2,
+            revoked: false
           }
         ],
         token_epoch: 2,
@@ -387,6 +399,25 @@ function makeServer(initial: Mode = "local", initialRole: "admin" | "member" = "
         data_dir: "/home/op/.summrise"
       });
     }
+    if (url === "/api/local/clients") {
+      return reply(200, {
+        v: 1,
+        profiles: { core: { tools: ["task.begin", "runs.exec"] }, full: { tools: ["task.begin", "runs.exec", "plugins.list"] } },
+        clients: [
+          { client_key: "local:dev-this-0001", credential: { kind: "install", id: "local" }, client: { name: "DSH", version: "0.9.0" }, connected: true, tools_profile: "core", last_seen_ms: Date.now() - 5_000 }
+        ]
+      });
+    }
+    if (url === "/api/local/update") {
+      return reply(200, {
+        current: { version: "2.2.16", channel: "canary" },
+        previous: { version: "2.2.15", channel: "canary" },
+        can_rollback: true,
+        rollback_version: "2.2.15",
+        reason: null,
+        install_root: "/opt/summrise"
+      });
+    }
     if (url === "/api/local/tasks") return reply(200, { tasks: [] });
     if (url.startsWith("/api/local/tasks/")) return reply(404, { error: "task_unknown", message: "no such task" }, "Not Found");
     if (url.startsWith("/api/local/approvals")) return reply(200, { pending: [], recent: [], limits: {}, revision: 1 });
@@ -448,7 +479,8 @@ async function waitChip(text: string): Promise<void> {
         expect(shell?.getAttribute("data-group-state")).toBe("unreachable");
       } else {
         expect(shell?.getAttribute("data-group-state")).toBe("joined");
-        expect(document.querySelector('[data-lf-rail-btn="group"]')).toBeTruthy();
+        // The new two-destination rail has no group entry; group pages live in 设置 → 设备与群组.
+        expect([...document.querySelectorAll("[data-lf-rail] [data-lf-rail-btn]")].map((el) => el.getAttribute("data-lf-rail-btn"))).toEqual(["home", "settings"]);
       }
     },
     { timeout: 4_000 }
@@ -479,170 +511,155 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-describe("the Option D hostless page shell", () => {
-  it("enters the local-only D workbench: machine crumb, one current rail entry, empty AI ops, Dock and no Fleet reads", async () => {
+describe("the one-task workbench shell", () => {
+  it("enters the local workbench with two rail destinations, an empty connect CTA and no operator actions", async () => {
     seedOnboarded();
     const server = makeServer("local");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
     await waitLocal();
     expect(document.querySelector("[data-lf-machine-text]")?.textContent ?? "").toContain("workshop");
-    expect(document.querySelector('[data-lf-rail-btn="group"]')).toBeNull();
-    // One rail, one aria-current (the workbench); the window strip is a tablist and never uses it.
-    expect(document.querySelector("nav.lf-tabs")).toBeNull();
-    expect(document.querySelectorAll("[data-lf-workspace-tab]").length).toBe(0);
-    const current = [...document.querySelectorAll("[data-lf-rail] [aria-current='page']")];
-    expect(current.map((entry) => entry.getAttribute("data-lf-rail-btn"))).toEqual(["workbench"]);
-    // The labelled rail has four destinations: workbench, machine, access; group appears only when joined.
-    expect([...document.querySelectorAll("[data-lf-rail] [data-lf-rail-btn]")].map((entry) => entry.getAttribute("data-lf-rail-btn"))).toEqual(["workbench", "machine", "access"]);
-    expect(document.querySelector("[data-lf-rail]")?.textContent ?? "").toContain("AI 工作台");
-    expect(document.querySelector("[data-lf-rail]")?.textContent ?? "").toContain("本机");
-    expect(document.querySelector("[data-lf-rail]")?.textContent ?? "").toContain("接入与策略");
-    expect(document.querySelectorAll("[data-lf-window-tab][aria-current]").length).toBe(0);
-    // Brand lives in the topbar; the rail no longer paints it.
+    // Two rail destinations only: 工作台 / 设置; one aria-current, always on the active one.
+    expect([...document.querySelectorAll("[data-lf-rail] [data-lf-rail-btn]")].map((entry) => entry.getAttribute("data-lf-rail-btn"))).toEqual(["home", "settings"]);
+    expect(document.querySelectorAll("[data-lf-rail] [aria-current='page']").length).toBe(1);
+    expect(document.querySelector("[data-lf-rail] [aria-current='page']")?.getAttribute("data-lf-rail-btn")).toBe("home");
+    const railText = document.querySelector("[data-lf-rail]")?.textContent ?? "";
+    expect(railText).toContain("工作台");
+    expect(railText).toContain("设置");
+    expect(document.querySelector("[data-lf-rail]")?.textContent ?? "").not.toContain("接入与策略");
     expect(document.querySelector("[data-lf-topbar] [data-lf-brand]")?.textContent ?? "").toContain("Summrise");
-    expect(document.querySelector("[data-lf-rail] [data-lf-brand]")).toBeNull();
-    expect(document.querySelector("[data-lf-topbar] [data-lf-breadcrumb]")).toBeTruthy();
-    // No-task state in the ops column and an honest idle desktop (no fabricated session windows).
-    await waitFor(() => expect(document.querySelector("[data-lf-ops-empty]")?.textContent ?? "").toContain("当前没有 AI 任务"));
-    expect(document.querySelector("[data-lf-ops-view-access]")?.textContent ?? "").toContain("查看接入方式");
-    expect(document.querySelector("[data-lf-ops]")?.textContent ?? "").toContain("AI 操作");
-    expect(document.querySelector("[data-lf-stage]")).toBeTruthy();
-    expect(document.querySelector("[data-lf-window]")).toBeNull();
-    expect(document.querySelector('[data-lf-desktop-idle="true"]')?.textContent ?? "").toContain("等待 AI 操作");
-    expect(document.querySelector("[data-lf-dock]")).toBeTruthy();
+    // Local-only idle state: no client yet, the connect CTA, and the 2.2.14 live workbench NOT mounted.
+    await waitFor(() => expect(document.querySelector('[data-lf-home-idle="true"]')).toBeTruthy());
+    expect(document.querySelector("[data-lf-home-empty]")?.textContent ?? "").toContain("让 AI 可以操作这台电脑");
+    expect(document.querySelector("[data-lf-home-connect]")?.textContent ?? "").toContain("查看接入方式");
+    // Without a live SSE stream in jsdom the honest status is reconnecting/connecting; with the
+    // real stream and no tasks it is 等待 AI 客户端 (waiting). Never a fake running state.
+    expect(["waiting", "connecting", "reconnecting"]).toContain(
+      document.querySelector("[data-lf-home-status]")?.getAttribute("data-lf-home-status")
+    );
+    expect(document.querySelector("[data-lf-overlay]")).toBeNull();
+    expect(document.querySelector("[data-lf-desktop]")).toBeNull();
+    expect(document.querySelector("[data-lf-ops]")).toBeNull();
+    expect(window.location.hash).toBe("#home");
     // One bounded boot read of the task list; no approvals read and no AI action before Access opens.
     const bootPaths = server.paths();
     expect(bootPaths.filter((path) => path === "/api/local/tasks").length).toBe(1);
     expect(bootPaths).not.toContain("/api/local/approvals");
     expect(bootPaths).not.toContain("/api/local/operator/pause");
     expect(server.fleetCalls()).toBe(0);
-    // Rail destinations are inline pages, not page-like overlays: 本机 opens the tools page,
-    // 接入与策略 opens the standalone access page (even local-only), and Back returns to the workbench.
-    fireEvent.click(document.querySelector('[data-lf-rail-btn="machine"]')!);
-    await waitFor(() => expect(document.querySelector('[data-lf-page="machine"]')).toBeTruthy());
-    expect(document.querySelector("[data-lf-page-mode]")).toBeTruthy();
-    expect(document.querySelector("[data-lf-machine-tools]")).toBeTruthy();
-    expect(document.querySelector("[data-lf-rail] [aria-current='page']")?.getAttribute("data-lf-rail-btn")).toBe("machine");
-    expect(document.querySelector('[data-lf-page-tab="tools"]')?.getAttribute("aria-selected")).toBe("true");
-    expect(document.querySelector("[data-lf-aux-sheet]")).toBeNull();
-    expect(document.querySelector("[data-lf-fleet-sheet]")).toBeNull();
-    expect(document.querySelector("[data-lf-ops]")).toBeNull();
-    fireEvent.click(document.querySelector('[data-lf-rail-btn="access"]')!);
-    await waitFor(() => expect(document.querySelector('[data-lf-page="access"]')).toBeTruthy());
-    expect(document.querySelector("[data-lf-access-page]")).toBeTruthy();
-    expect(document.querySelector("[data-lf-access-mode='page']")).toBeTruthy();
+
+    // 查看接入方式 opens 设置 → AI 接入 with the page access panel (not the old Access page/sheet).
+    fireEvent.click(document.querySelector("[data-lf-home-connect]")!);
+    await waitFor(() => expect(document.querySelector('[data-lf-page="settings"]')).toBeTruthy());
+    expect(window.location.hash).toBe("#settings/access");
+    expect(document.querySelector('[data-lf-settings-tab="access"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(document.querySelector("[data-lf-invite-access]")).toBeTruthy();
+    expect(document.querySelector("[data-lf-access-page]")).toBeNull();
     expect(document.querySelector("[data-lf-access-sheet]")).toBeNull();
-    expect(document.querySelector("[data-lf-rail] [aria-current='page']")?.getAttribute("data-lf-rail-btn")).toBe("access");
-    fireEvent.click(document.querySelector("[data-lf-page-back]")!);
-    await waitFor(() => expect(document.querySelector("[data-lf-stage]")).toBeTruthy());
-    expect(document.querySelector("[data-lf-page]")).toBeNull();
-    expect(document.querySelector("[data-lf-rail] [aria-current='page']")?.getAttribute("data-lf-rail-btn")).toBe("workbench");
-    // The Access page read approvals/clients/policy (local only); no Fleet reads and no AI action posts.
-    expect(server.paths().filter((path) => path === "/api/local/tasks").length).toBe(1);
-    expect(server.paths()).not.toContain("/api/local/operator/pause");
-    expect(server.fleetCalls()).toBe(0);
-    expect(server.paths()).not.toContain("/fleet");
+    expect(document.querySelector("[data-lf-rail] [aria-current='page']")?.getAttribute("data-lf-rail-btn")).toBe("settings");
+    const accessText = document.querySelector("[data-lf-settings-panel='access']")?.textContent ?? "";
+    expect(accessText).toContain("本机 AI · 连接 DSH");
+    expect(accessText).toContain("复制 DSH 接入配置");
+    expect(accessText).toContain("手动配置 MCP");
+    expect(accessText).toContain("此版本没有逐次审批入口");
+    expect(accessText).not.toMatch(/允许一次|拒绝/);
+    await waitFor(() => expect(document.querySelector("[data-lf-invite-clients]")).toBeTruthy());
+    // The 设置 rail returns to the workbench.
+    fireEvent.click(document.querySelector('[data-lf-rail-btn="home"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-home="true"]')).toBeTruthy());
+    expect(window.location.hash).toBe("#home");
   });
 
-  it("draws the joined admin shell from local canonical state; group panel and Fleet pages read only while open", async () => {
+  it("draws the joined shell from canonical state; 设备与群组 hosts the read-only group pages and group panel", async () => {
     seedOnboarded();
     const server = makeServer("joined", "admin");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
     await waitChip("Group: home");
-    const shell = document.querySelector("[data-lf-shell]")!;
-    expect(shell.getAttribute("data-group-state")).toBe("joined");
-    expect(shell.getAttribute("data-lf-group-phase")).toBe("joined");
-    expect(document.querySelector("[data-lf-fleet-sheet]")).toBeNull();
-    expect(document.querySelector('[data-lf-rail-btn="group"]')?.textContent ?? "").toContain("群组");
-    expect(server.paths()).not.toContain("/api/group/audit");
+    expect(document.querySelector("[data-lf-shell]")?.getAttribute("data-group-state")).toBe("joined");
+    expect(document.querySelector('[data-lf-rail-btn="group"]')).toBeNull();
+    // Audit/token reads wait until the settings group page / AI 接入 is open (the joined boot
+    // still performs its one bounded Fleet read for the machine selector).
+    expect(server.fleetCalls()).toBeGreaterThanOrEqual(1);
+    expect(server.auditCalls()).toBe(0);
     expect(server.tokenCalls()).toBe(0);
 
-    // Group panel (account menu → 群组面板): group id/name, anchor, endpoints and admin actions; no host address anywhere.
-    fireEvent.click(document.querySelector("[data-lf-avatar]")!);
-    fireEvent.click(screen.getByRole("menuitem", { name: /群组面板/ }));
-    const panel = await screen.findByRole("dialog");
-    const body = within(panel);
-    await waitFor(() => expect(panel.querySelector("[data-lf-group-panel]")).toBeTruthy());
-    expect(panel.querySelector("[data-lf-group-panel]")?.getAttribute("data-lf-panel-view")).toBe("group");
-    expect(panel.querySelector("[data-lf-group-id]")?.textContent ?? "").toContain("grp-hostless-0001");
-    expect(panel.querySelector("[data-lf-group-name]")?.textContent ?? "").toContain("home");
-    expect(panel.querySelector("[data-lf-anchor-state]")?.textContent ?? "").toMatch(/已配置/);
-    expect(panel.querySelector("[data-lf-mcp-local]")?.textContent ?? "").toContain("/mcp");
-    expect(panel.querySelector("[data-lf-mcp-group]")?.textContent ?? "").toContain("/mcp/all");
-    expect(panel.querySelector("[data-lf-admin-actions]")?.getAttribute("data-lf-admin-actions")).toBe("true");
-    expect(panel.textContent ?? "").not.toMatch(/Group address|host_peer_id|group host|MCP \(all machines\)/i);
-    expect(panel.textContent ?? "").not.toContain(GROUP_ADDRESS);
-    fireEvent.click(body.getByRole("button", { name: "关闭" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-
-    // Group pages are inline (not the old Fleet sheet): the account menu opens 群组 · 总览 and the
-    // page tabs switch inside the shell; Activity reads audit only, Access is a separate page that
-    // reads tokens only.
-    fireEvent.click(document.querySelector("[data-lf-avatar]")!);
-    fireEvent.click(document.querySelector("[data-lf-open-fleet]")!);
-    await waitFor(() => expect(document.querySelector('[data-lf-page="group"]')).toBeTruthy());
-    await waitFor(() => expect(document.querySelector('[data-lf-fleet-page="overview"]')).toBeTruthy());
-    expect(document.querySelector("[data-lf-fleet-sheet]")).toBeNull();
-    expect(document.querySelector("[data-lf-page-tab='overview']")?.getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(document.querySelector('[data-lf-rail-btn="settings"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-settings="true"]')).toBeTruthy());
+    // 设置 opens on AI 接入, which reads this device's invite token list once.
+    await waitFor(() => expect(server.tokenCalls()).toBeGreaterThanOrEqual(1));
+    const tokensAfterAccess = server.tokenCalls();
+    fireEvent.click(document.querySelector('[data-lf-settings-tab="devices"]')!);
+    await waitFor(() => expect(document.querySelector("[data-lf-group-card]")).toBeTruthy());
+    expect(window.location.hash).toBe("#settings/devices");
+    expect(document.querySelector("[data-lf-device-name]")?.textContent ?? "").toContain("workshop");
+    expect(document.querySelector("[data-lf-device-data-dir]")?.textContent ?? "").toContain("/home/op/.summrise");
+    expect(document.querySelector('[data-lf-fleet-page="overview"]')).toBeTruthy();
     await waitFor(() => expect(document.querySelector("[data-lf-overview-machine]")).toBeTruthy());
-    // The overview's 最近活动 card reads the bounded audit once; machines must not read it again.
     await waitFor(() => expect(server.auditCalls()).toBeGreaterThanOrEqual(1));
     const auditAfterOverview = server.auditCalls();
-    expect(server.tokenCalls()).toBe(0);
-    fireEvent.click(document.querySelector('[data-lf-page-tab="machines"]')!);
+    expect(server.tokenCalls()).toBe(tokensAfterAccess);
+    fireEvent.click(document.querySelector('[data-lf-group-subtab="machines"]')!);
     await waitFor(() => expect(document.querySelector('[data-lf-fleet-page="machines"]')).toBeTruthy());
     expect(server.auditCalls()).toBe(auditAfterOverview);
-    expect(server.tokenCalls()).toBe(0);
-    fireEvent.click(document.querySelector('[data-lf-page-tab="activity"]')!);
+    expect(server.tokenCalls()).toBe(tokensAfterAccess);
+    fireEvent.click(document.querySelector('[data-lf-group-subtab="activity"]')!);
     await waitFor(() => expect(server.auditCalls()).toBeGreaterThan(auditAfterOverview));
     await waitFor(() => expect(document.querySelector("[data-lf-activity-row]")).toBeTruthy());
     expect(document.querySelector('[data-lf-fleet-page="activity"]')).toBeTruthy();
-    expect(server.tokenCalls()).toBe(0);
-    fireEvent.click(document.querySelector('[data-lf-rail-btn="access"]')!);
-    await waitFor(() => expect(document.querySelector('[data-lf-page="access"]')).toBeTruthy());
-    await waitFor(() => expect(server.tokenCalls()).toBeGreaterThanOrEqual(1));
-    await waitFor(() => expect(document.querySelector("[data-lf-token-row]")).toBeTruthy());
+    expect(server.tokenCalls()).toBe(tokensAfterAccess);
+
+    // Group management opens the existing panel; group pages stay read-only.
+    fireEvent.click(document.querySelector('[data-lf-page-group-manage]')!);
+    const panel = await screen.findByRole("dialog");
+    await waitFor(() => expect(panel.querySelector("[data-lf-group-panel]")).toBeTruthy());
+    expect(panel.querySelector("[data-lf-group-id]")?.textContent ?? "").toContain("grp-hostless-0001");
+    expect(panel.querySelector("[data-lf-group-name]")?.textContent ?? "").toContain("home");
+    expect(panel.querySelector("[data-lf-anchor-state]")?.textContent ?? "").toMatch(/已配置/);
+    expect(panel.querySelector("[data-lf-admin-actions]")?.getAttribute("data-lf-admin-actions")).toBe("true");
+    expect(panel.textContent ?? "").not.toMatch(/Group address|host_peer_id|group host|MCP \(all machines\)/i);
+    expect(panel.textContent ?? "").not.toContain(GROUP_ADDRESS);
+    fireEvent.click(within(panel).getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // 设置 → AI 接入 reads the invite token list (admin) and mounts the page access panel.
+    fireEvent.click(document.querySelector('[data-lf-settings-tab="access"]')!);
+    await waitFor(() => expect(document.querySelector("[data-lf-invite-access]")).toBeTruthy());
+    await waitFor(() => expect(server.tokenCalls()).toBeGreaterThan(tokensAfterAccess));
+    await waitFor(() => expect(document.querySelector("[data-lf-invite-token]")).toBeTruthy());
     expect(server.paths()).not.toContain("/fleet");
   });
 
-  it("gates admin actions for a member and issues no token read on Access", async () => {
+  it("gates admin group actions for a member; group pages stay read-only", async () => {
     seedOnboarded();
-    const server = makeServer("joined", "member");
+    makeServer("joined", "member");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
     await waitChip("Group: home");
-    fireEvent.click(document.querySelector("[data-lf-avatar]")!);
-    fireEvent.click(screen.getByRole("menuitem", { name: /群组面板/ }));
+    fireEvent.click(document.querySelector('[data-lf-rail-btn="settings"]')!);
+    fireEvent.click(document.querySelector('[data-lf-settings-tab="devices"]')!);
+    await waitFor(() => expect(document.querySelector("[data-lf-group-card]")).toBeTruthy());
+    fireEvent.click(document.querySelector('[data-lf-page-group-manage]')!);
     const panel = await screen.findByRole("dialog");
     await waitFor(() => expect(panel.querySelector("[data-lf-group-panel]")).toBeTruthy());
     expect(panel.querySelector("[data-lf-admin-actions]")?.getAttribute("data-lf-admin-actions")).toBe("false");
     expect(panel.querySelector("[data-lf-gated-note]")).toBeTruthy();
     expect(panel.querySelector("[data-lf-group-leave]")?.hasAttribute("disabled")).toBe(false);
-    expect(panel.querySelector("[data-lf-group-pair]")).toBeTruthy();
     expect(panel.querySelector("[data-lf-group-promote]")).toBeNull();
     fireEvent.click(within(panel).getByRole("button", { name: "关闭" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-
-    fireEvent.click(document.querySelector('[data-lf-rail-btn="group"]')!);
-    await waitFor(() => expect(document.querySelector('[data-lf-page="group"]')).toBeTruthy());
-    await waitFor(() => expect(document.querySelector('[data-lf-fleet-page="overview"]')).toBeTruthy());
-    fireEvent.click(document.querySelector('[data-lf-rail-btn="access"]')!);
-    await waitFor(() => expect(document.querySelector('[data-lf-page="access"]')).toBeTruthy());
-    await waitFor(() => expect(document.querySelector("[data-lf-access-admin-gate]")).toBeTruthy());
-    expect(document.querySelector("[data-lf-access-admin-gate]")?.getAttribute("data-lf-access-admin-gate")).toBe("member");
-    expect(server.tokenCalls()).toBe(0);
+    // No approval policy editor anywhere on the new product path.
+    expect(document.querySelector("[data-lf-policy]")).toBeNull();
   });
 
-  it("shows the out-of-sync banner, keeps local tabs usable, and 立即同步 recovers to fresh", async () => {
+  it("shows the out-of-sync banner and 立即同步 recovers to fresh", async () => {
     seedOnboarded();
     const server = makeServer("out-of-sync", "admin");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
     await waitChip("Group: home · 待同步");
     const shell = document.querySelector("[data-lf-shell]")!;
     expect(shell.getAttribute("data-lf-out-of-sync")).toBe("true");
+    expect(shell.getAttribute("data-group-state")).toBe("joined");
     const banner = document.querySelector('[data-lf-banner="out-of-sync"]')!;
     expect(banner).toBeTruthy();
     expect(banner.textContent ?? "").toMatch(/pending changes|待同步|同步/);
-    expect(document.querySelectorAll("[data-lf-rail] [aria-current='page']").length).toBe(1);
     const syncButton = document.querySelector('[data-lf-banner-action="sync"]') as HTMLButtonElement;
     expect(syncButton.textContent).toBe("立即同步");
     fireEvent.click(syncButton);
@@ -674,7 +691,6 @@ describe("the Option D hostless page shell", () => {
     await waitChip("Group: home · 离线");
     await waitFor(() => expect(document.querySelector('[data-lf-shell]')?.getAttribute("data-group-state")).toBe("unreachable"));
     expect(document.querySelector('[data-lf-banner="read-failed"]')).toBeTruthy();
-    expect(document.querySelector("[data-lf-fleet-sheet]")).toBeNull();
     expect(server.fleetCalls()).toBe(0);
     expect(server.paths()).not.toContain("/api/group/fleet");
     const retry = document.querySelector('[data-lf-banner-action="retry"]') as HTMLButtonElement;
@@ -683,7 +699,6 @@ describe("the Option D hostless page shell", () => {
     fireEvent.click(retry);
     await waitChip("Group: home");
     expect(document.querySelector('[data-lf-banner="read-failed"]')).toBeNull();
-    expect(document.querySelector("[data-lf-fleet-sheet]")).toBeNull();
   });
 
   it("renders a removed machine as local only with a fresh-invite notice and Join sheet", async () => {
@@ -695,8 +710,8 @@ describe("the Option D hostless page shell", () => {
     const banner = document.querySelector('[data-lf-banner="removed"]')!;
     expect(banner.textContent ?? "").toContain("新邀请");
     expect(document.querySelector('[data-lf-rail-btn="group"]')).toBeNull();
-    expect(document.querySelector("[data-lf-window]")).toBeNull();
-    expect(document.querySelector('[data-lf-desktop-idle="true"]')).toBeTruthy();
+    expect(document.querySelector("[data-lf-overlay]")).toBeNull();
+    expect(document.querySelector('[data-lf-home-idle="true"]')).toBeTruthy();
     fireEvent.click(document.querySelector('[data-lf-banner-action="join"]') as HTMLButtonElement);
     const panel = await screen.findByRole("dialog");
     await waitFor(() => expect(panel.querySelector('[data-lf-panel-view="join"]')).toBeTruthy());
@@ -727,8 +742,12 @@ describe("the Option D hostless page shell", () => {
     expect(bodyText).not.toContain(GROUP_ADDRESS);
     expect(localStorage.getItem(CACHED_GROUP_KEY)).toBeNull();
     expect(localStorage.getItem(CACHED_HOSTLESS_GROUP_KEY)).not.toBeNull();
-    fireEvent.click(document.querySelector("[data-lf-avatar]")!);
-    await waitFor(() => expect(document.querySelector("[data-lf-open-fleet]")).toBeTruthy());
+    // Group pages are reachable from 设置 → 设备与群组 (no avatar menu in the new topbar).
+    expect(document.querySelector("[data-lf-avatar]")).toBeNull();
+    fireEvent.click(document.querySelector('[data-lf-rail-btn="settings"]')!);
+    fireEvent.click(document.querySelector('[data-lf-settings-tab="devices"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-fleet-page="overview"]')).toBeTruthy());
+    expect(document.querySelector('[data-lf-group-card]')).toBeTruthy();
   });
 
   it("picks up a state change on window focus without a manual Retry and without re-reading Fleet", async () => {
@@ -746,49 +765,60 @@ describe("the Option D hostless page shell", () => {
     expect(document.querySelector('[data-lf-banner="out-of-sync"]')).toBeTruthy();
     expect(server.fleetCalls()).toBe(fleetBefore);
   });
-
-  it("opens Access & policy as an inline page from the avatar menu even when local only", async () => {
-    seedOnboarded();
-    makeServer("local");
-    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitLocal();
-    fireEvent.click(document.querySelector("[data-lf-avatar]")!);
-    fireEvent.click(screen.getByRole("menuitem", { name: /AI 接入与令牌/ }));
-    await waitFor(() => expect(document.querySelector('[data-lf-page="access"]')).toBeTruthy());
-    expect(document.querySelector("[data-lf-access-sheet]")).toBeNull();
-    expect(document.querySelector("[data-lf-access-page]")).toBeTruthy();
-    expect(document.querySelector("[data-lf-mcp-page]")?.textContent ?? "").toContain("/mcp");
-    await waitFor(() => expect(document.querySelector("[data-lf-mcp-group]")?.textContent ?? "").toContain("/mcp/all"));
-  });
 });
 
-describe("the hostless page route table", () => {
-  it("settles a Fleet bookmark on a joined machine and falls back to the machine workbench when removed", async () => {
+describe("the local page redirects", () => {
+  it("settles #access on 设置 → AI 接入 and #fleet/machines on 设备与群组's machines page while joined", async () => {
     seedOnboarded();
-    window.history.replaceState(null, "", "/#fleet/machines");
-    const server = makeServer("joined", "admin");
+    window.history.replaceState(null, "", "/#access");
+    makeServer("local");
     const first = render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitFor(() => expect(document.querySelector('[data-lf-fleet-page="machines"]')).toBeTruthy());
+    await waitLocal();
+    await waitFor(() => expect(window.location.hash).toBe("#settings/access"));
+    expect(document.querySelector('[data-lf-settings-tab="access"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(document.querySelector("[data-lf-invite-access]")).toBeTruthy();
+    expect(document.querySelector("[data-lf-access-page]")).toBeNull();
     first.unmount();
     cleanup();
     window.history.replaceState(null, "", "/#fleet/machines");
-    makeServer("removed", "admin");
+    const server = makeServer("joined", "admin");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
-    await waitLocal();
-    await waitFor(() => expect(window.location.hash).toBe("#machine/this/terminal"));
-    expect(document.querySelector("[data-lf-fleet-sheet]")).toBeNull();
-    expect(document.querySelector("[data-lf-stage]")).toBeTruthy();
-    expect(server.statusCalls()).toBeGreaterThanOrEqual(1);
+    await waitChip("Group: home");
+    await waitFor(() => expect(window.location.hash).toBe("#settings/devices"));
+    await waitFor(() => expect(document.querySelector('[data-lf-fleet-page="machines"]')).toBeTruthy());
+    expect(document.querySelector('[data-lf-settings="true"]')).toBeTruthy();
+    expect(document.querySelector("[data-lf-rail] [aria-current='page']")?.getAttribute("data-lf-rail-btn")).toBe("settings");
+    expect(server.fleetCalls()).toBeGreaterThanOrEqual(1);
   });
 
-  it("restores the remembered machine route on first run while the idle desktop stays honest", async () => {
+  it("redirects #machine/this/tools and #capabilities to 高级, #machine/this/machine to 设备与群组, and retired tabs to the workbench", async () => {
     seedOnboarded();
-    localStorage.setItem(REMEMBERED_ROUTE_KEY, "#machine/this/files");
+    window.history.replaceState(null, "", "/#machine/this/tools");
+    makeServer("local");
+    const first = render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
+    await waitLocal();
+    await waitFor(() => expect(window.location.hash).toBe("#settings/advanced"));
+    expect(document.querySelector('[data-lf-settings-tab="advanced"]')?.getAttribute("aria-selected")).toBe("true");
+    await waitFor(() => expect(document.querySelector("[data-lf-machine-tools]")).toBeTruthy());
+    first.unmount();
+    cleanup();
+    window.history.replaceState(null, "", "/#machine/this/files");
     makeServer("local");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
     await waitLocal();
-    await waitFor(() => expect(window.location.hash).toBe("#machine/this/files"));
-    expect(document.querySelector('[data-lf-desktop-idle="true"]')).toBeTruthy();
-    expect(document.querySelector('[data-lf-window="files"]')).toBeNull();
+    await waitFor(() => expect(window.location.hash).toBe("#home"));
+    expect(document.querySelector('[data-lf-home="true"]')).toBeTruthy();
+  });
+
+  it("restores the remembered settings route on first run and keeps the home honest", async () => {
+    seedOnboarded();
+    localStorage.setItem(REMEMBERED_ROUTE_KEY, "#settings/update");
+    makeServer("local");
+    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
+    await waitLocal();
+    await waitFor(() => expect(window.location.hash).toBe("#settings/update"));
+    expect(document.querySelector('[data-lf-settings-panel="update"]')).toBeTruthy();
+    await waitFor(() => expect(document.querySelector("[data-lf-update-current]")).toBeTruthy());
+    expect(document.querySelector("[data-lf-overlay]")).toBeNull();
   });
 });

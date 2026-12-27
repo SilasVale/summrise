@@ -1031,7 +1031,9 @@ describe("the page draws through tokens", () => {
       "dLocalToolsDrawer.css",
       "dDesktopShell.css",
       "dDesktopOps.css",
-      "dDesktopStage.css"
+      "dDesktopStage.css",
+      "dHome.css",
+      "qr.ts"
     ]);
     const offenders: string[] = [];
     for (const file of walk(here)) {

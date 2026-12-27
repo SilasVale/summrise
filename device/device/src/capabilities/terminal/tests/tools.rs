@@ -159,7 +159,8 @@ async fn terminal_read_wait_observes_call_cancel_without_mutating_the_session() 
             assert_eq!(data["may_have_run"], false);
             assert_eq!(data["cancelled"], true);
         }
-        Err(crate::mcp::ToolError::Arguments(message)) => {
+        Err(crate::mcp::ToolError::Arguments(message))
+        | Err(crate::mcp::ToolError::ArgumentsNamed { message, .. }) => {
             panic!("expected cancellation, got arguments refusal: {message}")
         }
         Err(crate::mcp::ToolError::Refused(message)) => {

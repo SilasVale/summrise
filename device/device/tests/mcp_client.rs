@@ -16,6 +16,7 @@
 
 #![cfg(unix)]
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -164,10 +165,23 @@ impl Device {
         );
     }
 
-    /// Connect rmcp's own streamable-HTTP client with the install token as its bearer.
+    /// Connect rmcp's own streamable-HTTP client with the install token as its bearer and the
+    /// v2.2.16 AI hard-contract identity headers a product client sends on every request.
     async fn connect(&self) -> RunningService<RoleClient, ()> {
-        let config = StreamableHttpClientTransportConfig::with_uri(self.url("/mcp"))
+        let mut custom_headers = HashMap::new();
+        for (name, value) in [
+            ("x-summrise-client-id", "mcp-client"),
+            ("x-summrise-client-name", "MCP client interop"),
+            ("x-summrise-client-version", "0.1.0"),
+        ] {
+            custom_headers.insert(
+                reqwest::header::HeaderName::from_static(name),
+                reqwest::header::HeaderValue::from_static(value),
+            );
+        }
+        let mut config = StreamableHttpClientTransportConfig::with_uri(self.url("/mcp"))
             .auth_header(token_hex());
+        config.custom_headers = custom_headers;
         ().serve(StreamableHttpClientTransport::from_config(config))
             .await
             .unwrap_or_else(|error| {
@@ -647,6 +661,23 @@ async fn the_direct_door_records_the_install_token() {
     device.wait_healthy(&http).await;
     let client = device.connect().await;
 
+    // The hard contract: this work call needs a running task; the install token proves the
+    // door, the task.begin call is the first tools/call and answers the work badge.
+    let begun = call(
+        &client,
+        "task.begin",
+        json!({ "title": "close the session this test opened" }),
+    )
+    .await;
+    assert_eq!(begun.is_error, Some(false), "{begun:?}");
+    let badge: Value = serde_json::from_str(text_of(&begun)).expect("begin answers JSON");
+    assert_eq!(
+        badge["title"], "close the session this test opened",
+        "{badge}"
+    );
+    assert_eq!(badge["state"], "running", "{badge}");
+    assert_eq!(badge["client"]["name"], "MCP client interop", "{badge}");
+
     let created = call(&client, "terminal.create", json!({ "kind": "pty" })).await;
     assert_eq!(created.is_error, Some(false), "{created:?}");
     let created: Value = serde_json::from_str(text_of(&created)).expect("create answers JSON");
@@ -669,15 +700,7 @@ async fn the_direct_door_records_the_install_token() {
     );
     assert!(session["goal"].is_null(), "no goal was declared: {session}");
 
-    // The close is a machine call on a session; the Task API's current task carries it.
-    let begun = call(
-        &client,
-        "task.begin",
-        json!({ "title": "close the session this test opened" }),
-    )
-    .await;
-    assert_eq!(begun.is_error, Some(false), "{begun:?}");
-
+    // The close is a machine call on a session; the task's current binding carries it.
     let closed = call(&client, "terminal.close", json!({ "id": id })).await;
     assert_eq!(closed.is_error, Some(false), "{closed:?}");
     client.cancel().await.expect("the client closes cleanly");

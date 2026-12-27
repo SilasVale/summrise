@@ -94,7 +94,8 @@ pub(crate) fn initialize_result(device_id: &str, version: &str) -> Value {
         "serverInfo": { "name": SERVER_NAME, "version": version },
         "instructions": format!(
             "This endpoint reaches Summrise device {device_id}. The tools it lists are the grant's \
-             tools; every call is audited."
+             tools; every call is audited. {}",
+            crate::mcp::SOP
         ),
     })
 }
@@ -120,7 +121,8 @@ pub(crate) fn aggregate_initialize_result(devices: &[DeviceRef], version: &str) 
         "serverInfo": { "name": SERVER_NAME, "version": version },
         "instructions": format!(
             "This endpoint reaches {reach}. {device_argument} The tools it lists are the token's \
-             tools; every call is audited."
+             tools; every call is audited. {}",
+            crate::mcp::SOP
         ),
     })
 }
@@ -418,10 +420,28 @@ mod tests {
         assert_eq!(result["capabilities"]["tools"]["listChanged"], false);
         assert_eq!(result["serverInfo"]["name"], "summrise-entry");
         assert_eq!(result["serverInfo"]["version"], "9.9.9");
-        assert!(result["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("device-a"));
+        let instructions = result["instructions"].as_str().unwrap();
+        assert!(instructions.contains("device-a"));
+        // Every AI-door initialize carries the same short hard-contract SOP.
+        assert!(
+            instructions.len() < 1536,
+            "the SOP stays short: {} bytes",
+            instructions.len()
+        );
+        for fact in [
+            "task.begin",
+            "task.end",
+            "X-Summrise-Client-Id",
+            "X-Summrise-Client-Name",
+            "client_identity_required",
+            "task_required",
+            "approval_unavailable",
+        ] {
+            assert!(
+                instructions.contains(fact),
+                "the single-device instructions name {fact:?}: {instructions}"
+            );
+        }
     }
 
     #[test]
@@ -443,10 +463,33 @@ mod tests {
             .unwrap()
             .contains("required `device` argument"));
         let none = aggregate_initialize_result(&[], "1.2.3");
-        assert!(none["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("no devices are currently registered"));
+        let none = none["instructions"].as_str().unwrap();
+        assert!(none.contains("no devices are currently registered"));
+        for instructions in [
+            one["instructions"].as_str().unwrap(),
+            several["instructions"].as_str().unwrap(),
+            none,
+        ] {
+            assert!(
+                instructions.len() < 1536,
+                "the aggregate SOP stays short: {} bytes",
+                instructions.len()
+            );
+            for fact in [
+                "task.begin",
+                "task.end",
+                "X-Summrise-Client-Id",
+                "X-Summrise-Client-Name",
+                "client_identity_required",
+                "task_required",
+                "approval_unavailable",
+            ] {
+                assert!(
+                    instructions.contains(fact),
+                    "the aggregate instructions name {fact:?}: {instructions}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -488,6 +488,45 @@ jobs:
             "device/installer/SummriseSetup-$VERSION-$CHANNEL.exe"
           rm -f "$pfx"
 
+      # E2a internal-trust verification: the same two secrets that sign must prove that every
+      # shipped Windows image carries the internal signature and chains to the committed root.
+      # The root is imported into the ephemeral runner's store here; external machines do not
+      # trust it (E2b public trust remains OWNER). The no-certificate branch stays usable for
+      # local/unsigned builds, exactly like the two signing steps above.
+      - name: verify the internal-trust signatures, when a certificate is configured
+        shell: powershell
+        env:
+          PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:PFX_BASE64)) {
+            Write-Host 'no signing certificate configured; signature verification skipped (unsigned build)'
+            exit 0
+          }
+          $root = 'device/installer/signing/summrise-internal-root.cer'
+          if (-not (Test-Path -LiteralPath $root -PathType Leaf)) { throw "the E2a root certificate is missing: $root" }
+          Import-Certificate -FilePath $root -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+          Import-Certificate -FilePath $root -CertStoreLocation 'Cert:\CurrentUser\TrustedPublisher' | Out-Null
+          Write-Host "E2a root SHA256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $root).Hash)"
+          $files = @(
+            'device/target/release/summrise-launch.exe',
+            'device/target/release/summrise-device.exe',
+            'device/target/release/summrise-helper.exe',
+            "$env:DESKTOP_DIR_WIN\SummriseDesktop.exe",
+            "device/installer/SummriseSetup-$env:VERSION-$env:CHANNEL.exe"
+          )
+          foreach ($file in $files) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "signed artifact is missing: $file" }
+            & signtool verify /pa /all /v $file
+            if ($LASTEXITCODE -ne 0) { throw "signtool verify /pa /all failed for $file (exit $LASTEXITCODE)" }
+            $sig = Get-AuthenticodeSignature -LiteralPath $file
+            if ($sig.Status -ne 'Valid') { throw "Get-AuthenticodeSignature is $($sig.Status) for $file" }
+            if ($sig.SignerCertificate.Subject -notlike '*CN=Summrise Internal Code Signing*') {
+              throw "unexpected signer for $file: $($sig.SignerCertificate.Subject)"
+            }
+            Write-Host "verified: $file ($($sig.SignerCertificate.Subject))"
+          }
+
       # **THE INSTALLER MUST INSTALL ITSELF AND ITS PAYLOAD.** Every build runs the setup silently on
       # the runner, reads the device's own health endpoint, and proves the Electron tree it just built
       # is the tree on disk — installed executable, app.asar hash, and the Run value that starts it.

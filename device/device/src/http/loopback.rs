@@ -49,6 +49,11 @@ pub(crate) const LOOPBACK_ROUTES: &[&str] = &[
     "/helper",
     // The local page's own MCP door: served under the local browser gate and never at the entry.
     "/api/local/mcp",
+    // The page's DSH-connect config copy and the supported previous-version rollback: local
+    // browser gate only; the AI doors never reach them.
+    "/api/local/connect",
+    "/api/local/update",
+    "/api/local/update/rollback",
     // The local-first group proxy: the page's group routes under the local browser gate, and the
     // AI-client fleet-token gateway (`/mcp/all`) beside `/mcp` outside the install-token gate.
     "/api/group/status",

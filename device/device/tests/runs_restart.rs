@@ -17,6 +17,7 @@
 
 #![cfg(unix)]
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -183,10 +184,23 @@ impl Device {
         );
     }
 
-    /// Connect rmcp's own streamable-HTTP client with the install token as its bearer.
+    /// Connect rmcp's own streamable-HTTP client with the install token as its bearer and the
+    /// v2.2.16 AI hard-contract identity headers a product client sends on every request.
     async fn connect(&self) -> RunningService<RoleClient, ()> {
-        let config = StreamableHttpClientTransportConfig::with_uri(self.url("/mcp"))
+        let mut custom_headers = HashMap::new();
+        for (name, value) in [
+            ("x-summrise-client-id", "runs-restart"),
+            ("x-summrise-client-name", "Runs restart wire"),
+            ("x-summrise-client-version", "0.1.0"),
+        ] {
+            custom_headers.insert(
+                reqwest::header::HeaderName::from_static(name),
+                reqwest::header::HeaderValue::from_static(value),
+            );
+        }
+        let mut config = StreamableHttpClientTransportConfig::with_uri(self.url("/mcp"))
             .auth_header(token_hex());
+        config.custom_headers = custom_headers;
         ().serve(StreamableHttpClientTransport::from_config(config))
             .await
             .unwrap_or_else(|error| {

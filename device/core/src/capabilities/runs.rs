@@ -45,7 +45,7 @@ pub const CAPABILITY: Capability = Capability {
             name: "runs.exec",
             destructive: true,
             description: concat!(
-                "Run a command once and return its captured output; command and args are an argv array with no shell unless shell is true. cwd must be inside the files root (where the process starts, not a jail), stdout and stderr keep 1 MiB each, timeout_ms defaults to 60 seconds and is at most 10 minutes, and env is at most 32 variables of 4 KiB each. The answer carries at most 64 KiB of stdout and stderr together by default; pass max_output_bytes (at most 1 MiB; through `/mcp/all` capped at 128 KiB by the 1 MiB group mesh frame) for more in that call. Output past the cap is not retained: a cut answer is truncated with `next: null` and a note to redirect the command to a file and read it with files.read; no re-run hint is offered because following it would execute the command again.",
+                "Use when you need to run one command on the device and read its captured output (builds, checks, probes).\n\nRun a command once and return its captured output; command and args are an argv array with no shell unless shell is true. cwd must be inside the files root (where the process starts, not a jail), stdout and stderr keep 1 MiB each, timeout_ms defaults to 60 seconds and is at most 10 minutes, and env is at most 32 variables of 4 KiB each. The answer carries at most 64 KiB of stdout and stderr together by default; pass max_output_bytes (at most 1 MiB; through `/mcp/all` capped at 128 KiB by the 1 MiB group mesh frame) for more in that call. Output past the cap is not retained: a cut answer is truncated with `next: null` and a note to redirect the command to a file and read it with files.read; no re-run hint is offered because following it would execute the command again.",
                 "\n\nClient limits: ",
                 "The device accepted this run in memory for this boot only; the answer is not exit-durable, and the result is not recorded until you observe a terminal status or a history row. ",
                 "The result is not confirmed: it is never a success, a failure, or a zero exit, and no exit code has been verified. Do not run it again to find out; check the run id instead. ",
@@ -57,19 +57,19 @@ pub const CAPABILITY: Capability = Capability {
         ToolDef {
             name: "runs.list",
             destructive: false,
-            description: "List the recent runs newest first; the history keeps 10 000 rows per file with the overflow in runs.1.jsonl, stores no output bodies, and limit defaults to 20 and is at most 100.",
+            description: "Use when you need the device's recent run history (ids, exit status, timing).\n\nList the recent runs newest first; the history keeps 10 000 rows per file with the overflow in runs.1.jsonl, stores no output bodies, and limit defaults to 20 and is at most 100.",
             schema: Some(list_schema),
         },
         ToolDef {
             name: "runs.get",
             destructive: false,
-            description: "Return one run's history row by id; output bodies are not stored.",
+            description: "Use when you have a run id from runs.exec or runs.list and need its history row.\n\nReturn one run's history row by id; output bodies are not stored.",
             schema: Some(get_schema),
         },
         ToolDef {
             name: "runs.status",
             destructive: false,
-            description: "Read a live run's bounded status and captured output page by id, with an optional byte cursor; this never starts, stops or mutates a run, and an unconfirmed run is reported unknown rather than success.",
+            description: "Use when a run may still be live: read its bounded status and captured output, or follow it after a wait_ms timeout.\n\nRead a live run's bounded status and captured output page by id, with an optional byte cursor; this never starts, stops or mutates a run, and an unconfirmed run is reported unknown rather than success.",
             schema: Some(status_schema),
         },
     ],

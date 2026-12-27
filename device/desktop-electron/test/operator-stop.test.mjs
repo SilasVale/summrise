@@ -122,6 +122,41 @@ test("an HTTP error is a clear stderr error and exit 1", async (t) => {
   assert.match(result.stderr, /^error: stop failed: HTTP 403 origin_not_allowed: the request did not come from this local origin/m);
 });
 
+test("--task pauses and resumes one task through the pause route", async (t) => {
+  const stub = await startStub(t, (req, res) => {
+    if (req.method === "POST" && req.url === "/api/local/operator/pause") {
+      const body = JSON.parse(req.body);
+      if (body.scope === "task" && body.task_id === "task-abc") {
+        return json(res, 200, {
+          v: 1, ok: true, scope: "task", task_id: "task-abc", paused: body.paused,
+          changed: true, operator_paused: false, revision: 7, approvals_cancelled: 1, at_ms: 20,
+        });
+      }
+    }
+    return json(res, 404, { error: { code: "not_found", message: "no such route" } });
+  });
+
+  const stop = await runCli(["stop", "--task", "task-abc", "--port", String(stub.port), "--reason", "drill"]);
+  assert.equal(stop.code, 0, stop.stderr);
+  assert.match(stop.stdout, /AI task task-abc paused — 1 approval cancelled/);
+  const stopReq = stub.requests.find((r) => r.url === "/api/local/operator/pause");
+  assert.equal(stopReq.method, "POST");
+  assert.equal(stopReq.body, JSON.stringify({ scope: "task", task_id: "task-abc", paused: true, reason: "drill" }));
+  assert.equal(stopReq.headers.authorization, undefined);
+
+  const resume = await runCli(["resume", "--task", "task-abc", "--port", String(stub.port)]);
+  assert.equal(resume.code, 0, resume.stderr);
+  assert.match(resume.stdout, /AI task task-abc resumed/);
+  const resumeReq = stub.requests.filter((r) => r.url === "/api/local/operator/pause")[1];
+  assert.equal(resumeReq.body, JSON.stringify({ scope: "task", task_id: "task-abc", paused: false }));
+});
+
+test("--task is refused with status", async () => {
+  const result = await runCli(["status", "--task", "task-abc"]);
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /--task is only valid with stop or resume/);
+});
+
 test("an unreachable API is a clear stderr error and exit 2", async () => {
   const server = createServer();
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));

@@ -63,8 +63,8 @@ export function DOnboarding({ onUseAlone, onCreate, onJoin }: DOnboardingProps) 
         </div>
         <p className="d-onboard-foot">
           {tr(
-            "加入群组需要管理员给出的邀请链接或邀请码；群组里的 AI 任务只读观察，暂停、接管与确认只在任务所在机器的本机页面操作。",
-            "Joining a group needs an invite link or code from an admin; AI tasks in the group can only be observed read-only, and pause, takeover and confirmation happen only on the local page of the machine running the task."
+            "加入群组需要管理员给出的邀请链接或邀请码；群组里的 AI 任务只读观察。要停止或恢复 AI，请用任务所在机器的桌面托盘 Stop/Resume AI Work 或 scripts/operator-stop；页面没有暂停、审批或接管入口。",
+            "Joining a group needs an invite link or code from an admin; AI tasks in the group are observed read-only. To stop or resume AI use the desktop tray Stop/Resume AI Work or scripts/operator-stop on the task machine; this page has no pause, approval or takeover control."
           )}
         </p>
       </section>

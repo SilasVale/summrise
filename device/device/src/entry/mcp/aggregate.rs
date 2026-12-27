@@ -340,6 +340,10 @@ pub(crate) async fn handle_as(
     }
     control.record_used(&facts.id, now);
     let auth_ms = elapsed_ms(auth_started);
+    // Optional AI-client attribution headers (display only, never authorization). Malformed or
+    // absent values are ignored; the gateway stamps the accepted hint into the forwarded request
+    // so the target records it, and strips any client-supplied copy first.
+    let client = crate::mcp::ClientHint::from_headers(&headers);
 
     let body = match axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES).await {
         Ok(body) => body,
@@ -355,7 +359,19 @@ pub(crate) async fn handle_as(
     match envelope.method.as_str() {
         "initialize" => initialize(state, control.as_ref(), &facts, id),
         "ping" => (StatusCode::OK, Json(jsonrpc_result(id, json!({})))).into_response(),
-        "tools/list" => tools_list(state, control.as_ref(), &facts, id, body, actor, auth_ms).await,
+        "tools/list" => {
+            tools_list(
+                state,
+                control.as_ref(),
+                &facts,
+                id,
+                body,
+                actor,
+                auth_ms,
+                &client,
+            )
+            .await
+        }
         "tools/call" => {
             tools_call(
                 state,
@@ -366,6 +382,7 @@ pub(crate) async fn handle_as(
                 now,
                 actor,
                 auth_ms,
+                &client,
             )
             .await
         }
@@ -415,6 +432,7 @@ async fn tools_list(
     body: Bytes,
     actor: Option<&str>,
     auth_ms: u64,
+    client: &crate::mcp::ClientHint,
 ) -> Response {
     let lookup_started = Instant::now();
     let scope = control.scoped_devices(facts, state.now_ms());
@@ -446,6 +464,7 @@ async fn tools_list(
         Ok(mcp) => mcp,
         Err(_) => return super::wire::parse_error(),
     };
+    client.stamp(&mut mcp);
     let groups = match take_tool_groups(&mut mcp) {
         Ok(groups) => groups,
         Err(message) => return jsonrpc_error(StatusCode::OK, id, -32602, &message, None),
@@ -541,6 +560,7 @@ async fn tools_call(
     now: u64,
     actor: Option<&str>,
     auth_ms: u64,
+    client: &crate::mcp::ClientHint,
 ) -> Response {
     let mut mcp: Value = match serde_json::from_slice(&body) {
         Ok(mcp) => mcp,
@@ -625,6 +645,8 @@ async fn tools_call(
     let lookup_ms = elapsed_ms(lookup_started);
     // Alias rewrite is shaping, not authorization: exact names are never rewritten.
     super::present::resolve_tool_alias(&mut mcp, &facts.tools);
+    // Stamp the gateway-captured client attribution after stripping any client-supplied copy.
+    client.stamp(&mut mcp);
     let tool = crate::remote::requested_tool(&mcp).map(str::to_owned);
     let prepare_started = Instant::now();
     let prepared = match prepare_target(state, control, facts, &target, now).await {

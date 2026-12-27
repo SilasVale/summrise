@@ -495,9 +495,9 @@ async fn creating_an_unimplemented_session_kind_is_a_typed_refusal() {
     assert!(
         audit_lines(&device)
             .iter()
-            .filter(|line| line["event"] == "end")
+            .filter(|line| line["event"] == "end" && line["tool"] != "task.begin")
             .all(|line| line["ok"] == false && line["error_kind"] == "refused"),
-        "the refusal is audited as a refused call"
+        "the refusal is audited as a refused call (the fixture task.begin end is not the subject)"
     );
 }
 #[tokio::test]

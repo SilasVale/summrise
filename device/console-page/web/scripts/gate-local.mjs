@@ -1133,6 +1133,8 @@ function handle(state, req, res) {
   if (pathname === '/api/group/tokens' && method === 'GET') return reply(200, { tokens: state.tokens, token_epoch: 7, synced_ms: state.now() - 1000, pending_ops: 0 });
   if (pathname === '/api/group/tokens' && method === 'POST') {
     const body = state.lastBody ?? {};
+    state.tokenMintBodies = state.tokenMintBodies ?? [];
+    state.tokenMintBodies.push(body);
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     const deviceIds = Array.isArray(body.device_ids) ? body.device_ids.filter((id) => typeof id === 'string') : [];
     if (name === '') return reply(400, { error: 'invalid_request', message: 'a token name is required' });
@@ -1156,6 +1158,58 @@ function handle(state, req, res) {
   if (pathname === '/api/group/recovery') return reply(200, groupRecoveryDoc());
   if (pathname === '/api/group/invites' && method === 'GET') return reply(200, groupInvitesDoc(state));
   if (pathname === '/api/group/invite') return reply(200, { invite: null });
+  // 2026-12-27 page access + update/rollback routes (R4 backend; loopback same-origin only).
+  if (method === 'POST' && pathname === '/api/local/connect') {
+    state.connectCalls = (state.connectCalls ?? 0) + 1;
+    if (state.connectFails === true) return reply(503, { error: 'install_token_unavailable' });
+    const endpoint = `${base}/mcp`;
+    const config = [
+      '- id: mcp-summrise-local',
+      "  name: '@deepseek-ai/dsh-mcp-client'",
+      '  config:',
+      '    serverName: summrise',
+      '    transport: streamable-http',
+      `    url: ${endpoint}`,
+      '    headers:',
+      "      Authorization: 'Bearer install-token-gate-secret'",
+      '      X-Summrise-Client-Id: dsh-local',
+      '      X-Summrise-Client-Name: DeepSeek Harness',
+      '    toolLoading: on-demand',
+      '    toolCallTimeoutMs: 120000',
+      ''
+    ].join('\n');
+    return reply(200, { endpoint, token: 'install-token-gate-secret', config });
+  }
+  if (method === 'GET' && pathname === '/api/local/update') {
+    const previous = state.updatePrevious === undefined ? { version: '2.2.7', channel: 'canary' } : state.updatePrevious;
+    const current = state.rollbackCurrent ?? { version: RELEASE, channel: 'canary' };
+    const can = state.updateCanRollback !== false && previous !== null;
+    // Close the keep-alive socket: Chromium otherwise retries a POST whose connection drops
+    // before any response byte when it rides the same reused socket.
+    return reply(200, {
+      current,
+      previous,
+      can_rollback: can,
+      rollback_version: can ? previous.version : null,
+      reason: can ? null : (state.updateReason ?? 'no_previous_version'),
+      install_root: '/opt/summrise'
+    }, { connection: 'close' });
+  }
+  if (method === 'POST' && pathname === '/api/local/update/rollback') {
+    state.rollbackPosts = (state.rollbackPosts ?? 0) + 1;
+    const previous = state.updatePrevious === undefined ? { version: '2.2.7', channel: 'canary' } : state.updatePrevious;
+    if (state.updateCanRollback === false || previous === null) {
+      return reply(409, { error: { code: 'no_previous_version', message: 'no previous version is recorded' }, code: 'no_previous_version', message: 'no previous version is recorded' });
+    }
+    state.rollbackCurrent = { version: previous.version, channel: previous.channel ?? 'canary' };
+    if (state.rollbackDrop === true) {
+      // The service exits while handing off: the response is lost, the next read reports the new version.
+      entry.status = 502;
+      req.socket.destroy();
+      return undefined;
+    }
+    return reply(200, { status: 'rollback_handed_off', version: previous.version });
+  }
   if (pathname.startsWith('/api/')) return reply(404, { error: 'not_found' });
   return reply(404, 'not found');
 }
@@ -1438,6 +1492,9 @@ async function compareRefDom(browser, page) {
 }
 
 // ── legs ────────────────────────────────────────────────────────────────────────────────────────
+// ── legs (2026-12-27 one-task/one-thread shell) ────────────────────────────────────────────────
+const shot = (page, evidenceDir, name) => page.screenshot({ path: path.join(evidenceDir, name) });
+
 async function runLocalLeg(browser, html, evidenceDir) {
   const state = createState({ joined: false });
   const fixture = await startFixture(state, html);
@@ -1446,119 +1503,804 @@ async function runLocalLeg(browser, html, evidenceDir) {
   try {
     await goto(page, fixture.base);
     await waitFor(() => page.locator('[data-lf-onboarding]').isVisible(), { label: 'onboarding card' });
-    const text = await page.locator('body').innerText();
-    for (const choice of ['仅使用本机', '创建群组', '加入群组']) assert(text.includes(choice), `onboarding choice ${choice}`);
-    assertEqual(await page.locator('input[type="password"], input[name*="token" i], input[name*="password" i]').count(), 0, 'no password/token input');
+    const onboardingText = await page.locator('body').innerText();
+    for (const choice of ['仅使用本机', '创建群组', '加入群组']) assert(onboardingText.includes(choice), `onboarding choice ${choice}`);
+    // Stale copy fix: the onboarding final step must not point at local-page pause/takeover/approval.
+    assert(onboardingText.includes('桌面托盘 Stop/Resume AI Work') || onboardingText.includes('scripts/operator-stop'), 'onboarding names the tray/CLI stop path');
+    assert(!/暂停、接管与确认只在任务所在机器的本机页面/.test(onboardingText), 'onboarding does not claim local-page pause/approval controls');
+    assertEqual(await page.locator('input[type="password"], input[name*="token" i]').count(), 0, 'no password/token input');
     assertEqual(await page.locator('button, a').filter({ hasText: /^(sign in|log in|login|operator token|use operator token)$/i }).count(), 0, 'no sign-in/token action');
     assert(!/\/(login|auth|logout)(\b|\/)/.test(page.url()), 'no login route');
-    const onboardingBox = await page.locator('[data-lf-onboarding]').boundingBox();
-    assert(onboardingBox !== null && onboardingBox.width > 300, 'onboarding card is laid out');
-    const onboardGeometry = await page.evaluate(() => {
-      const main = document.querySelector('.d-onboarding-main');
-      const choices = [...document.querySelectorAll('.d-onboard-choice')].map((el) => {
-        const r = el.getBoundingClientRect();
-        const title = el.querySelector('.d-onboard-choice-title')?.getBoundingClientRect();
-        const note = el.querySelector('.d-onboard-choice-note')?.getBoundingClientRect();
-        const cs = getComputedStyle(el);
-        return {
-          x: r.x, y: r.y, w: r.width, h: r.height,
-          titleTop: title?.top ?? 0, titleBottom: title?.bottom ?? 0,
-          noteTop: note?.top ?? 0, noteBottom: note?.bottom ?? 0, noteRight: note?.right ?? 0,
-          paddingTop: parseFloat(cs.paddingTop), paddingLeft: parseFloat(cs.paddingLeft),
-          borderTop: parseFloat(cs.borderTopWidth)
-        };
-      });
-      return {
-        mainBg: main ? getComputedStyle(main).backgroundColor : '',
-        choices,
-        scrollWidth: document.documentElement.scrollWidth,
-        innerWidth: innerWidth
-      };
-    });
-    assertEqual(onboardGeometry.mainBg, 'rgba(0, 0, 0, 0)', 'onboarding main does not paint a white band');
-    assertEqual(onboardGeometry.choices.length, 3, 'three onboarding choice cards');
-    assert(onboardGeometry.scrollWidth <= onboardGeometry.innerWidth, `onboarding has no horizontal overflow: ${JSON.stringify(onboardGeometry)}`);
-    for (const [index, choice] of onboardGeometry.choices.entries()) {
-      assert(choice.paddingTop >= 12 && choice.paddingLeft >= 14, `onboarding choice ${index} keeps its card padding: ${JSON.stringify(choice)}`);
-      assert(choice.borderTop >= 1, `onboarding choice ${index} keeps its card border: ${JSON.stringify(choice)}`);
-      assert(choice.h >= 50, `onboarding choice ${index} is a full card, not a collapsed row: ${JSON.stringify(choice)}`);
-      assert(choice.titleBottom <= choice.noteTop + 0.5 && choice.noteBottom <= choice.y + choice.h - 10, `onboarding choice ${index} contains title and note inside its padding: ${JSON.stringify(choice)}`);
-      assert(choice.noteRight <= choice.x + choice.w - 10, `onboarding choice ${index} note stays inside the card: ${JSON.stringify(choice)}`);
-      const previous = onboardGeometry.choices[index - 1];
-      if (previous !== undefined) {
-        assert(choice.y >= previous.y + previous.h + 4, `onboarding choices ${index - 1}/${index} do not overlap: ${JSON.stringify(onboardGeometry.choices)}`);
-      }
-    }
-    mkdirSync(evidenceDir, { recursive: true });
-    await page.screenshot({ path: path.join(evidenceDir, 'local-onboarding-1600x896.png') });
-    await page.getByRole('button', { name: /仅使用本机/ }).click();
-    await page.waitForFunction(() => document.querySelector('[data-lf-shell]')?.getAttribute('data-onboarding') === 'false', null, { timeout: 12000 });
-    await waitFor(() => page.locator('[data-lf-ops-empty]').isVisible(), { label: 'empty ops state' });
-    await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(150);
-    await page.screenshot({ path: path.join(evidenceDir, 'local-empty-no-task-1600x896.png') });
-    const shell = await page.evaluate(() => {
-      const root = document.querySelector('[data-lf-shell]');
-      return { groupState: root?.getAttribute('data-group-state'), onboarding: root?.getAttribute('data-onboarding'), hash: location.hash };
-    });
-    assertEqual(shell.groupState, 'local', 'empty state group state');
-    assertEqual(shell.onboarding, 'false', 'onboarding done');
-    const emptyText = await page.locator('body').innerText();
-    assert(emptyText.includes('当前没有 AI 任务'), 'no-task heading');
-    assert(emptyText.includes('查看接入方式'), 'view access entry');
-    await waitFor(() => page.locator('[data-lf-idle="true"]').isVisible(), { label: 'honest idle desktop' });
-    const idleText = await page.locator('[data-lf-idle="true"]').innerText();
-    assert(idleText.includes('等待 AI 操作'), 'idle desktop heading');
-    assert((await page.locator('[data-lf-window]').count()) === 0, 'no fabricated AI windows before a task exists');
-    assert((await page.locator('[data-lf-window-tab]').count()) === 0, 'no window tabs before a task exists');
-    assert(!emptyText.includes('Sessions on this machine') && !emptyText.includes('New session'), 'no embedded session manager in the idle stage');
-    assert((await page.locator('[data-lf-dock-btn="local-terminal"]').count()) === 1 && (await page.locator('[data-lf-dock-btn="run"]').count()) === 0, 'idle Dock shows local tools only; no bare task Run');
-    assertEqual(await page.locator('[data-lf-dock-btn]').count(), 4, 'idle Dock: local Terminal/Files/Runs/Screen');
-    await waitFor(() => page.locator('[data-lf-view-access]').isVisible(), { label: 'access button' });
-    await page.locator('[data-lf-view-access]').click();
-    await waitFor(() => page.locator('[data-lf-page="access"]').isVisible(), { timeout: 6000, label: 'Access page' });
-    await waitFor(() => page.locator('[data-lf-access-page]').isVisible(), { label: 'D Access inline page' });
-    await page.waitForTimeout(200);
-    const panelText = await page.locator('body').innerText();
-    assert(/接入与策略/.test(panelText), 'access page opens from 查看接入方式');
-    assertEqual(await page.locator('[data-lf-rail] [aria-current="page"]').getAttribute('data-lf-rail-btn'), 'access', 'rail marks Access while its page is open');
-    assert((await page.locator('[data-lf-access-sheet]').count()) === 0, 'Access is a page, not an overlay sheet');
-    // Back returns to the workbench (the D shell and its stage remain).
-    await page.locator('[data-lf-page-back]').click();
-    await waitFor(() => page.locator('[data-lf-stage]').isVisible(), { label: 'workbench after Access Back' });
-    await page.waitForTimeout(250);
-    assertEqual(await count(state, 'GET', '/events'), 1, 'one /events stream on the local leg');
-    assertEqual(state.requests.find((r) => r.path === '/events')?.search, '?approval_ui=0', 'the page declares no approval surface on its /events viewer (A2)');
-    assertEqual(await count(state, 'GET', '/api/local/observe'), 0, 'no observation stream without a task');
-    assert(external.length === 0, `no external requests: ${external.join(',')}`);
-    assert(state.cookies.length === 0, `no cookies set: ${state.cookies.join(',')}`);
-    assertEqual(state.observeConnections, 0, 'no observe connection');
-    // no group Fleet reads when not joined
-    assertEqual(state.requests.filter((r) => r.path.startsWith('/api/group/fleet') || r.path.startsWith('/api/group/audit') || r.path.startsWith('/api/group/tokens')).length, 0, 'no Fleet reads on local leg');
-    // idle: no polling
-    const before = state.requests.length;
-    await page.waitForTimeout(1500);
-    assertEqual(state.requests.length, before, 'no requests while idle (no polling/heartbeat)');
-    // cross-origin write refused by the loopback gate; page's own writes are same-origin only
-    const cross = await fetch(`${fixture.base}/api/local/operator/pause`, { method: 'POST', headers: { origin: 'http://evil.example', 'content-type': 'application/json' }, body: JSON.stringify({ scope: 'all', paused: true }) });
-    assertEqual(cross.status, 403, 'cross-origin write refused');
-    assert(state.requests.every((r) => r.origin === null || r.origin === fixture.base || r.origin === 'http://evil.example'), 'same-origin page requests only');
-    assert(consoleErrors.filter((e) => !/favicon|404/i.test(e)).length === 0, `no console errors: ${consoleErrors.join(' | ')}`);
-    evidence.local = { shell, requests: state.requests.length, external: external.length, cookies: state.cookies.length };
+    await page.click('[data-lf-onboard-use-alone]');
+    await waitFor(async () => (await page.locator('[data-lf-home="true"]').count()) === 1, { label: 'home after use alone' });
+    assertEqual(new URL(page.url()).hash, '#home', 'local-only lands on #home');
+    assertEqual(await page.locator('[data-lf-rail] [data-lf-rail-btn]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-rail-btn')).join(',')), 'home,settings', 'two rail destinations');
+    assertEqual(await page.locator('[data-lf-rail] [aria-current="page"]').count(), 1, 'one aria-current');
+    assertEqual(await page.locator('[data-lf-rail] [aria-current="page"]').getAttribute('data-lf-rail-btn'), 'home', 'home rail active');
+    assertEqual(await page.locator('[aria-current="page"]').count(), 1, 'exactly one aria-current on the page');
+    const railText = await page.locator('[data-lf-rail]').innerText();
+    for (const label of ['工作台', '设置']) assert(railText.includes(label), `rail label ${label}`);
+    assert(!railText.includes('接入与策略') && !railText.includes('本机'), 'rail has no old destinations');
+    assertEqual(await page.locator('[data-lf-topbar] [data-lf-brand]').count(), 1, 'brand in topbar');
+    await waitFor(async () => (await page.locator('[data-lf-home-empty]').count()) === 1, { label: 'empty home CTA' });
+    const homeText = await page.locator('[data-lf-home]').innerText();
+    assert(homeText.includes('让 AI 可以操作这台电脑'), 'empty home heading');
+    assert(homeText.includes('查看接入方式'), 'empty home connect CTA');
+    assertEqual(await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status'), 'waiting', 'waiting status with no tasks and a live feed');
+    assertEqual(await page.locator('[data-lf-overlay], [data-lf-desktop], [data-lf-ops], [data-lf-stage]').count(), 0, '2.2.14 workbench hidden by default');
+    assertEqual(await count(state, 'GET', '/api/local/tasks'), 1, 'one bounded tasks read at boot');
+    assertEqual(await count(state, 'GET', '/events'), 1, 'one /events stream');
+    assertEqual(state.requests.find((r) => r.path === '/events')?.search, '?approval_ui=0', 'page declares approval_ui=0');
+    assertEqual(await count(state, 'GET', '/api/group/tokens'), 0, 'standalone reads no group tokens');
+    assertEqual(await count(state, 'GET', '/api/local/approvals'), 0, 'no approvals read on the home page');
+    assertEqual(await count(state, 'GET', '/api/local/operator'), 1, 'one operator snapshot read');
+    await assertNoHumanControls(page, state, 'local home');
+    await noHorizontalOverflow(page, 'local home 1600');
+    await settle(page);
+    await shot(page, evidenceDir, 'home-idle.png');
+
+    // 查看接入方式 → 设置 → AI 接入: page access panel, not the old Access page/sheet.
+    await page.click('[data-lf-home-connect]');
+    await waitFor(async () => (await page.locator('[data-lf-invite-access]').count()) === 1, { label: 'AI access panel' });
+    assertEqual(new URL(page.url()).hash, '#settings/access', 'CTA lands on #settings/access');
+    assertEqual(await page.locator('[data-lf-rail] [aria-current="page"]').getAttribute('data-lf-rail-btn'), 'settings', 'settings rail active');
+    assertEqual(await page.locator('[data-lf-settings-tab="access"]').getAttribute('aria-selected'), 'true', 'AI 接入 tab selected');
+    assertEqual(await page.locator('[data-lf-access-page], [data-lf-access-mode="page"]').count(), 0, 'old Access page not mounted');
+    const accessText = await page.locator('[data-lf-settings-panel="access"]').innerText();
+    for (const needle of ['本机 AI · 连接 DSH', '复制 DSH 接入配置', '接入别人', '加入群组后可用', '手动配置 MCP', '此版本没有逐次审批入口']) assert(accessText.includes(needle), `access copy ${needle}`);
+    assert(!/允许一次|拒绝/.test(accessText), 'no approval controls on the access page');
+    assertEqual(await page.locator('[data-lf-access-section="policy"], [data-lf-policy]').count(), 0, 'no approval policy UI on the product path');
+
+    // Connect DSH: complete config on the clipboard; the plaintext token is never rendered inline.
+    await page.click('[data-lf-invite-connect-copy]');
+    await waitFor(async () => (await page.locator('[data-lf-invite-connect-status]').getAttribute('data-lf-invite-connect-status')) === 'copied', { label: 'connect copied' });
+    const config = await page.evaluate(() => navigator.clipboard.readText());
+    for (const needle of ["Authorization: 'Bearer install-token-gate-secret'", 'toolLoading: on-demand', 'X-Summrise-Client-Id: dsh-local', 'X-Summrise-Client-Name: DeepSeek Harness', `${fixture.base}/mcp`]) assert(config.includes(needle), `connect config ${needle}`);
+    assertEqual((await page.locator('body').innerText()).includes('install-token-gate-secret'), false, 'token never rendered inline');
+    assertEqual(state.connectCalls, 1, 'one connect POST');
+    await waitFor(async () => (await page.locator('[data-lf-invite-clients] [data-lf-invite-client]').count()) >= 1, { label: 'AI clients list' });
+    await settle(page);
+    await shot(page, evidenceDir, 'settings-access.png');
+
+    // Connect failure → manual endpoint + token command fallback (copyable), still no token inline.
+    state.connectFails = true;
+    await page.click('[data-lf-invite-connect-copy]');
+    await waitFor(async () => (await page.locator('[data-lf-invite-connect-fallback]').count()) === 1, { label: 'connect fallback' });
+    const fallback = await page.locator('[data-lf-invite-connect-fallback]').innerText();
+    assert(fallback.includes(`${fixture.base}/mcp`), `fallback endpoint: ${fallback.replace(/\n/g, ' | ')}`);
+    assert(fallback.includes('cat /tmp/gate/token'), `fallback token command: ${fallback.replace(/\n/g, ' | ')}`);
+    assert(fallback.includes('install_token_unavailable'), 'fallback carries the error code');
+    await page.click('[data-lf-invite-copy-token-command]');
+    await waitFor(async () => (await page.evaluate(() => navigator.clipboard.readText())) === 'cat /tmp/gate/token', { label: 'token command copied' });
+    // Manual MCP stays collapsed and holds endpoint + token file/command.
+    assertEqual(await page.locator('[data-lf-invite-manual]').evaluate((el) => el.open), false, 'manual MCP is collapsed by default');
+    assertEqual((await page.locator('[data-lf-invite-token-file]').textContent()) ?? '', '/tmp/gate/token', 'manual token file');
+    assertEqual((await page.locator('[data-lf-invite-token-command]').textContent()) ?? '', 'cat /tmp/gate/token', 'manual token command');
+
+    // Redirects: #access → #settings/access; #machine/this/tools → 高级; retired local tool tabs → #home.
+    await page.evaluate(() => { window.location.hash = '#machine/this/tools'; });
+    await waitFor(async () => (await page.locator('[data-lf-settings-panel="advanced"]').count()) === 1, { label: 'advanced tab via legacy hash' });
+    await waitFor(async () => new URL(page.url()).hash === '#settings/advanced', { label: 'canonical advanced hash' });
+    await waitFor(async () => (await page.locator('[data-lf-machine-tools]').count()) === 1, { label: 'advanced machine tools page' });
+    await page.evaluate(() => { window.location.hash = '#machine/this/files'; });
+    await waitFor(async () => new URL(page.url()).hash === '#home', { label: 'retired local tab lands on home' });
+    await waitFor(async () => (await page.locator('[data-lf-home="true"]').count()) === 1, { label: 'home after retired hash' });
+    await page.evaluate(() => { window.location.hash = '#fleet/machines'; });
+    await waitFor(async () => new URL(page.url()).hash === '#settings/devices', { label: 'not-joined fleet hash lands on devices' });
+
+    assertEqual(external.length, 0, 'no external requests');
+    // The deliberate connect-failure fallback logs one expected 503 console line; nothing else.
+    assertEqual(consoleErrors.filter((line) => !/favicon|status of 503/.test(line)).length, 0, `console errors: ${consoleErrors.join(' | ')}`);
+    evidence.shots = ['home-idle.png', 'settings-access.png'];
     return evidence;
-  } catch (error) {
-    console.error('LOCAL DEBUG body:', (await page.locator('body').innerText().catch(() => '')).slice(0, 900));
-    console.error('LOCAL DEBUG dom:', JSON.stringify(await page.evaluate(() => ({ shell: document.querySelector('[data-lf-shell]')?.outerHTML.slice(0, 300), ops: document.querySelector('[data-lf-ops]')?.innerText.slice(0, 300), empties: document.querySelectorAll('[data-lf-ops-empty]').length, opsHtml: document.querySelector('[data-lf-ops]')?.outerHTML.slice(0, 500), sel: document.querySelector('[data-lf-shell]')?.getAttribute('data-group-state'), onb: document.querySelector('[data-lf-shell]')?.getAttribute('data-onboarding') }))));
-    console.error('LOCAL DEBUG reqs:', state.requests.slice(0, 12).map((r) => `${r.method} ${r.path} ${r.status}`).join(' | '));
-    console.error('LOCAL DEBUG console:', consoleErrors.slice(0, 5).join(' | '));
-    throw error;
   } finally {
     await context.close();
     await fixture.close();
   }
 }
 
-// ── 2.2.14 desktop workbench legs ───────────────────────────────────────────────────────────────
+async function runHomeLeg(browser, html, evidenceDir) {
+  const state = createState({ joined: true, scenario: 'multi' });
+  const fixture = await startFixture(state, html);
+  const { context, page, external, consoleErrors } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
+  const evidence = {};
+  try {
+    await goto(page, fixture.base);
+    await waitFor(async () => (await page.locator('[data-lf-thread]').count()) === 1, { label: 'task thread' });
+    await waitFor(async () => (await page.locator('[data-lf-thread-entry="tr-r5"] [data-lf-thread-output]').count()) === 1, { label: 'run output inline' });
+    await waitFor(async () => (await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status')) === 'running', { label: 'running status' });
+    await waitFor(async () => (await page.locator('[data-lf-home-others]').count()) === 1, { label: 'other running count' });
+
+    // Header: eyebrow, title, state, source/client/time meta, read-only + tray/CLI stop note.
+    assertEqual(await page.locator('[data-lf-thread-eyebrow]').innerText(), 'AI 任务 · 只读记录', 'thread eyebrow');
+    assertEqual(await page.locator('[data-lf-thread-title]').innerText(), MAIN_TITLE, 'thread title');
+    assert((await page.locator('[data-lf-thread-state-tag]').innerText()).includes('进行中'), 'running state tag');
+    const meta = await page.locator('[data-lf-thread-meta]').innerText();
+    for (const needle of ['来源 本机 AI', '客户端 claude-code 1.0', '开始']) assert(meta.includes(needle), `thread meta ${needle}: ${meta}`);
+    const ro = await page.locator('[data-lf-readonly-note]').innerText();
+    for (const needle of ['只读记录', 'DSH', 'Stop AI Work', 'scripts/operator-stop']) assert(ro.includes(needle), `read-only note ${needle}: ${ro}`);
+    assertEqual(await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status'), 'running', 'running status');
+    const statusText = await page.locator('[data-lf-home-status]').innerText();
+    assert(statusText.includes('4 个任务运行中'), `topbar status 4 running: ${statusText}`);
+    assertEqual(await page.locator('[data-lf-home-others]').getAttribute('data-lf-home-others'), '3', 'three other running tasks');
+    assert((await page.locator('[data-lf-home-others]').innerText()).includes('另外 3 个任务在运行'), 'others sentence');
+
+    // Plan block exists with the client-supplied 5 steps; progress uses real step states.
+    assertEqual(await page.locator('[data-lf-thread-plan] [data-lf-thread-step]').count(), 5, 'five plan steps');
+    assertEqual(await page.locator('[data-lf-thread-plan-progress]').innerText(), '2 / 5 已完成', 'plan progress');
+    assertEqual(await page.locator('[data-lf-thread-plan] [data-lf-thread-step]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-thread-step-state')).join(',')), 'done,done,active,pending,pending', 'plan step states');
+    const planText = await page.locator('[data-lf-thread-plan]').innerText();
+    for (const step of MAIN_PLAN) assert(planText.includes(step), `plan step ${step}`);
+
+    // Recent tasks column: only explicit tasks with states; selected is the main task. The live
+    // fixture keeps updating the other tasks' activity, so the gate checks membership here and
+    // the newest-first ordering is covered by localAiModel's unit tests.
+    assertEqual(await page.locator('[data-lf-recent-task]').count(), 4, 'four recent tasks');
+    assertEqual(await page.locator('[data-lf-recent-task="task-demo"]').getAttribute('aria-current'), 'true', 'selected task marked');
+    const recentIds = await page.locator('[data-lf-recent-task]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-recent-task')).sort().join(','));
+    assertEqual(recentIds, 'task-auto,task-demo,task-release,task-verify', 'recent task membership');
+    const recentText = await page.locator('[data-lf-recent-tasks]').innerText();
+    assert(recentText.includes('4 条'), 'recent count');
+    for (const needle of ['修复 checkout 布局', '自动巡检测试', '核对 checkout 页面', '发布前校验', '任务由 DSH 发起']) assert(recentText.includes(needle), `recent list ${needle}`);
+
+    // Thread entries come from records only: calls with tool/title/time/args, inline output, file attachments.
+    const entryIds = await page.locator('[data-lf-thread-entry]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-thread-entry')));
+    for (const trace of ['tr-f1', 'tr-f5', 'tr-r4', 'tr-r5']) assert(entryIds.includes(trace), `thread entry ${trace}`);
+    const r5 = page.locator('[data-lf-thread-entry="tr-r5"]');
+    assert((await r5.innerText()).includes('runs.exec'), 'entry tool chip');
+    assert((await r5.innerText()).includes('端到端测试'), 'entry title');
+    assert((await r5.getAttribute('data-lf-thread-entry-state')) === 'running', 'running call state');
+    assertEqual(await page.locator('[data-lf-thread-entry="tr-f1"] [data-lf-thread-attachment]').count(), 1, 'files.read attachment strip');
+    assert((await page.locator('[data-lf-thread-entry="tr-f1"] [data-lf-thread-attachment]').innerText()).includes('src/pages/checkout'), 'attachment path');
+    // Long output is collapsed with 展开; expanding shows the rest (including the latest tail),
+    // 收起 collapses back to the bounded preview.
+    assert((await r5.locator('[data-lf-thread-output]').innerText()).includes('Running 3 tests using 1 worker'), 'inline run output preview');
+    assert((await r5.locator('.dh-output pre').innerText()).split('\n').length <= 7, 'long output starts collapsed');
+    await r5.locator('[data-lf-thread-expand-output]').click();
+    await waitFor(async () => (await r5.locator('.dh-output pre').innerText()).includes('等待跳转 /checkout/success'), { label: 'output expanded tail' });
+    assert((await r5.locator('.dh-output pre').innerText()).includes('提交订单'), 'output expanded full tail');
+    await r5.locator('[data-lf-thread-expand-output]').click();
+    await waitFor(async () => !(await r5.locator('.dh-output pre').innerText()).includes('等待跳转 /checkout/success'), { label: 'output collapsed' });
+    // No fabricated user-prompt bubble: the thread never renders a user message.
+    assertEqual(await page.locator('[data-lf-thread] [data-lf-user-message], .dh-prompt, .dh-user-bubble').count(), 0, 'no user-prompt bubble');
+    assert(!/用户说|你说：|User:/.test(await page.locator('[data-lf-thread]').innerText()), 'no fabricated prompt copy');
+
+    // 复制任务 ID copies the raw task id.
+    await page.click('[data-lf-home-copy-id]');
+    await waitFor(async () => (await page.evaluate(() => navigator.clipboard.readText())) === MAIN_ID, { label: 'task id copied' });
+    assert((await page.locator('[data-lf-home-copy-id]').innerText()).includes('已复制任务 ID'), 'copy feedback');
+    await assertNoHumanControls(page, state, 'home running');
+    await settle(page);
+    await noHorizontalOverflow(page, 'home running 1600');
+    await shot(page, evidenceDir, 'home-running.png');
+
+    // Paused (operator stop outside the workbench): status + banner with the tray/CLI resume path.
+    emit(state, 'operator.paused', { scope: 'all', paused: true, paused_at_ms: state.now() });
+    await waitFor(async () => (await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status')) === 'paused', { label: 'paused status' });
+    assertEqual(await page.locator('[data-lf-home-paused]').count(), 1, 'paused banner');
+    const pausedText = await page.locator('[data-lf-home-paused]').innerText();
+    for (const needle of ['AI 已暂停', 'Resume AI Work', 'scripts/operator-stop resume', '已完成的结果保留']) assert(pausedText.includes(needle), `paused banner ${needle}: ${pausedText.replace(/\n/g, ' | ')}`);
+    assert((await page.locator('[data-lf-home-status]').innerText()).includes('AI 已暂停'), 'topbar paused text');
+    await settle(page);
+    await shot(page, evidenceDir, 'home-paused.png');
+    // The page itself has no pause/resume control: only the status text changed.
+    assertEqual(await page.locator('[data-lf-pause], [data-lf-home-paused] button').count(), 0, 'no pause control in the page');
+
+    // AI disconnected: honest banner + state, then recover.
+    emit(state, 'task.updated', { task_id: MAIN_ID, ai_detached: true, updated_at_ms: state.now() });
+    await waitFor(async () => (await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status')) === 'disconnected', { label: 'detached status' });
+    assertEqual(await page.locator('[data-lf-home-disconnected]').count(), 1, 'disconnected banner');
+    assert((await page.locator('[data-lf-home-disconnected]').innerText()).includes('AI 已断开'), 'disconnected copy');
+    assert((await page.locator('[data-lf-home-status]').innerText()).includes('AI 已断开'), 'topbar disconnected text');
+    emit(state, 'task.updated', { task_id: MAIN_ID, ai_detached: false, updated_at_ms: state.now() });
+    emit(state, 'operator.resumed', { scope: 'all', paused: false, paused_at_ms: state.now() });
+    await waitFor(async () => (await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status')) === 'running', { label: 'recovered running status' });
+    assertEqual(await page.locator('[data-lf-home-paused], [data-lf-home-disconnected]').count(), 0, 'banners cleared after recover');
+
+    // 展开实时画面: mounts the existing 2.2.14 read-only workbench as an overlay, default hidden.
+    assertEqual(await page.locator('[data-lf-overlay]').count(), 0, 'overlay hidden before click');
+    await page.click('[data-lf-home-live]');
+    await waitFor(async () => (await page.locator('[data-lf-overlay]').count()) === 1, { label: 'live overlay' });
+    await waitFor(async () => (await page.locator('[data-lf-live-card]').count()) === 3, { label: 'three live-strip cards' });
+    await waitFor(async () => (await page.locator('[data-lf-live-tail="task-auto"]').innerText().catch(() => '')).includes('✓ total.test.ts · 8 tests'), { label: 'auto tail from observe stream' });
+    await waitFor(async () => (await page.locator('[data-lf-live-tail="task-release"]').innerText().catch(() => '')).includes('manifest OK · 22 assets'), { label: 'release tail from observe stream' });
+    await waitFor(async () => (await page.locator('[data-lf-main-window="runs"]').count()) === 1, { label: 'main Run window' });
+    await waitFor(async () => (await page.locator('[data-lf-run-tail]').innerText().catch(() => '')).includes('等待跳转 /checkout/success'), { label: 'main Run tail' });
+    assertEqual(await page.locator('[data-lf-ops]').getAttribute('data-lf-ops-task'), MAIN_ID, 'overlay ops shows the main task');
+    assertEqual(await page.locator('[data-lf-dock]').count(), 1, 'overlay Dock');
+    assertEqual(await page.locator('[data-lf-overlay] [data-lf-rail]').count(), 0, 'overlay carries no second rail');
+    assertEqual(await page.locator('[data-lf-overlay] [data-lf-topbar]').count(), 0, 'overlay carries no second topbar');
+    assertEqual(await page.locator('[data-lf-rail] [data-lf-rail-btn]').count(), 2, 'two rail destinations remain under the overlay');
+    await assertNoHumanControls(page, state, 'overlay');
+    // Local tools drawer opens inside the overlay; no route write.
+    await page.click('[data-lf-local-tools-open]');
+    await waitFor(async () => (await page.locator('[data-lf-local-tools]').count()) === 1, { label: 'local tools drawer' });
+    assertEqual(new URL(page.url()).hash, '#home', 'local tools drawer does not change the address');
+    await page.click('[data-lf-local-tools-close]');
+    await waitFor(async () => (await page.locator('[data-lf-local-tools]').count()) === 0, { label: 'local tools drawer closed' });
+    await settle(page);
+    await noHorizontalOverflow(page, 'overlay 1600');
+    await shot(page, evidenceDir, 'overlay-live.png');
+    // Close via the overlay button → back to the one-task thread, still no operator write.
+    await page.click('[data-lf-overlay-close]');
+    await waitFor(async () => (await page.locator('[data-lf-overlay]').count()) === 0, { label: 'overlay closed' });
+    assertEqual(await page.locator('[data-lf-thread]').count(), 1, 'thread visible after closing overlay');
+    assertEqual(new URL(page.url()).hash, '#home', 'closing the overlay keeps #home');
+    // Reopen and close with Escape (following → closes the overlay, never pauses).
+    await page.click('[data-lf-home-live]');
+    await waitFor(async () => (await page.locator('[data-lf-overlay]').count()) === 1, { label: 'overlay reopened' });
+    await page.keyboard.press('Escape');
+    await waitFor(async () => (await page.locator('[data-lf-overlay]').count()) === 0, { label: 'Escape closes overlay' });
+    assertEqual(await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status'), 'running', 'Escape never pauses');
+
+    assertEqual(operatorWriteRequests(state).length, 0, 'no operator writes on the home leg');
+    assertEqual(await count(state, 'GET', '/events'), 1, 'one /events stream');
+    assertEqual(await count(state, 'GET', '/api/local/tasks'), 1, 'one tasks list read (no polling)');
+    assertEqual(external.length, 0, 'no external requests');
+    assertEqual(consoleErrors.filter((line) => !/favicon/.test(line)).length, 0, `console errors: ${consoleErrors.join(' | ')}`);
+    evidence.shots = ['home-running.png', 'home-paused.png', 'overlay-live.png'];
+    return evidence;
+  } finally {
+    await context.close();
+    await fixture.close();
+  }
+}
+
+async function runStatesLeg(browser, html, evidenceDir) {
+  const evidence = {};
+  // ── failure: a failed run keeps the task running; the failed entry and status are honest ─────
+  {
+    const state = createState({ joined: false, scenario: 'failure' });
+    const fixture = await startFixture(state, html);
+    const { context, page } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
+    try {
+      await goto(page, fixture.base);
+      await waitFor(async () => (await page.locator('[data-lf-thread-entry="tr-r5"]').count()) === 1, { label: 'failure thread entry' });
+      await waitFor(async () => (await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status')) === 'failed', { label: 'failed status' });
+      const entry = page.locator('[data-lf-thread-entry="tr-r5"]');
+      assertEqual(await entry.getAttribute('data-lf-thread-entry-state'), 'failed', 'failed call state');
+      assert((await entry.innerText()).includes('失败'), 'failed entry word');
+      assert((await page.locator('[data-lf-home-status]').innerText()).includes('最近运行失败'), 'failed status text');
+      assertEqual(await page.locator('[data-lf-home-others]').count(), 0, 'single failure task has no others count');
+      assertEqual(await page.locator('[data-lf-home-paused]').count(), 0, 'failed is not paused');
+      await assertNoHumanControls(page, state, 'failure');
+      await settle(page);
+      await shot(page, evidenceDir, 'home-failure.png');
+      evidence.failure = { status: await page.locator('[data-lf-home-status]').innerText() };
+    } finally {
+      await context.close();
+      await fixture.close();
+    }
+  }
+  // ── history: idle tasks are a read-only past thread; no fabricated running state ────────────
+  {
+    const state = createState({ joined: true, scenario: 'idle' });
+    const fixture = await startFixture(state, html);
+    const { context, page } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
+    try {
+      await goto(page, fixture.base);
+      await waitFor(async () => (await page.locator('[data-lf-home-empty]').count()) === 1, { label: 'idle home empty' });
+      assert((await page.locator('[data-lf-home]').innerText()).includes('当前没有 AI 任务'), 'idle heading');
+      assertEqual(await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status'), 'idle', 'idle status');
+      assertEqual(await page.locator('[data-lf-thread]').count(), 0, 'no selected thread while idle');
+      assertEqual(await page.locator('[data-lf-recent-task]').count(), 4, 'recent history tasks listed');
+      await settle(page);
+      await shot(page, evidenceDir, 'home-idle-history.png');
+      // Clicking a past task opens the same thread marked 历史任务 · 只读.
+      await page.click('[data-lf-recent-task="task-demo"]');
+      await waitFor(async () => (await page.locator('[data-lf-thread]').count()) === 1, { label: 'history thread' });
+      assertEqual(await page.locator('[data-lf-thread-task]').getAttribute('data-lf-thread-task'), 'task-demo', 'history thread is the picked task');
+      assertEqual(await page.locator('[data-lf-recent-task="task-demo"]').getAttribute('aria-current'), 'true', 'picked history task is marked');
+      assertEqual(await page.locator('[data-lf-recent-task][aria-current="true"]').count(), 1, 'one selected history task');
+      assertEqual(await page.locator('[data-lf-thread]').getAttribute('data-lf-thread-history'), 'true', 'history marker');
+      const eyebrow = await page.locator('[data-lf-thread-eyebrow]').innerText();
+      assertEqual(eyebrow, '历史任务 · 只读', 'history eyebrow');
+      assert((await page.locator('[data-lf-thread-state-tag]').innerText()).includes('已中止'), 'history state tag');
+      assertEqual(await page.locator('[data-lf-home-paused], [data-lf-home-disconnected], [data-lf-home-reconnect]').count(), 0, 'history has no live banners');
+      await assertNoHumanControls(page, state, 'history');
+      await settle(page);
+      await shot(page, evidenceDir, 'home-history.png');
+      evidence.history = { eyebrow, state: await page.locator('[data-lf-thread-state-tag]').innerText() };
+    } finally {
+      await context.close();
+      await fixture.close();
+    }
+  }
+  // ── reconnect: a lost live connection keeps the last frame and labels itself, then recovers ──
+  {
+    const state = createState({ joined: false, scenario: 'single' });
+    const fixture = await startFixture(state, html);
+    const { context, page } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
+    try {
+      await goto(page, fixture.base);
+      await waitFor(async () => (await page.locator('[data-lf-thread]').count()) === 1, { label: 'single thread' });
+      await waitFor(async () => (await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status')) === 'running', { label: 'single running' });
+      state.offline = true;
+      for (const res of [...state.sse]) { try { res.end(); } catch { /* gone */ } }
+      state.sse.clear();
+      await waitFor(async () => (await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status')) === 'reconnecting', { label: 'reconnecting status', timeoutMs: 15000 });
+      assertEqual(await page.locator('[data-lf-home-reconnect]').count(), 1, 'reconnect banner');
+      assert((await page.locator('[data-lf-home-reconnect]').innerText()).includes('正在重连'), 'reconnect sentence');
+      assert((await page.locator('[data-lf-home-status]').innerText()).includes('实时连接中断'), 'topbar reconnect text');
+      assertEqual(await page.locator('[data-lf-thread-entry="tr-r5"]').count(), 1, 'last frame kept during reconnect');
+      await settle(page);
+      await shot(page, evidenceDir, 'home-reconnecting.png');
+      state.offline = false;
+      await waitFor(async () => ['running', 'failed', 'idle'].includes(await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status')), { label: 'recovered after reconnect', timeoutMs: 20000 });
+      await waitFor(async () => (await page.locator('[data-lf-home-reconnect]').count()) === 0, { label: 'reconnect banner cleared' });
+      assertEqual(operatorWriteRequests(state).length, 0, 'no operator writes while reconnecting');
+      evidence.reconnect = { recovered: await page.locator('[data-lf-home-status]').innerText() };
+    } finally {
+      await context.close();
+      await fixture.close();
+    }
+  }
+  evidence.shots = ['home-failure.png', 'home-idle-history.png', 'home-history.png', 'home-reconnecting.png'];
+  return evidence;
+}
+
+async function runLayoutLeg(browser, html, evidenceDir) {
+  const state = createState({ joined: true, scenario: 'multi' });
+  const fixture = await startFixture(state, html);
+  const { context, page } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
+  const evidence = { widths: [] };
+  try {
+    await goto(page, fixture.base);
+    await waitFor(async () => (await page.locator('[data-lf-thread]').count()) === 1, { label: 'layout thread' });
+    await waitFor(async () => (await page.locator('[data-lf-thread-entry="tr-r5"]').count()) === 1, { label: 'layout entries' });
+    await settle(page);
+    for (const width of [1600, 1280, 1200, 980, 860, 760, 560, 390]) {
+      const height = width <= 760 ? 844 : 896;
+      await page.setViewportSize({ width, height });
+      await settle(page);
+      await noHorizontalOverflow(page, `home@${width}`, { allowHeight: true });
+      const info = await page.evaluate(() => {
+        const wrap = document.querySelector('.dh-thread-wrap');
+        const home = document.querySelector('[data-lf-home]');
+        const topbar = document.querySelector('[data-lf-topbar]');
+        const rail = document.querySelector('[data-lf-rail]');
+        const thread = document.querySelector('[data-lf-thread]');
+        const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { l: b.left, r: b.right, w: b.width }; };
+        return {
+          wrapOverflow: wrap ? wrap.scrollWidth - wrap.clientWidth : -1,
+          homeOverflow: home ? home.scrollWidth - home.clientWidth : -1,
+          topbarOverflow: topbar ? topbar.scrollWidth - topbar.clientWidth : -1,
+          rail: r(rail), thread: r(thread), innerWidth: window.innerWidth
+        };
+      });
+      assert(info.wrapOverflow <= 1, `home@${width}: thread column does not scroll sideways: ${JSON.stringify(info)}`);
+      assert(info.homeOverflow <= 1, `home@${width}: home grid fits: ${JSON.stringify(info)}`);
+      assert(info.topbarOverflow <= 1, `home@${width}: topbar fits: ${JSON.stringify(info)}`);
+      assert(info.rail !== null && info.rail.r <= info.innerWidth + 1, `home@${width}: rail inside viewport`);
+      assert(info.thread !== null && info.thread.l >= info.rail.r - 1 && info.thread.r <= info.innerWidth + 1, `home@${width}: thread inside the main column: ${JSON.stringify(info)}`);
+      evidence.widths.push({ width, info });
+      if (width === 1600) await shot(page, evidenceDir, 'layout-home-1600.png');
+      if (width === 390) await shot(page, evidenceDir, 'layout-home-390.png');
+    }
+    // Settings tabs at desktop + phone, then the overlay at desktop + narrow.
+    await page.setViewportSize({ width: 1600, height: 896 });
+    await page.click('[data-lf-rail-btn="settings"]');
+    await waitFor(async () => (await page.locator('[data-lf-settings="true"]').count()) === 1, { label: 'settings at 1600' });
+    for (const tab of ['access', 'update', 'devices', 'advanced']) {
+      await page.click(`[data-lf-settings-tab="${tab}"]`);
+      await waitFor(async () => (await page.locator(`[data-lf-settings-panel="${tab}"]`).count()) === 1, { label: `settings ${tab}` });
+      await settle(page);
+      await noHorizontalOverflow(page, `settings-${tab}@1600`, { allowHeight: true });
+      const wrapOverflow = await page.evaluate(() => { const w = document.querySelector('.ds-wrap'); return w ? w.scrollWidth - w.clientWidth : -1; });
+      assert(wrapOverflow <= 1, `settings-${tab}@1600: settings column fits (${wrapOverflow})`);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const tab of ['access', 'update', 'devices', 'advanced']) {
+      await page.click(`[data-lf-settings-tab="${tab}"]`);
+      await waitFor(async () => (await page.locator(`[data-lf-settings-panel="${tab}"]`).count()) === 1, { label: `settings ${tab}@390` });
+      await settle(page);
+      await noHorizontalOverflow(page, `settings-${tab}@390`, { allowHeight: true });
+      if (tab === 'access') await shot(page, evidenceDir, 'layout-settings-access-390.png');
+    }
+    await page.setViewportSize({ width: 1600, height: 896 });
+    await page.click('[data-lf-rail-btn="home"]');
+    await waitFor(async () => (await page.locator('[data-lf-home="true"]').count()) === 1, { label: 'home again' });
+    await page.click('[data-lf-home-live]');
+    await waitFor(async () => (await page.locator('[data-lf-live-card]').count()) === 3, { label: 'overlay at 1600' });
+    await settle(page);
+    await noHorizontalOverflow(page, 'overlay@1600', { allowHeight: true });
+    const overlayFit = await page.evaluate(() => { const b = document.querySelector('.dh-live-body'); const o = document.querySelector('[data-lf-overlay]'); return { body: b ? b.scrollWidth - b.clientWidth : -1, overlay: o ? o.scrollWidth - o.clientWidth : -1 }; });
+    assert(overlayFit.body <= 1 && overlayFit.overlay <= 1, `overlay@1600 fits: ${JSON.stringify(overlayFit)}`);
+    await shot(page, evidenceDir, 'layout-overlay-1600.png');
+    for (const width of [980, 760, 390]) {
+      await page.setViewportSize({ width, height: width <= 760 ? 844 : 896 });
+      await settle(page);
+      await noHorizontalOverflow(page, `overlay@${width}`, { allowHeight: true });
+      const fit = await page.evaluate(() => { const b = document.querySelector('.dh-live-body'); return b ? b.scrollWidth - b.clientWidth : -1; });
+      assert(fit <= 1, `overlay@${width}: live workbench body fits (${fit})`);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await settle(page);
+    await shot(page, evidenceDir, 'layout-overlay-390.png');
+    evidence.shots = ['layout-home-1600.png', 'layout-home-390.png', 'layout-settings-access-390.png', 'layout-overlay-1600.png', 'layout-overlay-390.png'];
+    return evidence;
+  } finally {
+    await context.close();
+    await fixture.close();
+  }
+}
+
+async function runAccessLeg(browser, html, evidenceDir) {
+  const state = createState({ joined: true, role: 'admin', scenario: 'multi' });
+  const fixture = await startFixture(state, html);
+  const { context, page, external, consoleErrors } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
+  const evidence = {};
+  try {
+    await goto(page, fixture.base);
+    await waitFor(async () => (await page.locator('[data-lf-thread]').count()) === 1, { label: 'access home' });
+    await page.click('[data-lf-rail-btn="settings"]');
+    await waitFor(async () => (await page.locator('[data-lf-invite-access]').count()) === 1, { label: 'AI access panel' });
+    assertEqual(new URL(page.url()).hash, '#settings/access', 'settings opens on AI 接入');
+    await waitFor(async () => (await page.locator('[data-lf-invite-tokens] [data-lf-invite-token]').count()) >= 1, { label: 'active tokens listed' });
+    assert((await page.locator('[data-lf-invite-tokens]').innerText()).includes('laptop-agent'), 'existing this-device token listed');
+
+    // AI clients list (read-only) includes the connected local client and the fleet credential.
+    const clients = await page.locator('[data-lf-invite-clients] [data-lf-invite-client]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-invite-client')));
+    assert(clients.includes('install') && clients.includes('token:tok1'), `AI clients list: ${clients.join(',')}`);
+
+    // Connect DSH: complete config copied, token never inline.
+    await page.click('[data-lf-invite-connect-copy]');
+    await waitFor(async () => (await page.locator('[data-lf-invite-connect-status]').getAttribute('data-lf-invite-connect-status')) === 'copied', { label: 'connect copied' });
+    const localConfig = await page.evaluate(() => navigator.clipboard.readText());
+    assert(localConfig.includes('Bearer install-token-gate-secret') && localConfig.includes('toolLoading: on-demand'), 'local DSH config copied');
+    assertEqual((await page.locator('body').innerText()).includes('install-token-gate-secret'), false, 'local token never inline');
+    assertEqual(state.connectCalls, 1, 'one connect POST');
+
+    // 接入别人: required name; fixed 仅本机 · 标准工具 · 30 分钟; core tools; non-destructive.
+    assertEqual(await page.locator('[data-lf-invite-scope]').innerText().then((t) => t.includes('仅本机') && t.includes('标准工具') && t.includes('30 分钟')), true, 'fixed scope copy');
+    await page.click('[data-lf-invite-mint]');
+    await waitFor(async () => (await page.locator('[data-lf-invite-error]').count()) === 1, { label: 'required name error' });
+    assert((await page.locator('[data-lf-invite-error]').innerText()).includes('请填写接入对象'), 'empty name is refused');
+    assertEqual((state.tokenMintBodies ?? []).length, 0, 'no mint request with an empty name');
+    await page.fill('[data-lf-invite-name]', '李工的 DSH');
+    await page.click('[data-lf-invite-mint]');
+    await waitFor(async () => (await page.locator('[data-lf-invite-result]').count()) === 1, { label: 'invite result' });
+    const mintBodies = state.tokenMintBodies ?? [];
+    assertEqual(mintBodies.length, 1, 'one mint request');
+    const mintBody = mintBodies[0];
+    assertEqual(mintBody.name, '李工的 DSH', 'invite name is the 接入对象');
+    assertEqual(JSON.stringify(mintBody.device_ids), JSON.stringify([DEVICE_ID]), 'invite scope is this device only');
+    assertEqual(mintBody.allow_destructive, false, 'invite is non-destructive');
+    assertEqual(mintBody.expires_in_s, 1800, 'invite TTL is 30 minutes');
+    assert(Array.isArray(mintBody.tools) && mintBody.tools.includes('task.begin') && mintBody.tools.includes('runs.exec'), 'invite carries the pinned core tools');
+    assert(!mintBody.tools.includes('plugins.add') && !mintBody.tools.includes('txn.begin'), 'invite excludes operator-only and internal tools');
+    const code = await page.locator('[data-lf-invite-code]').innerText();
+    assert(/^smr-inv-[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(code), `short invite code: ${code}`);
+    const metaText = await page.locator('[data-lf-invite-meta]').innerText();
+    for (const needle of ['李工的 DSH', '仅本机', '标准工具', '30 分钟']) assert(metaText.includes(needle), `invite meta ${needle}: ${metaText}`);
+    assertEqual((await page.locator('body').innerText()).includes('fleet-token-tok2-secret'), false, 'invite token never rendered inline');
+
+    // 复制接入信息: complete DSH config with group endpoint, bearer, invite client id, ASCII-safe name, on-demand, scope/expiry.
+    await page.click('[data-lf-invite-copy]');
+    await waitFor(async () => (await page.locator('[data-lf-invite-copy]').innerText()).includes('已复制接入信息'), { label: 'invite copied' });
+    const inviteConfig = await page.evaluate(() => navigator.clipboard.readText());
+    for (const needle of [
+      `url: ${fixture.base}/mcp/all`,
+      "Authorization: 'Bearer fleet-token-tok2-secret'",
+      `X-Summrise-Client-Id: invite-${code.toLowerCase()}`,
+      'X-Summrise-Client-Name: DSH',
+      'toolLoading: on-demand',
+      '李工的 DSH',
+      '仅本机',
+      '标准工具',
+      '30 分钟',
+      '可随时在本机页面撤销'
+    ]) assert(inviteConfig.includes(needle), `invite config ${needle}: ${inviteConfig.replace(/\n/g, ' | ').slice(0, 500)}`);
+    assert(/^\s*X-Summrise-Client-Id: invite-smr-inv-[a-z2-9-]+$/m.test(inviteConfig), 'client id is invite-<sanitized code>');
+    assert(!/,\s*$/.test(inviteConfig.split('\n').find((line) => line.includes('X-Summrise-Client-Name')) ?? ''), 'client name stays ASCII-safe');
+
+    // Optional QR: the same information as an SVG image, not a public URL.
+    assertEqual(await page.locator('[data-lf-invite-qr]').count(), 0, 'QR hidden until asked');
+    await page.click('[data-lf-invite-qr-toggle]');
+    await waitFor(async () => (await page.locator('[data-lf-invite-qr]').count()) === 1, { label: 'invite QR shown' });
+    const qrSrc = await page.locator('[data-lf-invite-qr]').getAttribute('src');
+    assert((qrSrc ?? '').startsWith('data:image/svg+xml;charset=utf-8,'), `QR is an inline SVG: ${(qrSrc ?? '').slice(0, 40)}`);
+    const qrSvg = decodeURIComponent((qrSrc ?? '').replace('data:image/svg+xml;charset=utf-8,', ''));
+    assert(qrSvg.includes('<svg ') && qrSvg.includes('<path d="M'), 'QR SVG has a matrix');
+    const qrText = await page.locator('[data-lf-invite-qr-box]').innerText();
+    for (const needle of ['二维码 · 可选', '不指向公网页面']) assert(qrText.includes(needle), `QR note ${needle}`);
+    assert(!/https?:\/\//.test(qrText), 'QR note mentions no public page URL');
+    const qrBox = await page.locator('[data-lf-invite-qr]').boundingBox();
+    assert(qrBox !== null && qrBox.width >= 150 && qrBox.height >= 150, `QR is laid out: ${JSON.stringify(qrBox)}`);
+    await settle(page);
+    await shot(page, evidenceDir, 'access-invite-qr.png');
+    await page.click('[data-lf-invite-qr-toggle]');
+    await waitFor(async () => (await page.locator('[data-lf-invite-qr]').count()) === 0, { label: 'QR hidden again' });
+
+    // Active tokens: the minted token joins the list; revoke the old ones via DELETE and re-read.
+    await waitFor(async () => (await page.locator('[data-lf-invite-token="tok2"]').count()) === 1, { label: 'minted token in list' });
+    assert((await page.locator('[data-lf-invite-token="tok2"]').innerText()).includes('李工的 DSH'), 'minted token row name');
+    await page.click('[data-lf-invite-revoke="tok1"]');
+    await waitFor(async () => state.requests.some((r) => r.method === 'DELETE' && r.path === '/api/group/tokens/tok1'), { label: 'revoke DELETE' });
+    await waitFor(async () => (await page.locator('[data-lf-invite-token="tok1"]').count()) === 0, { label: 'revoked token removed' });
+    assertEqual(await page.locator('[data-lf-invite-token="tok2"]').count(), 1, 'other active token remains');
+
+    // Manual MCP collapsed with group endpoint/token facts; no approval policy UI anywhere.
+    assertEqual(await page.locator('[data-lf-invite-manual]').evaluate((el) => el.open), false, 'manual MCP collapsed');
+    assertEqual((await page.locator('[data-lf-invite-group-endpoint]').textContent()) ?? '', `${fixture.base}/mcp/all`, 'manual group endpoint');
+    assertEqual(await page.locator('[data-lf-access-section="policy"], [data-lf-policy], [data-lf-policy-save]').count(), 0, 'no approval policy UI');
+    assertEqual(await page.locator('[data-lf-policy]').count(), 0, 'no policy editor');
+    assert(!/允许一次|拒绝/.test(await page.locator('[data-lf-settings-panel="access"]').innerText()), 'no approval controls in AI access');
+    await assertNoHumanControls(page, state, 'access');
+    await noHorizontalOverflow(page, 'access 1600');
+    await settle(page);
+    await shot(page, evidenceDir, 'access-invite.png');
+    evidence.invite = { code, name: '李工的 DSH' };
+    evidence.shots = ['settings-access.png', 'access-invite.png', 'access-invite-qr.png'];
+    assertEqual(external.length, 0, 'no external requests');
+    assertEqual(consoleErrors.filter((line) => !/favicon/.test(line)).length, 0, `console errors: ${consoleErrors.join(' | ')}`);
+    return evidence;
+  } finally {
+    await context.close();
+    await fixture.close();
+  }
+}
+
+async function runUpdateLeg(browser, html, evidenceDir) {
+  const evidence = {};
+  // ── rollback with a restart-interrupted response: "正在切换，随后刷新" then the new version ──
+  {
+    const state = createState({ joined: false });
+    state.rollbackDrop = true;
+    const fixture = await startFixture(state, html);
+    const { context, page, external } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
+    try {
+      // Chromium's transport retries a POST whose connection drops before any response byte; the
+      // page itself issues one rollback fetch. Count page-initiated requests, not server hits.
+      let rollbackFetches = 0;
+      page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/api/local/update/rollback')) rollbackFetches += 1; });
+      await goto(page, fixture.base);
+      await waitFor(async () => (await page.locator('[data-lf-home="true"]').count()) === 1, { label: 'update home' });
+      await page.click('[data-lf-rail-btn="settings"]');
+      await page.click('[data-lf-settings-tab="update"]');
+      await waitFor(async () => (await page.locator('[data-lf-update-current]').count()) === 1, { label: 'update current' });
+      await waitFor(async () => (await page.locator('[data-lf-update-current]').innerText()) === RELEASE, { label: 'current version' });
+      assertEqual(await page.locator('[data-lf-update-previous]').innerText(), '2.2.7', 'previous version');
+      const button = page.locator('[data-lf-update-rollback]');
+      assertEqual(await button.innerText(), '恢复到上一版', 'rollback button label');
+      assertEqual(await button.isDisabled(), false, 'rollback enabled when a previous version exists');
+      assert((await page.locator('[data-lf-update]').innerText()).includes('canary'), 'channel shown');
+      assert((await page.locator('[data-lf-update]').innerText()).includes('上一版仍在，可随时恢复'), 'previous-version kept copy');
+      await settle(page);
+      await shot(page, evidenceDir, 'settings-update.png');
+
+      await button.click();
+      assertEqual(await button.isDisabled(), true, 'rollback disabled while handing off');
+      // The dropped response is treated as "switching", never as a failed rollback; the page re-checks.
+      await waitFor(async () => (await page.locator('[data-lf-update-current]').innerText()) === '2.2.7', { label: 're-checked new version', timeoutMs: 15000 });
+      await waitFor(async () => (await page.locator('[data-lf-update-message]').getAttribute('data-lf-update-message')) === 'done', { label: 'rollback done message', timeoutMs: 15000 });
+      const message = await page.locator('[data-lf-update-message]').innerText();
+      assert(message.includes('已切换到 2.2.7'), `rollback done copy: ${message}`);
+      assertEqual(await page.locator('[data-lf-update-error]').count(), 0, 'a dropped response is not shown as a failed rollback');
+      assertEqual(rollbackFetches, 1, 'one rollback POST from the page');
+      assert(state.rollbackPosts >= 1, `the fixture received the rollback POST (server hits include transport retries: ${state.rollbackPosts})`);
+      assertEqual(operatorWriteRequests(state).length, 0, 'no operator writes on the update page');
+      await settle(page);
+      await shot(page, evidenceDir, 'settings-update-switched.png');
+      // 检查更新 requests POST /api/panel/update and re-reads the panel state.
+      await page.click('[data-lf-update-check]');
+      await waitFor(async () => state.updateRequests >= 1, { label: 'update check requested' });
+      await waitFor(async () => (await page.locator('[data-lf-update-check-message]').count()) === 1, { label: 'check message' });
+      await assertNoHumanControls(page, state, 'update');
+      assertEqual(external.length, 0, 'no external requests');
+      evidence.rollback = { done: message, pagePosts: rollbackFetches, serverHits: state.rollbackPosts, transport: 'dropped connection; Chromium retries ride the same fetch' };
+    } finally {
+      await context.close();
+      await fixture.close();
+    }
+  }
+  // ── no previous version: the button is disabled with the honest reason; no POST ─────────────
+  {
+    const state = createState({ joined: false });
+    state.updatePrevious = null;
+    const fixture = await startFixture(state, html);
+    const { context, page } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
+    try {
+      await goto(page, fixture.base, '#settings/update');
+      await waitFor(async () => (await page.locator('[data-lf-update-current]').count()) === 1, { label: 'no-previous update' });
+      await waitFor(async () => (await page.locator('[data-lf-update-current]').innerText()) === RELEASE, { label: 'no-previous current' });
+      assertEqual(await page.locator('[data-lf-update-previous]').innerText(), '无', 'no previous version');
+      const button = page.locator('[data-lf-update-rollback]');
+      assertEqual(await button.isDisabled(), true, 'rollback disabled without a previous version');
+      assertEqual(await page.locator('[data-lf-update-reason]').getAttribute('data-lf-update-reason'), 'no_previous_version', 'reason code');
+      assert((await page.locator('[data-lf-update]').innerText()).includes('没有记录上一版'), 'honest no-previous reason copy');
+      assertEqual(state.rollbackPosts ?? 0, 0, 'no rollback POST when disabled');
+      await settle(page);
+      await shot(page, evidenceDir, 'settings-update-no-previous.png');
+      evidence.noPrevious = true;
+    } finally {
+      await context.close();
+      await fixture.close();
+    }
+  }
+  evidence.shots = ['settings-update.png', 'settings-update-switched.png', 'settings-update-no-previous.png'];
+  return evidence;
+}
+
+async function runDevicesLeg(browser, html, evidenceDir) {
+  const state = createState({ joined: true, role: 'admin', scenario: 'multi' });
+  const fixture = await startFixture(state, html);
+  const { context, page, external, consoleErrors } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
+  const evidence = {};
+  try {
+    await goto(page, fixture.base);
+    await waitFor(async () => (await page.locator('[data-lf-thread]').count()) === 1, { label: 'devices home' });
+    await page.click('[data-lf-rail-btn="settings"]');
+    await page.click('[data-lf-settings-tab="devices"]');
+    await waitFor(async () => (await page.locator('[data-lf-group-card]').count()) === 1, { label: 'devices tab' });
+    assertEqual(new URL(page.url()).hash, '#settings/devices', 'devices hash');
+    // Machine name / host facts / data directory card.
+    assertEqual(await page.locator('[data-lf-device-name]').innerText(), HOSTNAME, 'device name');
+    assert((await page.locator('[data-lf-device-id]').innerText()).length >= 32, 'device id');
+    assertEqual(await page.locator('[data-lf-device-data-dir]').innerText(), '/home/operator/.local/share/summrise', 'data directory');
+    assertEqual(await page.locator('[data-lf-device-version]').innerText(), RELEASE, 'app version');
+    // Joined group: read-only overview / machines / activity, plus group management.
+    assert((await page.locator('[data-lf-group-card]').innerText()).includes(GROUP_NAME), 'group name');
+    assertEqual(await page.locator('[data-lf-fleet-page]').getAttribute('data-lf-fleet-page'), 'overview', 'group overview default');
+    await waitFor(async () => (await page.locator(`[data-lf-overview-machine="${OTHER_ID}"]`).count()) === 1, { label: 'group overview machines' });
+    assert((await page.locator('[data-lf-overview-machine]').count()) === 3, 'three machines in overview');
+    const groupCardText = await page.locator('[data-lf-group-card]').innerText();
+    assert(groupCardText.includes('群组页面只读观察'), 'read-only group copy');
+    assert(groupCardText.includes('桌面托盘') && groupCardText.includes('scripts/operator-stop'), 'group copy names the tray/CLI stop path');
+    assert(!/暂停、接管、确认与结束任务只在任务所在机器的本机页面/.test(groupCardText), 'no stale local-page pause/takeover copy');
+    await settle(page);
+    await shot(page, evidenceDir, 'settings-devices-overview.png');
+    await page.click('[data-lf-group-subtab="machines"]');
+    await waitFor(async () => (await page.locator(`[data-lf-machine-row="${OTHER_ID}"]`).count()) === 1, { label: 'group machines page' });
+    assertEqual(await page.locator('[data-lf-fleet-page]').getAttribute('data-lf-fleet-page'), 'machines', 'machines sub-page');
+    await page.click('[data-lf-group-subtab="activity"]');
+    await waitFor(async () => (await page.locator('[data-lf-activity-row]').count()) >= 1, { label: 'group activity rows' });
+    assertEqual(await page.locator('[data-lf-fleet-page]').getAttribute('data-lf-fleet-page'), 'activity', 'activity sub-page');
+
+    // Group management panel: read-only group pages, admin panel (id/name/role, no host facts).
+    await page.click('[data-lf-page-group-manage]');
+    await waitFor(async () => (await page.locator('[data-lf-group-panel]').count()) === 1, { label: 'group panel' });
+    const panelText = await page.locator('[data-lf-group-panel]').innerText();
+    assert(panelText.includes(GROUP_ID), 'group panel id');
+    assert(panelText.includes(GROUP_NAME), 'group panel name');
+    assertEqual(await page.locator('[data-lf-admin-actions]').getAttribute('data-lf-admin-actions'), 'true', 'admin actions visible for admin');
+    assert(!panelText.includes(OTHER_ID), 'group panel never shows raw device ids');
+    // The admin co-sign rule stays visible in the panel's pending-changes view.
+    await page.click('[data-lf-group-proposals]');
+    await waitFor(async () => (await page.locator('[data-lf-group-panel]').innerText()).includes('共同签署'), { label: 'group panel co-sign copy' });
+    await page.click('[data-lf-group-close]');
+    await waitFor(async () => (await page.locator('[data-lf-group-panel]').count()) === 0, { label: 'group panel closed' });
+
+    // Open a remote group machine from the overview: its thread is read-only observation.
+    await page.click('[data-lf-group-subtab="overview"]');
+    await waitFor(async () => (await page.locator(`[data-lf-overview-open="${OTHER_ID}"]`).count()) === 1, { label: 'open remote machine' });
+    await page.click(`[data-lf-overview-open="${OTHER_ID}"]`);
+    await waitFor(async () => new URL(page.url()).hash === '#home', { label: 'remote machine opens home' });
+    await waitFor(async () => (await page.locator('[data-lf-thread-task="task-remote-1"]').count()) === 1, { label: 'remote read-only thread' });
+    assert((await page.locator('[data-lf-machine-text]').innerText()).includes(OTHER_NAME), 'topbar shows the remote machine');
+    const remoteMeta = await page.locator('[data-lf-thread-meta]').innerText();
+    assert(remoteMeta.includes(`群组 · ${OTHER_NAME}`), `remote thread source: ${remoteMeta}`);
+    assert(remoteMeta.includes('客户端 remote-agent 2.0'), 'remote client');
+    const remoteNote = await page.locator('[data-lf-readonly-note]').innerText();
+    assert(remoteNote.includes('群组里的 AI 任务只读观察') && remoteNote.includes('桌面托盘'), `remote read-only note: ${remoteNote}`);
+    await waitFor(async () => (await page.locator('[data-lf-thread-entry="tr-r2"] [data-lf-thread-output]').count()) === 1, { label: 'remote terminal output' });
+    assert((await page.locator('[data-lf-thread-entry="tr-r2"] [data-lf-thread-output]').innerText()).includes('git status'), 'remote terminal text');
+    await waitFor(async () => (await page.locator('[data-lf-thread-entry="tr-r3"] [data-lf-thread-image]').count()) === 1, { label: 'remote browser screenshot' });
+    await page.click('[data-lf-thread-entry="tr-r3"] [data-lf-thread-image]');
+    await waitFor(async () => (await page.locator('[data-lf-thread-image-large]').count()) === 1, { label: 'screenshot lightbox' });
+    await page.keyboard.press('Escape');
+    await waitFor(async () => (await page.locator('[data-lf-thread-image-large]').count()) === 0, { label: 'screenshot lightbox closed' });
+    await assertNoHumanControls(page, state, 'remote thread');
+    assert(state.requests.some((r) => r.path === '/api/group/observe'), 'remote observe stream used');
+    await settle(page);
+    await shot(page, evidenceDir, 'home-remote-readonly.png');
+
+    // Remote machine in settings: read-only notice + open-thread button.
+    await page.click('[data-lf-rail-btn="settings"]');
+    await page.click('[data-lf-settings-tab="devices"]');
+    await waitFor(async () => (await page.locator('[data-lf-machine-remote-notice]').count()) === 1, { label: 'remote read-only notice' });
+    assert((await page.locator('[data-lf-machine-remote-notice]').innerText()).includes('这是群组里的远端机器'), 'remote notice heading');
+    await page.click('[data-lf-remote-open-thread]');
+    await waitFor(async () => (await page.locator('[data-lf-thread-task="task-remote-1"]').count()) === 1, { label: 'remote thread reopened' });
+    // Back to this machine.
+    await page.selectOption('[data-lf-machine-selector]', 'this');
+    await waitFor(async () => (await page.locator('[data-lf-thread-task="' + MAIN_ID + '"]').count()) === 1, { label: 'local thread after selector' });
+
+    // 高级: tools / plugins / memory / processes / tokens / activity / logs; no policy UI.
+    await page.click('[data-lf-rail-btn="settings"]');
+    await page.click('[data-lf-settings-tab="advanced"]');
+    await waitFor(async () => (await page.locator('[data-lf-advanced="true"]').count()) === 1, { label: 'advanced tab' });
+    await waitFor(async () => (await page.locator('[data-lf-machine-tools]').count()) === 1, { label: 'advanced tools page' });
+    await waitFor(async () => (await page.locator('[data-lf-tool-row]').count()) >= 1, { label: 'tool catalogue rows' });
+    await waitFor(async () => (await page.locator('[data-lf-plugins-card]').count()) === 1, { label: 'plugins card' });
+    await waitFor(async () => (await page.locator('[data-lf-memory-card]').count()) === 1, { label: 'memory card' });
+    await waitFor(async () => (await page.locator('[data-lf-processes-card]').count()) === 1, { label: 'processes card' });
+    const advText = await page.locator('[data-lf-advanced="true"]').innerText();
+    for (const needle of ['工具目录', '已安装插件', '长期记忆', '后台进程']) assert(advText.includes(needle), `advanced copy ${needle}`);
+    // Token list (advanced) + revoke reuses the hostless token APIs.
+    await waitFor(async () => (await page.locator('[data-lf-tokens-card]').count()) === 1, { label: 'advanced tokens card' });
+    await waitFor(async () => (await page.locator('[data-lf-token-row="tok1"]').count()) === 1, { label: 'advanced token row' });
+    assertEqual(await page.locator('[data-lf-tokens-local-file]').innerText(), '/tmp/gate/token', 'local token file');
+    assertEqual(await page.locator('[data-lf-tokens-local-command]').innerText(), 'cat /tmp/gate/token', 'local token command');
+    await page.click('[data-lf-tokens-revoke="tok1"]');
+    await waitFor(async () => state.requests.some((r) => r.method === 'DELETE' && r.path === '/api/group/tokens/tok1'), { label: 'advanced revoke DELETE' });
+    await waitFor(async () => (await page.locator('[data-lf-token-row="tok1"]').count()) === 0, { label: 'advanced token revoked' });
+    // Local log is reachable from the advanced machine page (the 查看本机日志 button opens the dialog).
+    await waitFor(async () => (await page.locator('[data-lf-recent-card]').count()) === 1, { label: 'recent operations card' });
+    await page.click('[data-lf-recent-logs]');
+    await waitFor(async () => (await page.locator('[data-lf-log-dialog]').count()) === 1, { label: 'local log dialog' });
+    await page.click('[data-lf-log-close]');
+    await waitFor(async () => (await page.locator('[data-lf-log-dialog]').count()) === 0, { label: 'local log dialog closed' });
+    assertEqual(await page.locator('[data-lf-policy], [data-lf-access-section="policy"]').count(), 0, 'no policy UI on the advanced/product path');
+    assert(!advText.includes('确认策略'), 'no approval policy copy in advanced');
+    await assertNoHumanControls(page, state, 'devices/advanced');
+    await noHorizontalOverflow(page, 'advanced 1600', { allowHeight: true });
+    await settle(page);
+    await shot(page, evidenceDir, 'settings-advanced.png');
+
+    evidence.shots = ['settings-devices-overview.png', 'home-remote-readonly.png', 'settings-advanced.png'];
+    assertEqual(external.length, 0, 'no external requests');
+    assertEqual(consoleErrors.filter((line) => !/favicon/.test(line)).length, 0, `console errors: ${consoleErrors.join(' | ')}`);
+    return evidence;
+  } finally {
+    await context.close();
+    await fixture.close();
+  }
+}
+
+async function runEnLeg(browser, html, evidenceDir) {
+  const state = createState({ joined: true, scenario: 'multi' });
+  const fixture = await startFixture(state, html);
+  const { context, page } = await newPage(browser, fixture.base, { onboarded: true, locale: 'en', clock: state.at });
+  const evidence = {};
+  try {
+    await goto(page, fixture.base);
+    await waitFor(async () => (await page.locator('[data-lf-thread]').count()) === 1, { label: 'EN thread' });
+    await waitFor(async () => (await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status')) === 'running', { label: 'EN running status' });
+    assertEqual(await page.locator('[data-lf-thread-eyebrow]').innerText(), 'AI task · Read-only record', 'EN thread eyebrow');
+    const meta = await page.locator('[data-lf-thread-meta]').innerText();
+    for (const needle of ['Source This machine AI', 'Client claude-code 1.0']) assert(meta.includes(needle), `EN thread meta ${needle}: ${meta}`);
+    assert((await page.locator('[data-lf-readonly-note]').innerText()).includes('Stop AI: desktop tray Stop AI Work'), 'EN read-only stop note');
+    const railText = await page.locator('[data-lf-rail]').innerText();
+    for (const label of ['Workbench', 'Settings']) assert(railText.includes(label), `EN rail ${label}`);
+    assert((await page.locator('[data-lf-home-status]').innerText()).includes('tasks running'), 'EN status text');
+    assert((await page.locator('[data-lf-recent-tasks]').innerText()).includes('4 total'), 'EN recent count');
+    assert((await page.locator('[data-lf-home-others]').innerText()).includes('3 other tasks running'), 'EN others sentence');
+    // Topbar is English apart from the 中文 language button.
+    const topbar = (await page.locator('[data-lf-topbar]').innerText()).replace(/中文/g, '');
+    assert(!/[\u4e00-\u9fff]/.test(topbar), `EN topbar has no Chinese: ${topbar.replace(/\n/g, ' | ')}`);
+    await settle(page);
+    await shot(page, evidenceDir, 'en-home.png');
+    await page.click('[data-lf-rail-btn="settings"]');
+    await waitFor(async () => (await page.locator('[data-lf-settings="true"]').count()) === 1, { label: 'EN settings' });
+    const tabs = await page.locator('[data-lf-settings-tab]').evaluateAll((els) => els.map((el) => el.textContent.trim()));
+    assertEqual(tabs.join(','), 'AI access,Update & rollback,Devices & groups,Advanced', 'EN settings tabs');
+    await waitFor(async () => (await page.locator('[data-lf-invite-access]').count()) === 1, { label: 'EN access panel' });
+    const accessText = await page.locator('[data-lf-settings-panel="access"]').innerText();
+    for (const needle of ['This machine AI · Connect DSH', 'Invite another AI client', 'Manual MCP setup', 'About approvals and emergency stop']) assert(accessText.includes(needle), `EN access ${needle}`);
+    await page.click('[data-lf-settings-tab="update"]');
+    await waitFor(async () => (await page.locator('[data-lf-update-current]').count()) === 1, { label: 'EN update tab' });
+    const updateText = await page.locator('[data-lf-settings-panel="update"]').innerText();
+    for (const needle of ['Current version', 'Restore previous version', 'Back to the previous version']) assert(updateText.includes(needle), `EN update ${needle}`);
+    await page.click('[data-lf-settings-tab="devices"]');
+    await waitFor(async () => (await page.locator('[data-lf-group-card]').count()) === 1, { label: 'EN devices tab' });
+    assert((await page.locator('[data-lf-group-card]').innerText()).includes('Group pages are read-only'), 'EN group read-only copy');
+    await page.click('[data-lf-settings-tab="advanced"]');
+    await waitFor(async () => (await page.locator('[data-lf-advanced="true"]').count()) === 1, { label: 'EN advanced tab' });
+    // Switch back to 中文 and check the shell re-renders in Chinese.
+    await page.click('[data-lf-locale="zh"]');
+    await waitFor(async () => (await page.locator('[data-lf-rail]').innerText()).includes('工作台'), { label: 'zh rail after switch' });
+    await page.click('[data-lf-rail-btn="home"]');
+    await waitFor(async () => (await page.locator('[data-lf-thread-eyebrow]').innerText()) === 'AI 任务 · 只读记录', { label: 'zh thread after switch' });
+    evidence.shots = ['en-home.png'];
+    return evidence;
+  } finally {
+    await context.close();
+    await fixture.close();
+  }
+}
+
+
 const CONTROL_WORDS = /暂停|允许一次|允许|拒绝|接手|交还|结束|重试|取消|急停|审批|等待确认/;
 const CONTROL_PHRASES = ['允许一次', '拒绝', '接手操作', '结束任务', '等待确认', '人工重试', '急停', 'AI 在等你', 'AI 正在等待你'];
 
@@ -1606,1248 +2348,6 @@ async function settle(page) {
   await page.waitForTimeout(160);
 }
 
-async function runAiLeg(browser, html, evidenceDir) {
-  const evidence = {};
-  // ── A: four running tasks, one main stage + a 3-card live strip ────────────────────────────
-  const state = createState({ joined: true, scenario: 'multi' });
-  const fixture = await startFixture(state, html);
-  const { context, page, external, consoleErrors } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
-  try {
-    await goto(page, fixture.base);
-    await waitFor(() => page.locator('[data-lf-desktop="true"]').isVisible(), { label: 'desktop workbench' });
-    await waitFor(async () => (await page.locator('[data-lf-live-card]').count()) === 3, { label: 'three live-strip cards' });
-    await waitFor(async () => (await page.locator('[data-lf-live-tail="task-auto"]').innerText().catch(() => '')).includes('✓ total.test.ts · 8 tests'), { label: 'auto tail from observe stream' });
-    await waitFor(async () => (await page.locator('[data-lf-live-tail="task-release"]').innerText().catch(() => '')).includes('manifest OK · 22 assets'), { label: 'release tail from observe stream' });
-    await waitFor(async () => (await page.locator('[data-lf-main-window="runs"]').count()) === 1, { label: 'main Run window' });
-    await waitFor(async () => (await page.locator('[data-lf-run-tail]').innerText().catch(() => '')).includes('等待跳转 /checkout/success'), { label: 'main Run tail' });
-
-    // Global chrome: one rail destination current, one global topbar status, no old controls.
-    assertEqual(await page.locator('[data-lf-rail] [aria-current="page"]').count(), 1, 'one rail aria-current=page');
-    assertEqual(await page.locator('[data-lf-rail] [aria-current="page"]').getAttribute('data-lf-rail-btn'), 'workbench', 'rail marks AI workbench');
-    assertEqual(await page.locator('[aria-current="page"]').count(), 1, 'exactly one aria-current=page on the whole page');
-    const liveChip = page.locator('[data-lf-live-chip]');
-    assertEqual(await liveChip.getAttribute('data-lf-live-tone'), 'operating', 'topbar status tone is operating');
-    const liveText = await liveChip.innerText();
-    assert(liveText.includes('4 个任务运行中'), `topbar global status shows 4 running tasks: ${liveText}`);
-    const topbarText = await page.locator('[data-lf-topbar]').innerText();
-    for (const needle of ['修复 checkout 布局', 'DESKTOP-84T3LIN']) assert(topbarText.includes(needle), `topbar crumb ${needle}: ${topbarText.replace(/\n/g, ' | ')}`);
-    await assertNoHumanControls(page, state, 'A multi');
-
-    // Sidebar (A): current task + standard 5 steps + 3 recent calls + no-action footer.
-    const ops = page.locator('[data-lf-ops]');
-    assertEqual(await ops.getAttribute('data-lf-ops-state'), 'multi', 'ops multi state');
-    assertEqual(await ops.getAttribute('data-lf-ops-task'), 'task-demo', 'ops shows the main task');
-    const opsText = await ops.innerText();
-    for (const needle of ['AI 操作', '全自动', '当前任务', '修复 checkout 布局', '步骤 3 / 5', '最近调用', 'AI 自动执行 · 操作员仅观察 · 当前无需操作']) assert(opsText.includes(needle), `A sidebar copy ${needle}: ${opsText.replace(/\n/g, ' | ').slice(0, 400)}`);
-    assertEqual(await page.locator('[data-lf-plan] [data-lf-step]').count(), 5, 'five plan steps');
-    assertEqual(await page.locator('[data-lf-plan] [data-lf-step]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-step-state')).join(',')), 'done,done,active,pending,pending', 'plan step states');
-    const stepText = await page.locator('[data-lf-plan] [data-lf-step]').evaluateAll((els) => els.map((el) => (el.textContent ?? '').trim()));
-    for (const plan of MAIN_PLAN) assert(stepText.some((t) => t.includes(plan)), `plan step ${plan}: ${JSON.stringify(stepText)}`);
-    assertEqual(await page.locator('[data-lf-recent-call]').count(), 3, 'three recent calls in A');
-    const recentText = await page.locator('[data-lf-ops-recent-calls]').innerText();
-    for (const needle of ['files.read', 'files.write', '已完成', '0.4s']) assert(recentText.includes(needle), `recent calls include ${needle}: ${recentText.replace(/\n/g, ' | ')}`);
-
-    // Stage + live strip (A): 3 other running tasks in order, each with action and a real tail or an honest wait.
-    assertEqual(await page.locator('[data-lf-stage]').getAttribute('data-lf-stage-mode'), 'multi', 'stage mode multi');
-    const sub = await page.locator('[data-lf-stage-sub]').innerText();
-    assert(sub.includes('操作显示') || (await page.locator('[data-lf-stagebar]').innerText()).includes('操作显示'), 'stagebar keeps 操作显示');
-    assert(sub.includes('多任务 · 主舞台显示当前活跃任务'), `stagebar sub multi: ${sub}`);
-    const strip = page.locator('[data-lf-live-strip]');
-    const stripText = await strip.innerText();
-    for (const needle of ['直播条', '其他 3 个任务', '点击任务切换并固定 · 恢复跟随在舞台栏']) assert(stripText.includes(needle), `live strip copy ${needle}: ${stripText.replace(/\n/g, ' | ').slice(0, 400)}`);
-    const cardIds = await page.locator('[data-lf-live-card]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-live-task')));
-    assertEqual(cardIds.join(','), 'task-auto,task-verify,task-release', 'live strip order: 自动巡检 / 核对 checkout 页面 / 发布前校验');
-    const autoCard = await page.locator('[data-lf-live-task="task-auto"]').innerText();
-    for (const needle of ['运行中', '自动巡检测试', 'runs.exec', 'npm run test:unit', '✓ total.test.ts · 8 tests', '最新输出']) assert(autoCard.includes(needle), `auto live card ${needle}: ${autoCard.replace(/\n/g, ' | ')}`);
-    assert(/运行中\s*\d\d:\d\d/.test(autoCard), `auto card timer: ${autoCard.replace(/\n/g, ' | ')}`);
-    const verifyCard = await page.locator('[data-lf-live-task="task-verify"]').innerText();
-    for (const needle of ['运行中', '核对 checkout 页面', 'browser.eval', '填写卡号']) assert(verifyCard.includes(needle), `verify live card ${needle}: ${verifyCard.replace(/\n/g, ' | ')}`);
-    assert(verifyCard.includes('等待最新输出'), `browser-only card has no invented tail (等待最新输出): ${verifyCard.replace(/\n/g, ' | ')}`);
-    const releaseCard = await page.locator('[data-lf-live-task="task-release"]').innerText();
-    for (const needle of ['运行中', '发布前校验', 'runs.exec', 'npm run verify:release', 'manifest OK · 22 assets']) assert(releaseCard.includes(needle), `release live card ${needle}: ${releaseCard.replace(/\n/g, ' | ')}`);
-
-    // Main Run window: title, read-only pill, timer, command, facts, action, tail, footer + Runs link.
-    const main = page.locator('[data-lf-main-window="runs"]');
-    const mainText = await main.innerText();
-    assert((await page.locator('[data-lf-window-title]').innerText()).includes('运行 #5') && (await page.locator('[data-lf-window-title]').innerText()).includes('修复 checkout 布局'), `Run window title: ${await page.locator('[data-lf-window-title]').innerText()}`);
-    for (const needle of ['只读观察', '运行中', 'npm run test:e2e -- --grep checkout', '开始', '19:58:12', '首行输出', '0.4s', '已输出', '已通过', '2 / 3', 'AI 正在执行：', '端到端测试', 'runs.exec', '输出持续写入', 'Running 3 tests using 1 worker', '✓ 打开结算页 (2.1s)', '✓ 填写卡号 (1.4s)', '提交订单 ...', '等待跳转 /checkout/success…', '最近 80 行 / 16 KiB；Runs 只保留运行元数据', '在 Runs 中查看记录']) {
-      assert(mainText.includes(needle), `A Run window ${JSON.stringify(needle)}: ${mainText.replace(/\n/g, ' | ').slice(0, 600)}`);
-    }
-    assert(/运行中\s*00:\d\d/.test(mainText), `Run header timer: ${mainText.replace(/\n/g, ' | ').slice(0, 200)}`);
-    const tailText = await page.locator('[data-lf-run-tail]').innerText();
-    assert(tailText.includes('等待跳转 /checkout/success'), 'Run tail is the observed Playwright tail');
-    // Main task only used files.* + runs.exec: task Dock = 运行 + 窗口总览 only (no Browser/Terminal/local).
-    assertEqual(await page.locator('[data-lf-dock]').getAttribute('data-lf-dock-mode'), 'task', 'task Dock mode');
-    assertEqual(await page.locator('[data-lf-dock-btn]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-dock-btn')).join(',')), 'run,mission', 'task Dock: 运行 + 窗口总览 only');
-    assert((await page.locator('[data-lf-dock]').innerText()).includes('当前任务窗口') || (await page.locator('[data-lf-dock]').getAttribute('aria-label')) === '当前任务窗口', 'Dock aria-label 当前任务窗口');
-    assertEqual(await page.locator('[data-lf-dock-btn="run"]').getAttribute('aria-pressed'), 'true', 'Run Dock item is pressed');
-
-    // Screenshot A baseline before any interaction.
-    await settle(page);
-    await noHorizontalOverflow(page, 'workbench multi 1600x896');
-    await page.screenshot({ path: path.join(evidenceDir, 'workbench-multi-1600x896.png') });
-    evidence.multi = { status: liveText, cards: cardIds, screenshot: 'workbench-multi-1600x896.png' };
-
-    // 窗口总览: one card for the main task's only window; Esc closes and changes nothing.
-    const writesBefore = operatorWriteRequests(state).length;
-    await page.locator('[data-lf-dock-btn="mission"]').click();
-    await page.locator('[data-lf-overview="true"]').waitFor({ state: 'visible' });
-    const ovText = await page.locator('[data-lf-overview="true"]').innerText();
-    for (const needle of ['窗口总览', '仅视图切换，不影响 AI 任务', '修复 checkout 布局', '当前显示']) assert(ovText.includes(needle), `窗口总览 ${needle}: ${ovText.replace(/\n/g, ' | ')}`);
-    assertEqual(await page.locator('[data-lf-overview-card]').count(), 1, '窗口总览 lists the one real window');
-    assertEqual(await page.locator('[data-lf-overview-card]').getAttribute('data-lf-overview-card'), 'runs', '窗口总览 card is the Run window');
-    await settle(page);
-    await page.screenshot({ path: path.join(evidenceDir, 'workbench-overview-1600x896.png') });
-    await page.keyboard.press('Escape');
-    await waitFor(async () => (await page.locator('[data-lf-overview="true"]').count()) === 0, { label: 'Esc closes 窗口总览' });
-    assertEqual(await page.locator('[data-lf-follow]').getAttribute('aria-checked'), 'true', 'Esc on overview leaves follow on');
-
-    // 本机工具: opens the existing local-tools drawer; Esc closes it; no task change.
-    await page.locator('[data-lf-local-tools-open="true"]').click();
-    await page.locator('[data-lf-local-tools="true"]').waitFor({ state: 'visible' });
-    const drawerText = await page.locator('[data-lf-local-tools="true"]').innerText();
-    for (const needle of ['Terminal', 'Files', 'Runs', 'Screen', 'Esc']) assert(drawerText.includes(needle), `local tools drawer ${needle}: ${drawerText.replace(/\n/g, ' | ').slice(0, 300)}`);
-    await page.screenshot({ path: path.join(evidenceDir, 'workbench-drawer-1600x896.png') });
-    await page.keyboard.press('Escape');
-    await waitFor(async () => (await page.locator('[data-lf-local-tools="true"]').count()) === 0, { label: 'Esc closes local tools drawer' });
-
-    // 在 Runs 中查看记录: opens the drawer on the Runs tab.
-    await page.locator('[data-lf-run-runs="true"]').click();
-    await page.locator('[data-lf-local-tools="true"]').waitFor({ state: 'visible' });
-    await waitFor(async () => (await page.locator('[data-lf-local-tools-body="runs"]').count()) === 1, { label: 'Runs tab opened from 在 Runs 中查看记录' });
-    await page.locator('[data-lf-local-tools-close="true"]').click();
-    await page.locator('[data-lf-local-tools="true"]').waitFor({ state: 'detached' });
-    assertEqual(operatorWriteRequests(state).length, writesBefore, 'overview/drawer/Runs link make no operator write');
-
-    // Clicking a live-strip card switches the main stage, pins (follow off) and shows 恢复跟随.
-    await page.locator('[data-lf-live-task="task-auto"]').click();
-    await waitFor(async () => (await page.locator('[data-lf-window-title]').innerText().catch(() => '')).includes('自动巡检测试'), { label: 'pinned stage shows 自动巡检测试' });
-    assertEqual(await page.locator('[data-lf-follow]').getAttribute('aria-checked'), 'false', 'card click turns follow off (pinned)');
-    assertEqual(await page.locator('[data-lf-follow]').getAttribute('data-lf-follow-state'), 'off', 'follow state off');
-    await waitFor(() => page.locator('[data-lf-follow-on="true"]').isVisible(), { label: '恢复跟随 visible when pinned' });
-    const pinnedStage = await page.locator('[data-lf-stagebar]').innerText();
-    assert(pinnedStage.includes('固定 · 自动巡检测试'), `stagebar pinned badge 固定 · 自动巡检测试: ${pinnedStage.replace(/\n/g, ' | ')}`);
-    assert(pinnedStage.includes('恢复跟随'), 'stagebar shows 恢复跟随');
-    await waitFor(async () => (await page.locator('[data-lf-run-tail]').innerText()).includes('✓ total.test.ts · 8 tests'), { label: 'pinned Run window shows the auto task tail' });
-    await settle(page);
-    await page.screenshot({ path: path.join(evidenceDir, 'workbench-pinned-1600x896.png') });
-    // The pinned task has an in-flight call, so 恢复跟随 keeps it on the stage (busy hold); what
-    // matters is that follow is on again, the pin is cleared, and no write happened.
-    await page.keyboard.press('Escape');
-    await waitFor(async () => (await page.locator('[data-lf-follow]').getAttribute('aria-checked')) === 'true', { label: 'Esc restores follow' });
-    assertEqual(await page.locator('[data-lf-follow-on="true"]').count(), 0, '恢复跟随 button gone after Esc');
-    assert(!(await page.locator('[data-lf-stagebar]').innerText()).includes('固定 ·'), 'stagebar no longer pinned after Esc');
-    assertEqual(operatorWriteRequests(state).length, writesBefore, 'Esc never pauses/writes');
-    // Switch back to the main task: click its live card (pins), then the follow switch resumes follow.
-    await page.locator('[data-lf-live-task="task-demo"]').click();
-    await waitFor(async () => (await page.locator('[data-lf-window-title]').innerText().catch(() => '')).includes('修复 checkout 布局'), { label: 'main task on the stage again' });
-    assert((await page.locator('[data-lf-live-strip]').innerText()).includes('其他 3 个任务'), 'live strip still lists the other three running tasks');
-    await page.locator('[data-lf-follow]').click();
-    await waitFor(async () => (await page.locator('[data-lf-follow]').getAttribute('aria-checked')) === 'true', { label: 'follow switch resumes follow' });
-    assertEqual(operatorWriteRequests(state).length, writesBefore, 'follow switch is view-only (no writes)');
-
-    // Narrower widths stay usable with no horizontal scroll.
-    for (const [width, height, name] of [[1280, 800, 'workbench-multi-1280x800.png'], [1200, 800, 'workbench-multi-1200x800.png'], [980, 760, 'workbench-multi-980x760.png']]) {
-      await page.setViewportSize({ width, height });
-      await page.waitForTimeout(280);
-      await noHorizontalOverflow(page, `multi ${width}x${height}`, { allowHeight: true });
-      await page.screenshot({ path: path.join(evidenceDir, name) });
-    }
-    await page.setViewportSize({ width: 1600, height: 896 });
-    await page.waitForTimeout(200);
-    await assertNoHumanControls(page, state, 'A multi end');
-    assertEqual(external.length, 0, `no external requests: ${external.join(',')}`);
-    assertEqual(state.cookies.length, 0, 'no cookies');
-    assertEqual(consoleErrors.filter((e) => !/favicon|404/i.test(e)).length, 0, `no console errors: ${consoleErrors.slice(0, 5).join(' | ')}`);
-    evidence.multi.postPin = { follow: 'on', cards: 3 };
-    evidence.requests = state.requests.length;
-    evidence.consoleErrors = consoleErrors;
-  } catch (error) {
-    console.error('AI DEBUG body:', (await page.locator('body').innerText().catch(() => '')).slice(0, 1600));
-    console.error('AI DEBUG console:', consoleErrors.slice(0, 8).join(' | '));
-    console.error('AI DEBUG reqs:', state.requests.slice(-18).map((r) => `${r.method} ${r.path}`).join(' | '));
-    await page.screenshot({ path: '/tmp/gate-ai-fail.png' }).catch(() => {});
-    throw error;
-  } finally {
-    await context.close();
-    await fixture.close();
-  }
-
-  // ── B: single running task — execution film + call feed + session count ────────────────────
-  const single = createState({ joined: true, scenario: 'single' });
-  const singleFixture = await startFixture(single, html);
-  const second = await newPage(browser, singleFixture.base, { onboarded: true, clock: single.at });
-  try {
-    await goto(second.page, singleFixture.base);
-    await waitFor(() => second.page.locator('[data-lf-desktop="true"]').isVisible(), { label: 'single-task desktop' });
-    await waitFor(async () => (await second.page.locator('[data-lf-film-item]').count()) === 5, { label: 'five execution-film entries' });
-    await waitFor(async () => (await second.page.locator('[data-lf-run-tail]').innerText().catch(() => '')).includes('等待跳转 /checkout/success'), { label: 'single Run tail' });
-    await waitFor(async () => (await second.page.locator('[data-lf-ops]').innerText()).includes('任务会话 5 / 128'), { label: '任务会话 5 / 128' });
-
-    assertEqual(await second.page.locator('[data-lf-stage]').getAttribute('data-lf-stage-mode'), 'single', 'stage mode single');
-    const chip = await second.page.locator('[data-lf-live-chip]').innerText();
-    assert(chip.includes('AI 正在操作'), `single topbar status AI 正在操作: ${chip}`);
-    assert(!/\d\d:\d\d/.test(chip), `single topbar carries no timer: ${chip}`);
-    assert((await second.page.locator('[data-lf-stage-sub]').innerText()).includes('单任务 · 主舞台显示当前运行'), 'stagebar sub single');
-    const opsText = await second.page.locator('[data-lf-ops]').innerText();
-    for (const needle of ['AI 操作', '全自动', '修复 checkout 布局', '任务会话 5 / 128', '步骤 3 / 5', 'AI 计划', '执行步骤', 'AI 自动执行 · 操作员仅观察 · 当前无需操作']) assert(opsText.includes(needle) || needle === '执行步骤', `B sidebar copy ${needle}: ${opsText.replace(/\n/g, ' | ').slice(0, 500)}`);
-    const scale = await second.page.locator('[data-lf-ops-calls]').innerText();
-    for (const needle of ['files.list', 'files.read', 'files.write', 'runs.exec', '进行中', '输出实时更新']) assert(scale.includes(needle), `B calls feed ${needle}: ${scale.replace(/\n/g, ' | ').slice(0, 500)}`);
-    const feedNote = await second.page.locator('[data-lf-ops-feed-note]').innerText();
-    assert(feedNote.includes('另 4 次已完成运行已收进执行胶片'), `B feed note: ${feedNote}`);
-    // The filter counts are the design's 调用 6 / 文件 5 / 运行 1 (completed runs live in the film).
-    const filterTexts = await second.page.locator('[data-lf-ops-filter]').evaluateAll((els) => els.map((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim()));
-    assertEqual(filterTexts.map((t) => t.replace(/\s+/g, '')).join(' | '), '调用6 | 文件5 | 运行1', `B filter counts 调用 6 / 文件 5 / 运行 1: ${JSON.stringify(filterTexts)}`);
-
-    // Film: 5 compact entries with their real commands; #3 lint / #4 build; #5 is the live run.
-    const film = second.page.locator('[data-lf-film]');
-    const filmText = await film.innerText();
-    for (const needle of ['执行记录', '5 次运行', '当前任务的执行胶片', 'git status --short', 'npm test -- --run', 'npm run lint', 'npm run build', 'npm run test:e2e -- --grep checkout', '运行中', '等待退出', '点按胶片项可在主窗口回看']) assert(filmText.includes(needle), `B film ${needle}: ${filmText.replace(/\n/g, ' | ').slice(0, 600)}`);
-    assertEqual(await second.page.locator('[data-lf-film-item]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-film-run')).join(',')), 'run-1,run-2,run-3,run-4,run-5', 'film order #1..#5');
-    assertEqual(await second.page.locator('[data-lf-film-current="true"]').getAttribute('data-lf-film-run'), 'run-5', 'film starts on the current run #5');
-    const hero = await second.page.locator('[data-lf-main-window="runs"]').innerText();
-    for (const needle of ['已通过', '2 / 3', '退出码', '尚未退出', '心跳', '正常', '已收', '流式输出', '已贴底', 'stdout · stderr']) {
-      assert(hero.includes(needle), `B hero ${needle}: ${hero.replace(/\n/g, ' | ').slice(0, 500)}`);
-    }
-    assert(hero.includes('首行输出') && hero.includes('0.4s'), 'B hero first-output 0.4s');
-    assert(hero.includes('退出码') && hero.includes('尚未退出'), 'B hero exit code not exited yet');
-    assertEqual(await second.page.locator('[data-lf-dock-btn]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-dock-btn')).join(',')), 'run,mission', 'B task Dock: 运行 + 窗口总览');
-    await settle(second.page);
-    await noHorizontalOverflow(second.page, 'workbench single 1600x896');
-    await second.page.screenshot({ path: path.join(evidenceDir, 'workbench-single-1600x896.png') });
-    evidence.single = { filterTexts, filmRuns: 5, screenshot: 'workbench-single-1600x896.png' };
-
-    // Clicking film #3 reviews that run in the main window: metadata only, no tail (Runs keeps metadata).
-    await second.page.locator('[data-lf-film-run="run-3"]').click();
-    await waitFor(async () => (await second.page.locator('[data-lf-window-title]').innerText()).includes('运行 #3'), { label: 'film #3 selected' });
-    await waitFor(async () => (await second.page.locator('[data-lf-main-window="runs"]').innerText()).includes('npm run lint'), { label: 'run #3 command' });
-    await waitFor(async () => (await second.page.locator('[data-lf-main-window="runs"]').innerText()).includes('退出码') && (await second.page.locator('[data-lf-run-tail]').innerText()).includes('无观察尾部'), { label: 'run #3 metadata-only record' });
-    const run3 = await second.page.locator('[data-lf-main-window="runs"]').innerText();
-    for (const needle of ['npm run lint', '完成', '退出码', '19:48:00', '无观察尾部（Runs 只保留运行元数据）', '在 Runs 中查看记录']) assert(run3.includes(needle), `run #3 record ${needle}: ${run3.replace(/\n/g, ' | ').slice(0, 400)}`);
-    assert((await second.page.locator('[data-lf-film-current="true"]').getAttribute('data-lf-film-run')) === 'run-3', 'film selection moves to #3');
-    // Back to #5: the live run returns with its observed tail.
-    await second.page.locator('[data-lf-film-run="run-5"]').click();
-    await waitFor(async () => (await second.page.locator('[data-lf-run-tail]').innerText()).includes('等待跳转 /checkout/success'), { label: 'run #5 tail again' });
-    assert((await second.page.locator('[data-lf-window-title]').innerText()).includes('运行 #5'), 'Run window returns to #5');
-    await assertNoHumanControls(second.page, single, 'B single');
-    assertEqual(operatorWriteRequests(single).length, 0, 'single leg: no operator writes');
-    assertEqual(second.consoleErrors.filter((e) => !/favicon|404/i.test(e)).length, 0, `no console errors in single leg: ${second.consoleErrors.slice(0, 5).join(' | ')}`);
-  } catch (error) {
-    console.error('SINGLE DEBUG body:', (await second.page.locator('body').innerText().catch(() => '')).slice(0, 1600));
-    await second.page.screenshot({ path: '/tmp/gate-single-fail.png' }).catch(() => {});
-    throw error;
-  } finally {
-    await second.context.close();
-    await singleFixture.close();
-  }
-  return evidence;
-}
-
-// ── C states: failure, disconnect (frozen last-known frame), idle ───────────────────────────────
-async function runStatesLeg(browser, html, evidenceDir) {
-  const evidence = {};
-  // ── Failure: Run failed with exit code 1; task stays 运行中 · 含失败 ────────────────────────
-  const failState = createState({ joined: true, scenario: 'failure' });
-  const failFixture = await startFixture(failState, html);
-  const failPage = await newPage(browser, failFixture.base, { onboarded: true, clock: failState.at });
-  try {
-    await goto(failPage.page, failFixture.base);
-    await waitFor(() => failPage.page.locator('[data-lf-desktop="true"]').isVisible(), { label: 'failure desktop' });
-    await waitFor(() => failPage.page.locator('[data-lf-main-window="runs"][data-lf-failure="true"]').isVisible(), { label: 'failed Run window' });
-    await waitFor(async () => (await failPage.page.locator('[data-lf-main-window="runs"]').innerText()).includes('退出码 1'), { label: 'failure exit code 1 from runs.get' });
-    await waitFor(async () => (await failPage.page.locator('[data-lf-run-tail]').innerText()).includes('Error: expected URL /checkout/success'), { label: 'failure tail' });
-    const chip = await failPage.page.locator('[data-lf-live-chip]').innerText();
-    assert(chip.includes('1 个任务运行中 · 最近运行失败'), `failure topbar status: ${chip}`);
-    assertEqual(await failPage.page.locator('[data-lf-live-chip]').getAttribute('data-lf-live-tone'), 'warn', 'failure topbar tone warn');
-    assertEqual(await failPage.page.locator('[data-lf-ops]').getAttribute('data-lf-ops-state'), 'failure', 'ops failure state');
-    const opsText = await failPage.page.locator('[data-lf-ops]').innerText();
-    for (const needle of ['含失败 1', '修复 checkout 布局', '运行中', '含失败', '步骤 2 / 5 完成', '第 3 步失败', '历史运行', 'npm run build', 'npm run lint', '19:54', '19:48']) assert(opsText.includes(needle), `failure sidebar ${needle}: ${opsText.replace(/\n/g, ' | ').slice(0, 600)}`);
-    assertEqual(await failPage.page.locator('[data-lf-ops] [data-lf-step]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-step-state')).join(',')), 'done,done,failed,pending,pending', 'failure plan: step 3 failed');
-    const mainText = await failPage.page.locator('[data-lf-main-window="runs"]').innerText();
-    for (const needle of ['只读观察', '失败 · 退出码 1', 'npm run test:e2e -- --grep checkout', '开始', '19:58:12', '退出于', '19:58:31', '断言', '实际停留', '/checkout?step=payment', 'Error: expected URL /checkout/success', '✗ 提交订单 (3.2s)', 'Runs 只保留运行元数据', '在 Runs 中查看记录', '操作员无需在此页操作']) {
-      assert(mainText.includes(needle), `failure Run window ${needle}: ${mainText.replace(/\n/g, ' | ').slice(0, 700)}`);
-    }
-    assertEqual(await failPage.page.locator('[data-lf-failure-summary]').count() >= 1, true, 'failure summary card present');
-    assertEqual(await failPage.page.locator('[data-lf-dock-btn]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-dock-btn')).join(',')), 'run,mission', 'failure task Dock');
-    await assertNoHumanControls(failPage.page, failState, 'failure');
-    await settle(failPage.page);
-    await noHorizontalOverflow(failPage.page, 'failure 1600x896');
-    await failPage.page.screenshot({ path: path.join(evidenceDir, 'workbench-failure-1600x896.png') });
-    evidence.failure = { status: chip, opsState: 'failure', screenshot: 'workbench-failure-1600x896.png' };
-  } catch (error) {
-    console.error('FAILURE DEBUG body:', (await failPage.page.locator('body').innerText().catch(() => '')).slice(0, 1600));
-    await failPage.page.screenshot({ path: '/tmp/gate-failure-fail.png' }).catch(() => {});
-    throw error;
-  } finally {
-    await failPage.context.close();
-    await failFixture.close();
-  }
-
-  // ── Disconnect: last-known frame, frozen timer, no green dot, then reconnect ───────────────
-  const state = createState({ joined: true, scenario: 'multi' });
-  const fixture = await startFixture(state, html);
-  const dc = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
-  try {
-    await goto(dc.page, fixture.base);
-    await waitFor(async () => (await dc.page.locator('[data-lf-live-card]').count()) === 3, { label: 'disconnect baseline live strip' });
-    await waitFor(async () => (await dc.page.locator('[data-lf-live-tail="task-auto"]').innerText().catch(() => '')).includes('✓ total.test.ts · 8 tests'), { label: 'disconnect baseline auto tail' });
-    await waitFor(async () => (await dc.page.locator('[data-lf-live-tail="task-release"]').innerText().catch(() => '')).includes('manifest OK · 22 assets'), { label: 'disconnect baseline release tail' });
-    await waitFor(async () => (await dc.page.locator('[data-lf-run-tail]').innerText().catch(() => '')).includes('等待跳转 /checkout/success'), { label: 'disconnect baseline tail' });
-    const writesBefore = operatorWriteRequests(state).length;
-    // Cut the event feed: the page keeps the last frame and marks everything non-live.
-    state.offline = true;
-    for (const res of [...state.sse]) { try { res.end(); } catch { /* gone */ } }
-    state.sse.clear();
-    await waitFor(async () => (await dc.page.locator('[data-lf-live-chip]').innerText().catch(() => '')).includes('实时连接中断 · 正在重连'), { timeoutMs: 8000, label: 'topbar stale status' });
-    assertEqual(await dc.page.locator('[data-lf-live-chip]').getAttribute('data-lf-live-tone'), 'stale', 'topbar stale tone');
-    await dc.page.locator('[data-lf-disconnect="true"]').waitFor({ state: 'visible' });
-    const banner = await dc.page.locator('[data-lf-disconnect="true"]').innerText();
-    for (const needle of ['实时连接中断 · 正在重连', '最后更新', '未更新', '最后已知 4 个任务运行中', '自动重连 · 无需操作']) assert(banner.includes(needle), `disconnect banner ${needle}: ${banner.replace(/\n/g, ' | ')}`);
-    assertEqual(await dc.page.locator('[data-lf-ops]').getAttribute('data-lf-ops-state'), 'disconnect', 'ops disconnect state');
-    const opsText = await dc.page.locator('[data-lf-ops]').innerText();
-    for (const needle of ['已断开', '修复 checkout 布局', '运行中', '实时连接中断', '步骤 2 / 5 完成（最后已知）', '历史运行', '19:54', '19:48']) assert(opsText.includes(needle), `disconnect sidebar ${needle}: ${opsText.replace(/\n/g, ' | ').slice(0, 600)}`);
-    const stopMatch = /停于 (\d\d:\d\d)/.exec(opsText);
-    assert(stopMatch !== null && stopMatch[1].startsWith('00:'), `disconnect sidebar shows the frozen elapsed 停于 MM:SS: ${opsText.replace(/\n/g, ' | ').slice(0, 300)}`);
-    const mainText = await dc.page.locator('[data-lf-main-window="runs"]').innerText();
-    for (const needle of ['最后状态 · 运行中', '开始', '19:58:12', '计时停于', '最后画面 · 非实时', '最后画面取自断线前最后一条实时事件，只读保留；连上后自动回到实时', '查看历史运行记录']) {
-      assert(mainText.includes(needle), `disconnect Run window ${needle}: ${mainText.replace(/\n/g, ' | ').slice(0, 600)}`);
-    }
-    const mainStop = /计时停于 (\d\d:\d\d)/.exec(mainText);
-    assert(mainStop !== null && mainStop[1] === stopMatch[1], `sidebar and Run window show the same frozen elapsed: sidebar=${stopMatch[1]} run=${mainStop?.[1]}`);
-    const updatedMatch = /最后更新 (\d\d:\d\d:\d\d)/.exec(banner);
-    const lastFrameMatch = /最后画面 · 非实时 · (\d\d:\d\d:\d\d)/.exec(mainText);
-    assert(updatedMatch !== null && lastFrameMatch !== null && updatedMatch[1] === lastFrameMatch[1], `banner 最后更新 and Run 最后画面 name the same last frame: ${updatedMatch?.[1]} vs ${lastFrameMatch?.[1]}`);
-    // No green dot/live state while disconnected (topbar chip and stage dots).
-    const green = await dc.page.evaluate(() => {
-      const chipDot = document.querySelector('[data-lf-live-chip] .d');
-      return {
-        chipBg: chipDot ? getComputedStyle(chipDot).backgroundColor : '',
-        okDots: [...document.querySelectorAll('[data-lf-live-strip] .dx-dot-ok, [data-lf-stage-surface] .dx-dot-ok, [data-lf-main-window="runs"] .dx-dot-ok')].length,
-        liveTexts: [...document.querySelectorAll('[data-lf-stage-caption], [data-lf-live-strip]')].map((el) => el.textContent ?? '').join(' ')
-      };
-    });
-    assert(green.chipBg !== 'rgb(24, 160, 95)' && green.chipBg !== 'rgb(23, 138, 87)', `no green topbar dot while disconnected: ${JSON.stringify(green)}`);
-    assertEqual(green.okDots, 0, 'no green live dot in the stage while disconnected');
-    assert(!green.liveTexts.includes('直播中'), `no 直播中 while disconnected: ${green.liveTexts.slice(0, 200)}`);
-    const cards = await dc.page.locator('[data-lf-live-card]').allInnerTexts();
-    assertEqual(cards.length, 3, 'live strip keeps the last-known 3 cards');
-    for (const card of cards) assert(card.includes('最后已知'), `disconnect card is 最后已知: ${card.replace(/\n/g, ' | ').slice(0, 120)}`);
-    // Frozen timer: the last-known timer text and the 停于 value do not move while disconnected.
-    const frozenBefore = await dc.page.locator('[data-lf-stagebar], [data-lf-ops], [data-lf-main-window="runs"]').allInnerTexts();
-    await dc.page.waitForTimeout(1400);
-    const frozenAfter = await dc.page.locator('[data-lf-stagebar], [data-lf-ops], [data-lf-main-window="runs"]').allInnerTexts();
-    assert(JSON.stringify(frozenBefore) === JSON.stringify(frozenAfter), `disconnect keeps the timer/frame frozen: before=${JSON.stringify(frozenBefore).slice(0, 300)} after=${JSON.stringify(frozenAfter).slice(0, 300)}`);
-    // The follow switch is frozen while disconnected: disabled, no write, task unchanged.
-    assertEqual(await dc.page.locator('[data-lf-follow]').getAttribute('aria-disabled'), 'true', 'follow switch is aria-disabled while disconnected');
-    assertEqual(await dc.page.locator('[data-lf-follow]').getAttribute('aria-checked'), 'true', 'follow stays on while disconnected');
-    assertEqual(operatorWriteRequests(state).length, writesBefore, 'disconnect: no operator writes');
-    await settle(dc.page);
-    await noHorizontalOverflow(dc.page, 'disconnect 1600x896');
-    await dc.page.screenshot({ path: path.join(evidenceDir, 'workbench-disconnect-1600x896.png') });
-    evidence.disconnect = { status: '实时连接中断 · 正在重连', frozen: true, screenshot: 'workbench-disconnect-1600x896.png' };
-    // Reconnect: the feed recovers and the three running tasks are live again.
-    state.offline = false;
-    await waitFor(async () => (await dc.page.locator('[data-lf-live-chip]').innerText().catch(() => '')).includes('4 个任务运行中'), { timeoutMs: 12000, label: 'reconnected topbar status' });
-    await waitFor(async () => (await dc.page.locator('[data-lf-disconnect="true"]').count()) === 0, { timeoutMs: 8000, label: 'disconnect banner clears after reconnect' });
-    const after = await dc.page.locator('[data-lf-live-chip]').innerText();
-    assert(after.includes('4 个任务运行中') && !after.includes('实时连接中断'), `reconnected status: ${after}`);
-    assert((await dc.page.locator('[data-lf-live-strip]').innerText()).includes('运行中'), 'live strip returns to live after reconnect');
-    evidence.disconnect.reconnected = true;
-    assertEqual(dc.consoleErrors.filter((e) => !/favicon|404/i.test(e)).length, 0, `no console errors in disconnect leg: ${dc.consoleErrors.slice(0, 5).join(' | ')}`);
-  } catch (error) {
-    console.error('DISCONNECT DEBUG body:', (await dc.page.locator('body').innerText().catch(() => '')).slice(0, 1600));
-    await dc.page.screenshot({ path: '/tmp/gate-disconnect-fail.png' }).catch(() => {});
-    throw error;
-  } finally {
-    await dc.context.close();
-    await fixture.close();
-  }
-
-  // ── Idle: no running tasks, recent tasks + local Dock + access entry ───────────────────────
-  const idleState = createState({ joined: true, scenario: 'idle' });
-  const idleFixture = await startFixture(idleState, html);
-  const idle = await newPage(browser, idleFixture.base, { onboarded: true, clock: idleState.at });
-  try {
-    await goto(idle.page, idleFixture.base);
-    await waitFor(() => idle.page.locator('[data-lf-idle="true"]').isVisible(), { label: 'idle stage' });
-    await waitFor(async () => (await idle.page.locator('[data-lf-ops-recent-task]').count()) === 4, { label: 'four recent tasks' });
-    const chip = await idle.page.locator('[data-lf-live-chip]').innerText();
-    assert(chip.includes('空闲 · 无任务运行中'), `idle topbar status: ${chip}`);
-    assertEqual(await idle.page.locator('[data-lf-live-chip]').getAttribute('data-lf-live-tone'), 'idle', 'idle tone');
-    assertEqual(await idle.page.locator('[data-lf-task-chip]').count(), 0, 'idle topbar has no task crumb');
-    assertEqual(await idle.page.locator('[data-lf-stage]').getAttribute('data-lf-stage-mode'), 'idle', 'stage mode idle');
-    assertEqual(await idle.page.locator('[data-lf-ops]').getAttribute('data-lf-ops-state'), 'idle', 'ops idle state');
-    assertEqual(await idle.page.locator('[data-lf-ops-pill="idle"]').innerText(), '空闲', 'ops idle pill');
-    const idleText = await idle.page.locator('[data-lf-idle="true"]').innerText();
-    for (const needle of ['当前没有 AI 任务', '等待 AI 操作', 'AI 全自动执行 · 操作员只读观察', '接入与策略', '查看接入方式']) assert(idleText.includes(needle), `idle stage ${needle}: ${idleText.replace(/\n/g, ' | ').slice(0, 400)}`);
-    const dockText = await idle.page.locator('[data-lf-dock]').innerText();
-    for (const needle of ['本机 Terminal', '本机 Files', '本机 Runs', '本机 Screen']) assert(dockText.includes(needle), `idle Dock ${needle}: ${dockText.replace(/\n/g, ' | ').slice(0, 300)}`);
-    assert((await idle.page.locator('body').innerText()).includes('Dock · 本机工具'), 'idle stage labels the Dock 本机工具');
-    assertEqual(await idle.page.locator('[data-lf-dock]').getAttribute('data-lf-dock-mode'), 'local', 'idle Dock mode local');
-    assertEqual(await idle.page.locator('[data-lf-dock-btn]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-dock-btn')).join(',')), 'local-terminal,local-files,local-runs,local-screen', 'idle Dock: local Terminal/Files/Runs/Screen');
-    assertEqual(await idle.page.locator('[data-lf-dock-btn="run"]').count(), 0, 'no bare 运行 in idle Dock');
-    assert((await idle.page.locator('[data-lf-dock-btn="local-screen"]').getAttribute('aria-label')).includes('只读'), '本机 Screen is read-only');
-    const recent = await idle.page.locator('[data-lf-ops-recent-task]').evaluateAll((els) => els.map((el) => ({ id: el.getAttribute('data-lf-ops-recent-task'), text: (el.textContent ?? '').replace(/\s+/g, ' ').trim() })));
-    assertEqual(recent.map((r) => r.id).join(','), 'task-release,task-verify,task-auto,task-demo', 'idle recent tasks newest first');
-    for (const needle of ['发布前校验', '完成', '19:58:34', 'runs.exec']) assert(recent[0].text.includes(needle), `idle recent #1 ${needle}: ${recent[0].text}`);
-    for (const needle of ['核对 checkout 页面', '完成', '19:58:33', 'browser.eval']) assert(recent[1].text.includes(needle), `idle recent #2 ${needle}: ${recent[1].text}`);
-    for (const needle of ['自动巡检测试', '完成', '19:58:32', 'runs.exec']) assert(recent[2].text.includes(needle), `idle recent #3 ${needle}: ${recent[2].text}`);
-    for (const needle of ['修复 checkout 布局', '已中止', '含 1 次失败', '19:58:31', 'runs.exec']) assert(recent[3].text.includes(needle), `idle recent #4 ${needle}: ${recent[3].text}`);
-    const opsText = await idle.page.locator('[data-lf-ops]').innerText();
-    for (const needle of ['最近任务', '4 条', '查看全部运行记录', 'Runs 只保留运行元数据', '查看接入方式', 'AI 自动执行 · 操作员仅观察 · 当前无需操作']) assert(opsText.includes(needle), `idle sidebar ${needle}: ${opsText.replace(/\n/g, ' | ').slice(0, 400)}`);
-    await assertNoHumanControls(idle.page, idleState, 'idle');
-    await settle(idle.page);
-    await noHorizontalOverflow(idle.page, 'idle 1600x896');
-    await idle.page.screenshot({ path: path.join(evidenceDir, 'workbench-idle-1600x896.png') });
-    evidence.idle = { status: chip, recent: recent.map((r) => r.id), screenshot: 'workbench-idle-1600x896.png' };
-
-    // Idle Dock opens the local tools drawer; 查看接入方式 opens the inline Access page and back.
-    await idle.page.locator('[data-lf-dock-btn="local-runs"]').click();
-    await idle.page.locator('[data-lf-local-tools="true"]').waitFor({ state: 'visible' });
-    await waitFor(async () => (await idle.page.locator('[data-lf-local-tools-body="runs"]').count()) === 1, { label: 'idle Dock opens local Runs' });
-    await idle.page.keyboard.press('Escape');
-    await waitFor(async () => (await idle.page.locator('[data-lf-local-tools="true"]').count()) === 0, { label: 'Esc closes idle local tools' });
-    await idle.page.locator('[data-lf-idle="true"] [data-lf-access-link="true"]').click();
-    await waitFor(() => idle.page.locator('[data-lf-page="access"]').isVisible(), { label: 'idle 查看接入方式 opens Access page' });
-    assertEqual(await idle.page.locator('[data-lf-rail] [aria-current="page"]').getAttribute('data-lf-rail-btn'), 'access', 'Access page marks rail');
-    await idle.page.locator('[data-lf-rail-btn="workbench"]').click();
-    await waitFor(() => idle.page.locator('[data-lf-idle="true"]').isVisible(), { label: 'back to idle workbench' });
-    assertEqual(operatorWriteRequests(idleState).length, 0, 'idle leg: no operator writes');
-    assertEqual(idle.consoleErrors.filter((e) => !/favicon|404/i.test(e)).length, 0, `no console errors in idle leg: ${idle.consoleErrors.slice(0, 5).join(' | ')}`);
-  } catch (error) {
-    console.error('IDLE DEBUG body:', (await idle.page.locator('body').innerText().catch(() => '')).slice(0, 1600));
-    await idle.page.screenshot({ path: '/tmp/gate-idle-fail.png' }).catch(() => {});
-    throw error;
-  } finally {
-    await idle.context.close();
-    await idleFixture.close();
-  }
-  return evidence;
-}
-
-// ── Windows / Dock / window tabs / 窗口总览 / local tools drawer ────────────────────────────────
-async function runLayoutLeg(browser, html, evidenceDir) {
-  const evidence = {};
-  const state = createState({ joined: true, scenario: 'windows' });
-  const fixture = await startFixture(state, html);
-  const { context, page, external, consoleErrors } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
-  try {
-    await goto(page, fixture.base);
-    await waitFor(() => page.locator('[data-lf-desktop="true"]').isVisible(), { label: 'windows desktop' });
-    await waitFor(async () => (await page.locator('[data-lf-window-tab]').count()) === 3, { label: 'three task window tabs (Run/Browser/Terminal)' });
-    await waitFor(async () => (await page.locator('[data-lf-run-tail]').innerText().catch(() => '')).includes('等待跳转 /checkout/success'), { label: 'Run tail in windows task' });
-    await waitFor(async () => (await page.locator('[data-lf-film-item]').count()) === 5, { label: 'windows task film' });
-
-    // Dock lists Run + Browser/Terminal only because this task actually owns those windows.
-    assertEqual(await page.locator('[data-lf-dock]').getAttribute('data-lf-dock-mode'), 'task', 'task Dock mode');
-    assertEqual(await page.locator('[data-lf-dock-btn]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-dock-btn')).join(',')), 'run,browser,terminal,mission', 'task Dock: 运行, Browser, Terminal, 窗口总览 (no local tools)');
-    assertEqual(await page.locator('[data-lf-window-tab]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-window-tab')).join(',')), 'runs,browser,terminal', 'window tabs: Run/Browser/Terminal');
-    assertEqual(await page.locator('[data-lf-window-tab="runs"]').getAttribute('aria-selected'), 'true', 'Run tab selected by default');
-    assertEqual(await page.locator('[data-lf-main-window="runs"]').count(), 1, 'main window defaults to Run');
-    assert((await page.locator('[data-lf-window-title]').innerText()).includes('运行 #5'), 'Run window title');
-    await assertNoHumanControls(page, state, 'windows run');
-
-    // Browser window: the existing read-only browser observation frame, no input controls.
-    await page.locator('[data-lf-dock-btn="browser"]').click();
-    await waitFor(() => page.locator('[data-lf-main-window="browser"]').isVisible(), { label: 'Browser window' });
-    await waitFor(async () => page.evaluate(() => { const img = document.querySelector('[data-lf-main-window="browser"] img'); return img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0; }), { label: 'Browser observation image' });
-    const browserText = await page.locator('[data-lf-main-window="browser"]').innerText();
-    for (const needle of ['只读观察', '浏览器会话', 'localhost:3000/checkout']) assert(browserText.includes(needle), `Browser window ${needle}: ${browserText.replace(/\n/g, ' | ').slice(0, 300)}`);
-    assertEqual(await page.locator('[data-lf-window-tab="browser"]').getAttribute('aria-selected'), 'true', 'Browser tab selected after Dock click');
-    assertEqual(await page.locator('[data-lf-dock-btn="browser"]').getAttribute('aria-pressed'), 'true', 'Browser Dock item pressed');
-    assertEqual(await page.locator('[data-lf-main-window="browser"] input, [data-lf-main-window="browser"] textarea, [data-lf-main-window="browser"] [contenteditable="true"]').count(), 0, 'Browser window has no editable input (read-only observation, no CUA)');
-    await page.screenshot({ path: path.join(evidenceDir, 'layout-browser-1600x896.png') });
-    await assertNoHumanControls(page, state, 'windows browser');
-
-    // Terminal window: the existing read-only terminal observation, no editable input.
-    await page.locator('[data-lf-dock-btn="terminal"]').click();
-    await waitFor(() => page.locator('[data-lf-main-window="terminal"]').isVisible(), { label: 'Terminal window' });
-    await waitFor(async () => (await page.locator('[data-lf-main-window="terminal"]').innerText()).includes('✓ built in 4.20s'), { label: 'Terminal observation text' });
-    const termText = await page.locator('[data-lf-main-window="terminal"]').innerText();
-    for (const needle of ['只读观察', '终端会话 #1', 'npm run build', '✓ built in 4.20s']) assert(termText.includes(needle), `Terminal window ${needle}: ${termText.replace(/\n/g, ' | ').slice(0, 300)}`);
-    assertEqual(await page.locator('[data-lf-window-tab="terminal"]').getAttribute('aria-selected'), 'true', 'Terminal tab selected');
-    assertEqual(await page.locator('[data-lf-main-window="terminal"] input, [data-lf-main-window="terminal"] textarea, [data-lf-main-window="terminal"] [contenteditable="true"]').count(), 0, 'Terminal window has no editable input (read-only observation, no CUA)');
-    await page.screenshot({ path: path.join(evidenceDir, 'layout-terminal-1600x896.png') });
-    await assertNoHumanControls(page, state, 'windows terminal');
-
-    // Window tabs switch views; 窗口总览 lists the three real windows and switches to one.
-    await page.locator('[data-lf-window-tab="runs"]').click();
-    await waitFor(() => page.locator('[data-lf-main-window="runs"]').isVisible(), { label: 'Run tab switches back' });
-    await page.locator('[data-lf-dock-btn="mission"]').click();
-    await page.locator('[data-lf-overview="true"]').waitFor({ state: 'visible' });
-    await waitFor(async () => (await page.locator('[data-lf-overview-card]').count()) === 3, { label: '窗口总览 lists Run/Browser/Terminal' });
-    assertEqual(await page.locator('[data-lf-overview-card]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-overview-card')).join(',')), 'runs,browser,terminal', '窗口总览 cards');
-    const ovText = await page.locator('[data-lf-overview="true"]').innerText();
-    for (const needle of ['窗口总览', '仅视图切换，不影响 AI 任务', '运行 #5', '浏览器会话', '终端会话 #1']) assert(ovText.includes(needle), `窗口总览 ${needle}: ${ovText.replace(/\n/g, ' | ').slice(0, 400)}`);
-    await page.screenshot({ path: path.join(evidenceDir, 'layout-overview-1600x896.png') });
-    await page.locator('[data-lf-overview-card="terminal"]').click();
-    await waitFor(async () => (await page.locator('[data-lf-overview="true"]').count()) === 0, { label: 'overview closes after selecting a card' });
-    await waitFor(() => page.locator('[data-lf-main-window="terminal"]').isVisible(), { label: 'overview card switches to Terminal' });
-    assertEqual(await page.locator('[data-lf-window-tab="terminal"]').getAttribute('aria-selected'), 'true', 'Terminal selected via 窗口总览');
-
-    // Close/minimize are view-only: the window collapses, the task keeps running, no write.
-    await page.locator('[data-lf-window-close="true"]').click();
-    await waitFor(() => page.locator('[data-lf-window-hidden="true"]').isVisible(), { label: 'closed window keeps an honest collapsed placeholder' });
-    const hiddenText = await page.locator('[data-lf-window-hidden="true"]').innerText();
-    assert(hiddenText.includes('窗口已收起') && hiddenText.includes('从窗口标签、运行或窗口总览重新打开'), `collapsed placeholder copy: ${hiddenText}`);
-    assert((await page.locator('[data-lf-stage-caption]').innerText()).includes('直播中'), 'task keeps running after closing a view-only window');
-    await page.locator('[data-lf-dock-btn="terminal"]').click();
-    await waitFor(() => page.locator('[data-lf-main-window="terminal"]').isVisible(), { label: 'Dock reopens the closed Terminal window' });
-    await page.locator('[data-lf-window-min="true"]').click();
-    await waitFor(() => page.locator('[data-lf-window-hidden="true"]').isVisible(), { label: 'minimized window collapses' });
-    await page.locator('[data-lf-window-tab="terminal"]').click();
-    await waitFor(() => page.locator('[data-lf-main-window="terminal"]').isVisible(), { label: 'window tab reopens the minimized Terminal' });
-    await page.locator('[data-lf-window-max="true"]').click();
-    await page.waitForTimeout(200);
-    assert((await page.locator('.dx-win-maxed').count()) >= 0, 'maximize is view-only');
-    await page.locator('[data-lf-window-max="true"]').click();
-    assertEqual(operatorWriteRequests(state).length, 0, 'window controls are view-only (no operator writes)');
-
-    // Local tools drawer: Terminal/Files/Runs/Screen tabs all reachable; Files and Runs read real data.
-    await page.locator('[data-lf-window-tab="runs"]').click();
-    await page.locator('[data-lf-local-tools-open="true"]').click();
-    await page.locator('[data-lf-local-tools="true"]').waitFor({ state: 'visible' });
-    const drawerTabs = await page.locator('[data-lf-local-tools-tab]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-local-tools-tab')).join(','));
-    assertEqual(drawerTabs, 'terminal,files,runs,screen', 'local tools drawer tabs');
-    await page.locator('[data-lf-local-tools-tab="files"]').click();
-    await page.locator('[data-lf-local-tools-body="files"]').waitFor({ state: 'visible' });
-    await waitFor(async () => (await page.locator('[data-lf-local-tools]').innerText()).includes('notes.txt'), { label: 'Files tab reads the fixture workspace' });
-    await page.locator('[data-lf-local-tools-tab="runs"]').click();
-    await page.locator('[data-lf-local-tools-body="runs"]').waitFor({ state: 'visible' });
-    await waitFor(async () => (await page.locator('[data-lf-local-tools]').innerText()).includes('npm'), { label: 'Runs tab lists real run records' });
-    const runsText = await page.locator('[data-lf-local-tools]').innerText();
-    for (const needle of ['npm run lint', 'npm run build', 'npm test -- --run']) assert(runsText.includes(needle), `local Runs tab ${needle}: ${runsText.replace(/\n/g, ' | ').slice(0, 400)}`);
-    assert((await page.locator('[data-lf-local-tools]').innerText()).includes('元数据') || (await page.locator('[data-lf-local-tools]').innerText()).includes('metadata'), 'Runs tab states the metadata-only boundary');
-    await page.locator('[data-lf-local-tools-tab="screen"]').click();
-    await page.locator('[data-lf-local-tools-body="screen"]').waitFor({ state: 'visible' });
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(evidenceDir, 'layout-drawer-1600x896.png') });
-    await page.keyboard.press('Escape');
-    await waitFor(async () => (await page.locator('[data-lf-local-tools="true"]').count()) === 0, { label: 'Esc closes local tools' });
-
-    // Responsive: 1600×896 fits; 1200/980 stay usable without horizontal scroll.
-    await settle(page);
-    await noHorizontalOverflow(page, 'windows 1600x896');
-    await page.screenshot({ path: path.join(evidenceDir, 'layout-windows-1600x896.png') });
-    for (const [width, height, name] of [[1200, 800, 'layout-windows-1200x800.png'], [980, 760, 'layout-windows-980x760.png']]) {
-      await page.setViewportSize({ width, height });
-      await page.waitForTimeout(300);
-      await noHorizontalOverflow(page, `windows ${width}x${height}`, { allowHeight: true });
-      await page.screenshot({ path: path.join(evidenceDir, name) });
-    }
-    await page.setViewportSize({ width: 1600, height: 896 });
-    await page.waitForTimeout(200);
-    assertEqual(await page.locator('[data-lf-rail] [aria-current="page"]').count(), 1, 'one rail aria-current=page in windows task');
-    await assertNoHumanControls(page, state, 'windows end');
-    assertEqual(operatorWriteRequests(state).length, 0, 'windows leg: no operator writes');
-    assertEqual(external.length, 0, `no external requests: ${external.join(',')}`);
-    assertEqual(consoleErrors.filter((e) => !/favicon|404/i.test(e)).length, 0, `no console errors in windows leg: ${consoleErrors.slice(0, 5).join(' | ')}`);
-    evidence.windows = { tabs: ['runs', 'browser', 'terminal'], dock: ['run', 'browser', 'terminal', 'mission'], overviewCards: 3, viewOnly: true };
-  } catch (error) {
-    console.error('LAYOUT DEBUG body:', (await page.locator('body').innerText().catch(() => '')).slice(0, 1600));
-    console.error('LAYOUT DEBUG reqs:', state.requests.slice(-16).map((r) => `${r.method} ${r.path}`).join(' | '));
-    await page.screenshot({ path: '/tmp/gate-layout-fail.png' }).catch(() => {});
-    throw error;
-  } finally {
-    await context.close();
-    await fixture.close();
-  }
-  return evidence;
-}
-
-// ── Access leg: D Chinese Access surface (clients/profile, policy CAS, token lifecycle) ────────
-async function runAccessLeg(browser, html, evidenceDir) {
-  const state = createState({ joined: true, scenario: 'access' });
-  state.policyConflictOnce = true;
-  const fixture = await startFixture(state, html);
-  const { context, page, external, consoleErrors } = await newPage(browser, fixture.base, { onboarded: true, viewport: { width: 1600, height: 896 }, clock: state.at });
-  const evidence = {};
-  try {
-    await goto(page, fixture.base);
-    await waitFor(() => page.locator('[data-lf-desktop="true"]').isVisible(), { label: 'desktop workbench' });
-    await page.click('[data-lf-rail-btn="group"]');
-    await waitFor(() => page.locator('[data-lf-page="group"]').isVisible(), { label: 'Group inline page' });
-    await waitFor(() => page.locator('[data-lf-fleet-overview]').isVisible(), { label: 'group overview page' });
-    assertEqual(await page.locator('[data-lf-page-tab]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-page-tab')).join(',')), 'overview,machines,activity', 'group page tabs');
-    assertEqual(await page.locator('[data-lf-page-tab="overview"]').getAttribute('aria-selected'), 'true', 'group overview tab selected');
-    const groupText = await page.locator('[data-lf-page="group"]').innerText();
-    assert(groupText.includes('通过你的私有网络直连'), 'group page states the read-only group boundary');
-    assert(groupText.includes('Group management') || groupText.includes('群组管理'), 'group page offers group management');
-    await page.screenshot({ path: path.join(evidenceDir, 'group-overview-1600x896.png') });
-    await page.click('[data-lf-page-tab="machines"]');
-    await waitFor(() => page.locator('[data-lf-fleet-machines]').isVisible(), { label: 'group machines page' });
-    await waitFor(() => page.locator('[data-lf-machine-row]').first().isVisible(), { label: 'group machine rows' });
-    assertEqual(await page.locator('[data-lf-page-tab="machines"]').getAttribute('aria-selected'), 'true', 'group machines tab selected');
-    assertEqual(await page.locator('[data-lf-page-tab="overview"]').getAttribute('aria-selected'), 'false', 'overview tab released');
-    await page.screenshot({ path: path.join(evidenceDir, 'group-machines-1600x896.png') });
-
-    // ── 2.2.8 group pages: overview (new cards), machines (invite/cosign/recovery), activity ──
-    // The overview replaced the old DFleet reuse: four real stat cards, member table, pending card,
-    // group info and the recent audit timeline; the pending review action opens the existing panel.
-    await page.click('[data-lf-page-tab="overview"]');
-    await waitFor(async () => await page.locator('[data-lf-group-overview]').isVisible(), { label: 'group overview new body' });
-    await waitFor(async () => (await page.locator('[data-lf-group-stat]').count()) === 4, { label: 'four overview stat cards' });
-    assertEqual(await page.locator('[data-lf-overview-machine]').count(), 3, 'member table lists all three machines');
-    assert((await page.locator('[data-lf-page="group"]').innerText()).includes('只读观察'), 'overview states the read-only boundary');
-    const overviewText = await page.locator('[data-lf-group-overview]').innerText();
-    for (const needle of ['在线机器', '我的角色', '待确认变更', '恢复锚点', '2 / 3', '1 台离线', '管理员', '已配置', '成员机器', '待确认变更', '群组信息', '最近活动', 'home', 'grp-home-7f3a']) {
-      assert(overviewText.includes(needle), `overview text ${JSON.stringify(needle)}`);
-    }
-    assert((await page.locator('[data-lf-group-stat="online"]').innerText()).includes('2 / 3'), 'online stat reads 2 of 3');
-    assert((await page.locator('[data-lf-group-stat="role"]').innerText()).includes('管理员'), 'role stat reads admin');
-    assertEqual(await page.locator('[data-lf-group-pending-count="true"]').first().innerText(), '1', 'pending stat reads one pending change');
-    assert((await page.locator('[data-lf-group-pending-card]').innerText()).includes('LAPTOP-7K2M4Q'), 'pending card names the target');
-    assert((await page.locator('[data-lf-group-pending-card]').innerText()).includes('1 / 2'), 'pending card shows the co-sign progress');
-    assertEqual(await page.locator('[data-lf-group-recent-row]').count(), 4, 'overview shows the bounded recent activity window');
-    assert((await page.locator('[data-lf-group-recent-activity]').innerText()).includes('terminal.write'), 'recent activity names a real tool');
-    assert((await page.locator('[data-lf-group-info]').innerText()).includes('3 台 · 2 位管理员'), 'group info shows three members and two admins');
-    await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(200);
-    await page.screenshot({ path: path.join(evidenceDir, 'group-overview-1600x896.png') });
-
-    // Pending review opens the existing group panel; Escape closes it (never pauses the AI task)
-    // and returns focus to the button that opened it.
-    const pausePostsBeforePanel = state.requests.filter((r) => r.method === 'POST' && r.path.startsWith('/api/local/operator/pause')).length;
-    await page.locator('[data-lf-group-pending-review]').click();
-    await page.locator('[data-lf-group-panel]').waitFor({ state: 'visible' });
-    await page.locator('[data-lf-proposal-row="prop-add-7k2"]').waitFor({ state: 'visible' });
-    assert((await page.locator('[data-lf-proposal-row="prop-add-7k2"]').innerText()).includes('LAPTOP-7K2M4Q'), 'pending review opens the proposals view for the real proposal');
-    await page.keyboard.press('Escape');
-    await waitFor(async () => (await page.locator('[data-lf-group-panel]').count()) === 0, { label: 'Escape closes the group panel' });
-    await waitFor(async () => (await page.evaluate(() => document.activeElement?.getAttribute('data-lf-group-pending-review'))) === 'true', { label: 'group panel returns focus to its trigger' });
-    assertEqual(state.requests.filter((r) => r.method === 'POST' && r.path.startsWith('/api/local/operator/pause')).length, pausePostsBeforePanel, 'Escape in the group panel never pauses the task');
-
-    await page.click('[data-lf-page-tab="machines"]');
-    await waitFor(async () => await page.locator('[data-lf-fleet-machines]').isVisible(), { label: 'group machines page' });
-    await waitFor(async () => await page.locator('[data-lf-machine-row]').first().isVisible(), { label: 'group machine rows' });
-    assertEqual(await page.locator('[data-lf-page-tab="machines"]').getAttribute('aria-selected'), 'true', 'group machines tab selected');
-    assertEqual(await page.locator('[data-lf-page-tab="overview"]').getAttribute('aria-selected'), 'false', 'overview tab released');
-    await waitFor(async () => await page.locator('[data-lf-group-invite-link]').isVisible(), { label: 'live invite link built from the raw code + hints' });
-    assert(await page.locator('[data-lf-group-readonly-banner]').isVisible(), 'machines page states the read-only boundary');
-    assertEqual(await page.locator('[data-lf-machine-row]').count(), 3, 'machines page lists all three machines');
-    const machineText = await page.locator('[data-lf-group-machines]').innerText();
-    for (const needle of ['成员机器', '邀请与加入', '管理员共同确认', '恢复锚点 · 已配置', '离线机器仍保留在群组里', 'LAPTOP-7K2M4Q', 'DESKTOP-9VH92BJ', 'DESKTOP-84T3LIN', '1 / 2', '已配置']) {
-      assert(machineText.includes(needle), `machines text ${JSON.stringify(needle)}`);
-    }
-    assert((await page.locator('[data-lf-group-invite-link]').innerText()).startsWith(`summrise://join?g=${GROUP_ID}&i=inv-live-1&c=7Q4M-2XK9&h=`), 'invite link uses the group, invite id, raw code and hints');
-    assert((await page.locator('[data-lf-group-invite-code]').innerText()).includes('7Q4M-2XK9'), 'invite code is shown from the raw response');
-    await page.locator('[data-lf-group-invite-copy]').click();
-    await waitFor(async () => (await page.evaluate(() => navigator.clipboard.readText())).startsWith('summrise://join?'), { label: 'copy invite link' });
-    assert((await page.locator('[data-lf-group-invite-meta]').innerText()).includes('expires') || (await page.locator('[data-lf-group-invite-meta]').innerText()).includes('过期'), 'invite expiry is shown');
-    await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(200);
-    await page.screenshot({ path: path.join(evidenceDir, 'group-machines-1600x896.png') });
-    assertEqual(state.requests.filter((r) => r.method !== 'GET' && r.path.startsWith('/api/group')).length, 0, 'group pages make no group write on their own');
-
-    // Activity: real audit rows only (6 calls: 5 task, 1 refusal classified as access; 0 group events
-    // until the backend exposes such a source); filters, search, refresh, unreachable notice and
-    // the right-hand explanation all come from the real documents.
-    await page.click('[data-lf-page-tab="activity"]');
-    await waitFor(async () => await page.locator('[data-lf-group-activity]').isVisible(), { label: 'group activity page' });
-    await waitFor(async () => (await page.locator('[data-lf-group-activity-row]').count()) === 6, { label: 'six real audit rows' });
-    const counts = {};
-    for (const key of ['all', 'task', 'group', 'access']) counts[key] = (await page.locator(`[data-lf-group-activity-count="${key}"]`).innerText()).replace(/\D+/g, '');
-    assertEqual(JSON.stringify(counts), JSON.stringify({ all: '6', task: '5', group: '0', access: '1' }), 'activity filter counts come from the classification of the real rows');
-    assert(await page.locator('[data-lf-group-activity-unreachable]').isVisible(), 'partial fanout shows the unreachable member notice');
-    assert((await page.locator('[data-lf-group-activity-unreachable]').innerText()).includes('LAPTOP-7K2M4Q'), 'unreachable notice names the offline member');
-    assert((await page.locator('[data-lf-group-activity-reachable]').innerText()).includes('2 台可达机器'), 'activity states how many members answered');
-    assert((await page.locator('[data-lf-group-activity-explainer]').innerText()).includes('直接调用'), 'activity explains what the group audit covers');
-    assert((await page.locator('[data-lf-group-online-panel]').innerText()).includes('LAPTOP-7K2M4Q'), 'activity online panel names the offline member');
-    const activityText = await page.locator('[data-lf-group-activity]').innerText();
-    for (const needle of ['全部', '任务', '群组', '接入', '调用 terminal.write', '调用 files.list', '调用 runs.exec', '调用 files.read', '调用 browser.open', '已拒绝', '成功', '失败']) {
-      assert(activityText.includes(needle), `activity text ${JSON.stringify(needle)}`);
-    }
-    const activityControls = await page.locator('[data-lf-group-activity] button').evaluateAll((els) => els.map((el) => (el.textContent ?? '').trim()));
-    assert(!activityControls.some((label) => /允许一次|拒绝|暂停|恢复|接管|结束任务/.test(label)), `activity page offers no approval/pause/takeover/end action: ${JSON.stringify(activityControls)}`);
-
-    // Group filter is honestly empty; Access holds the refusal row; Task holds the other five.
-    await page.locator('[data-lf-group-activity-filter="group"]').click();
-    await waitFor(async () => await page.locator('[data-lf-group-activity-no-match]').isVisible(), { label: 'group filter no-match state' });
-    assert((await page.locator('[data-lf-group-activity-no-match]').innerText()).includes('没有匹配的活动'), 'no-match state explains the empty filter');
-    assertEqual(await page.locator('[data-lf-group-activity-row]').count(), 0, 'no rows are invented for the group filter');
-    await page.locator('[data-lf-group-activity-filter="access"]').click();
-    await waitFor(async () => (await page.locator('[data-lf-group-activity-row]').count()) === 1, { label: 'access filter holds the refusal row' });
-    assert((await page.locator('[data-lf-group-activity-row]').innerText()).includes('runs.exec'), 'access row is the refused runs.exec call');
-    assert((await page.locator('[data-lf-group-activity-row]').innerText()).includes('已拒绝'), 'access row states the refusal');
-    await page.locator('[data-lf-group-activity-filter="task"]').click();
-    await waitFor(async () => (await page.locator('[data-lf-group-activity-row]').count()) === 5, { label: 'task filter holds five rows' });
-    await page.locator('[data-lf-group-activity-filter="all"]').click();
-    await waitFor(async () => (await page.locator('[data-lf-group-activity-row]').count()) === 6, { label: 'all filter restores six rows' });
-    await page.fill('[data-lf-group-activity-search="true"]', 'files');
-    await waitFor(async () => (await page.locator('[data-lf-group-activity-row]').count()) === 2, { label: 'search narrows to the two files calls' });
-    await page.fill('[data-lf-group-activity-search="true"]', 'no-such-activity');
-    await waitFor(async () => await page.locator('[data-lf-group-activity-no-match]').isVisible(), { label: 'no-match state' });
-    await page.locator('[data-lf-group-activity-clear="true"]').click();
-    await waitFor(async () => (await page.locator('[data-lf-group-activity-row]').count()) === 6, { label: 'clear restores six rows' });
-    const auditBefore = await count(state, 'GET', '/api/group/audit');
-    await page.locator('[data-lf-group-activity-refresh="true"]').click();
-    await waitFor(async () => (await count(state, 'GET', '/api/group/audit')) > auditBefore, { label: 'refresh re-reads the audit' });
-    await waitFor(async () => (await page.locator('[data-lf-group-activity-row]').count()) === 6, { label: 'refreshed activity still shows six rows' });
-    await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(200);
-    await page.screenshot({ path: path.join(evidenceDir, 'group-activity-1600x896.png') });
-    evidence.groupPages = { overviewStats: 4, machines: 3, inviteLink: 'summrise://join?…', auditRows: 6, filters: counts, unreachable: 'LAPTOP-7K2M4Q' };
-
-    // Group activity at compact widths, no overflow, and 40px touch targets at 390.
-    for (const [width, height, name] of [[1200, 800, 'group-activity-1200x800.png'], [760, 900, 'group-activity-760x900.png'], [390, 844, 'group-activity-390x844.png']]) {
-      await page.setViewportSize({ width, height });
-      await page.waitForTimeout(300);
-      const overflow = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth - window.innerWidth, body: document.body.scrollWidth - window.innerWidth }));
-      assert(overflow.doc <= 1 && overflow.body <= 1, `no group activity overflow at ${width}: ${JSON.stringify(overflow)}`);
-      await page.screenshot({ path: path.join(evidenceDir, name) });
-      if (width === 390) {
-        const touch = await page.evaluate(() => [...document.querySelectorAll('[data-lf-page="group"] button')].map((el) => {
-          const r = el.getBoundingClientRect();
-          return { label: (el.textContent ?? el.getAttribute('aria-label') ?? '').trim().slice(0, 24), w: Math.round(r.width), h: Math.round(r.height), visible: r.width > 0 && r.height > 0 };
-        }).filter((row) => row.visible));
-        const tooShort = touch.filter((row) => row.h < 39.5 || row.w < 39.5);
-        assertEqual(tooShort.length, 0, `every visible group control is a 40px touch target at 390: ${JSON.stringify(tooShort.slice(0, 8))}`);
-        evidence.touchGroup = { controls: touch.length, minHeight: Math.min(...touch.map((row) => row.h)) };
-      }
-    }
-    await page.setViewportSize({ width: 1600, height: 896 });
-    await page.waitForTimeout(200);
-
-    await page.locator('[data-lf-rail-btn="access"]').click();
-    await waitFor(() => page.locator('[data-lf-page="access"]').isVisible(), { label: 'Access inline page' });
-    await waitFor(() => page.locator('[data-lf-access-page]').isVisible(), { label: 'D Access page' });
-    assertEqual(await page.locator('[data-lf-rail] [aria-current="page"]').getAttribute('data-lf-rail-btn'), 'access', 'rail marks Access');
-    await waitFor(() => page.locator('[data-lf-policy-tool="terminal.write"]').isVisible(), { label: 'policy editor' });
-    await waitFor(() => page.locator('[data-lf-client-row="install"]').isVisible(), { label: 'client list' });
-    await waitFor(() => page.locator('[data-lf-token-row="tok1"]').isVisible(), { label: 'fleet token list' });
-
-    // 1) Chinese D chrome, endpoints, pending linkage and honest fallback note.
-    const text = await page.locator('[data-lf-access]').innerText();
-    // The page shell owns the h1/description (接入与策略); DAccess draws the cards below it.
-    const pageText = await page.locator('[data-lf-page="access"]').innerText();
-    assert(pageText.includes('接入与策略'), 'Access page title');
-    assert((await page.locator('[data-lf-page="access"]').getByRole('heading', { name: '接入与策略', level: 1 }).count()) === 1, 'one Access h1');
-    for (const needle of ['接入端点', 'AI 客户端', '确认策略', '等待确认与历史', '令牌', '仅本机页面可修改', 'AI 无法读取或更改', 'DeepSeek Harness 0.4.0', 'laptop-agent', '核心 core（默认）', '完整 full（按凭据开启）', '只读工具永不询问', 'txn.*']) {
-      assert(text.includes(needle), `Access text ${JSON.stringify(needle)}`);
-    }
-    for (const needle of [fixture.base + '/mcp', fixture.base + '/mcp/all', '/api/local/mcp', '/api/group/mcp', '/tmp/gate/token']) {
-      assert(text.includes(needle), `Access endpoint ${JSON.stringify(needle)}`);
-    }
-    assert(!text.includes('txn.begin'), 'txn.* is never shown on the page');
-    assertEqual(await page.locator('[data-lf-access-pending-count]').getAttribute('data-lf-access-pending-count'), '1', 'Access pending count matches the topbar/sidebar pending approval');
-    assert(await page.locator('[data-lf-access-pending="apr_1"]').isVisible(), 'pending approval row shown');
-    assert(await page.locator('[data-lf-policy-fallback]').isVisible(), 'corrupt-fallback note shown when the policy reports defaults');
-    // 2.2.8 page-mode status strip + copy-all endpoints (real clipboard in this browser context).
-    const strip = await page.locator('[data-lf-access-strip]').innerText();
-    for (const needle of ['接入与策略', 'Local', '本机角色', '管理员', '仅本机页面可修改']) assert(strip.includes(needle), `access status strip ${JSON.stringify(needle)}: ${strip.slice(0, 240)}`);
-    assertEqual(await page.locator('[data-lf-access-role="true"]').count(), 1, 'status strip carries the joined role');
-    assert(await page.locator('[data-lf-copy="mcp-local"]').isVisible(), 'per-endpoint copy for local MCP');
-    assert(await page.locator('[data-lf-copy="mcp-page"]').isVisible(), 'per-endpoint copy for the page bridge');
-    await page.locator('[data-lf-access-copy-all="true"]').click();
-    await waitFor(async () => (await page.locator('[data-lf-copy-live="true"]').innerText()).includes('已复制到剪贴板'), { label: 'copy-all live status' });
-    const copiedAll = await page.evaluate(() => navigator.clipboard.readText());
-    for (const needle of [`${fixture.base}/mcp`, `${fixture.base}/mcp/all`, '/api/local/mcp', '/api/group/mcp']) assert(copiedAll.includes(needle), `copy-all wrote ${JSON.stringify(needle)}: ${copiedAll.slice(0, 240)}`);
-    await page.locator('[data-lf-copy="mcp-page"]').click();
-    await waitFor(async () => (await page.evaluate(() => navigator.clipboard.readText())).includes('/api/local/mcp'), { label: 'single endpoint copy' });
-    await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(200);
-    await page.screenshot({ path: path.join(evidenceDir, 'access-page-1600x896.png') });
-    assert(await page.locator('[data-lf-page-back]').isVisible(), 'Access page back action visible');
-    assertEqual(await count(state, 'GET', '/api/local/clients'), 1, 'one clients read on open');
-    assertEqual(await count(state, 'GET', '/api/local/approvals/policy'), 1, 'one policy read on open');
-    assertEqual(await count(state, 'GET', '/api/group/tokens'), 1, 'one token read on open');
-    assertEqual(await count(state, 'GET', '/api/local/approvals'), 2, 'one access approvals read (plus the task selection read)');
-
-    // 2) Per-credential tools profile switch (core -> full), no txn.* visible.
-    await page.click('[data-lf-client-profile-btn="install:full"]');
-    await waitFor(() => state.clients[0].tools_profile === 'full', { label: 'profile switch stored' });
-    await waitFor(() => page.locator('[data-lf-profile-notice]').isVisible(), { label: 'profile notice' });
-    assert((await page.locator('[data-lf-client-row="install"]').innerText()).includes('已连接'), 'client row keeps connected state');
-    assertEqual(state.profileSwitches, 1, 'one profile switch POST');
-    assert((await page.locator('[data-lf-profile-notice]').innerText()).includes('完整 full'), 'profile notice names full');
-
-    // 3) Policy CAS: first save conflicts (409), draft kept, reload, save again.
-    await page.uncheck('[data-lf-policy-tool="runs.exec"] input');
-    await page.check('[data-lf-policy-browser="ask"] input');
-    await page.click('[data-lf-policy-save]');
-    await waitFor(() => page.locator('[data-lf-policy-conflict]').isVisible(), { label: 'policy conflict banner' });
-    const conflictText = await page.locator('[data-lf-policy-conflict]').innerText();
-    assert(conflictText.includes('策略冲突'), `conflict banner: ${conflictText}`);
-    assert(conflictText.includes('3'), `conflict names server revision 3: ${conflictText}`);
-    assertEqual(await page.locator('[data-lf-policy-tool="runs.exec"] input').isChecked(), false, 'draft kept across conflict');
-    assertEqual(await page.locator('[data-lf-policy-tool="host.restart"] input').isChecked(), true, 'draft keeps other checks');
-    await page.click('[data-lf-policy-reload]');
-    await waitFor(async () => (await page.locator('[data-lf-policy-conflict]').count()) === 0, { label: 'conflict cleared after reload' });
-    await waitFor(async () => (await page.locator('[data-lf-policy-revision]').innerText()).includes('修订 3'), { label: 'reloaded policy revision 3' });
-    assertEqual(await page.locator('[data-lf-policy-tool="runs.exec"] input').isChecked(), true, 'reload replaces draft with server policy');
-    assertEqual(await count(state, 'GET', '/api/local/approvals/policy'), 2, 'one reload read after conflict');
-    await page.uncheck('[data-lf-policy-tool="runs.exec"] input');
-    await page.check('[data-lf-policy-browser="ask"] input');
-    await page.click('[data-lf-policy-save]');
-    await waitFor(() => state.policy.revision === 4, { label: 'default policy saved at revision 4' });
-    await waitFor(async () => (await page.locator('[data-lf-policy-notice]').innerText()).includes('修订 4'), { label: 'save notice revision 4' });
-    assertEqual(state.policy.default.browser_actions, 'ask', 'browser action class saved as ask');
-    assertEqual(JSON.stringify(state.policy.default.ask_tools), JSON.stringify(['terminal.write', 'files.write', 'files.mkdir', 'host.restart']), 'runs.exec removed from ask tools');
-    assertEqual(state.policy.fallback, false, 'save rewrote a corrupt policy file');
-    await waitFor(async () => (await page.locator('[data-lf-policy-fallback]').count()) === 0, { label: 'fallback note cleared after save' });
-
-    // 4) Per-credential override keyed by the verified credential, not clientInfo.
-    await page.click('[data-lf-policy-scope="token:tok1"]');
-    await waitFor(() => page.locator('[data-lf-policy-override-toggle] input').isChecked(), { label: 'existing override detected' });
-    await waitFor(async () => (await page.locator('[data-lf-policy-browser="allow"] input').isChecked()) === true, { label: 'override draft starts from its stored scope' });
-    await page.check('[data-lf-policy-browser="ask"] input');
-    await page.click('[data-lf-policy-save]');
-    await waitFor(() => state.policy.revision === 5, { label: 'override saved at revision 5' });
-    assertEqual(state.policy.clients['token:tok1'].browser_actions, 'ask', 'per-credential override saved under token:tok1');
-    assertEqual(await count(state, 'POST', '/api/local/approvals/policy'), 3, 'three policy POSTs (conflict, default, override)');
-
-    // 5) Token lifecycle: mint with explicit machines + reveal once, revoke, rotate epoch.
-    await page.fill('[data-lf-token-name]', 'gate-agent');
-    await page.click(`[data-lf-token-device="${DEVICE_ID}"] input`);
-    await page.click('[data-lf-token-allow-destructive] input');
-    await page.click('[data-lf-token-mint-submit]');
-    await waitFor(() => page.locator('[data-lf-token-reveal]').isVisible(), { label: 'token reveal' });
-    const revealText = await page.locator('[data-lf-token-reveal]').innerText();
-    assert(revealText.includes('fleet-token-tok2-secret'), `revealed token: ${revealText}`);
-    assert(revealText.includes('只显示这一次'), 'reveal is one-time');
-    await page.click('[data-lf-token-reveal-close]');
-    await waitFor(() => page.locator('[data-lf-token-row="tok2"]').isVisible(), { label: 'new token row' });
-    const minted = state.tokens.find((token) => token.id === 'tok2');
-    assertEqual(minted?.name, 'gate-agent', 'minted token name');
-    assertEqual(JSON.stringify(minted?.device_ids), JSON.stringify([DEVICE_ID]), 'minted token explicit scope');
-    assertEqual(minted?.allow_destructive, true, 'minted token destructive consent');
-    await page.click('[data-lf-token-revoke="tok2"]');
-    await page.click('[data-lf-token-confirm-revoke]');
-    await waitFor(() => state.tokens.find((token) => token.id === 'tok2')?.revoked === true, { label: 'token revoked' });
-    await waitFor(() => page.locator('[data-lf-token-notice]').isVisible(), { label: 'revoke notice' });
-    await page.click('[data-lf-token-rotate]');
-    await page.click('[data-lf-token-rotate-confirm]');
-    await waitFor(() => count(state, 'POST', '/api/group/epoch/bump') === 1, { label: 'epoch rotation' });
-    await waitFor(async () => (await page.locator('[data-lf-token-notice]').innerText()).includes('令牌世代已推进'), { label: 'rotation notice' });
-    assertEqual(await page.locator('[data-lf-token-epoch]').innerText(), '7', 'current token epoch shown');
-
-    // 6) No polling, no cookies, no external requests, no console errors beyond the expected 409.
-    await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(300);
-    await page.evaluate(() => {
-      const body = document.querySelector('.d-sheet-body');
-      if (body instanceof HTMLElement) body.scrollTop = 0;
-    });
-    await page.waitForTimeout(200);
-    await page.screenshot({ path: path.join(evidenceDir, 'access-1600x896.png') });
-    await page.locator('[data-lf-access-section="policy"]').scrollIntoViewIfNeeded();
-    await page.waitForTimeout(200);
-    // A2: the fixture default has non-empty ask_tools; the page has no approval card, so the
-    // Access page must warn that such calls fail fast with approval_unavailable.
-    assertEqual(await page.locator('[data-lf-policy-approval-unavailable]').count(), 1, 'Access warns that this workbench cannot decide ask-policy calls');
-    const approvalWarning = await page.locator('[data-lf-policy-approval-unavailable]').innerText();
-    assert(approvalWarning.includes('approval_unavailable'), 'Access warning names approval_unavailable');
-    await page.screenshot({ path: path.join(evidenceDir, 'access-policy-1600x896.png') });
-    await page.locator('[data-lf-access-section="tokens"]').scrollIntoViewIfNeeded();
-    await page.waitForTimeout(200);
-    await page.screenshot({ path: path.join(evidenceDir, 'access-tokens-1600x896.png') });
-    const idleAt = state.requests.length;
-    await page.waitForTimeout(1300);
-    assertEqual(state.requests.length, idleAt, 'no requests while Access is idle');
-    assertEqual(await count(state, 'GET', '/api/local/approvals/policy'), 2, 'policy read only on open + conflict reload');
-    assertEqual(await count(state, 'GET', '/api/local/clients'), 1, 'clients read once');
-    assertEqual(await count(state, 'GET', '/api/group/tokens'), 4, 'token list read on open + after mint, revoke and rotate');
-    assertEqual(state.cookies.length, 0, 'no cookies');
-    // 2.2.8 header refresh: re-reads the Access-owned documents and keeps the page usable.
-    const refreshBefore = {
-      clients: await count(state, 'GET', '/api/local/clients'),
-      policy: await count(state, 'GET', '/api/local/approvals/policy'),
-      tokens: await count(state, 'GET', '/api/group/tokens'),
-      approvals: await count(state, 'GET', '/api/local/approvals')
-    };
-    await page.locator('[data-lf-page-refresh="true"]').click();
-    await waitFor(async () => (await count(state, 'GET', '/api/local/clients')) === refreshBefore.clients + 1, { label: 'refresh re-reads clients' });
-    await waitFor(async () => (await count(state, 'GET', '/api/local/approvals/policy')) === refreshBefore.policy + 1, { label: 'refresh re-reads policy' });
-    await waitFor(async () => (await count(state, 'GET', '/api/group/tokens')) === refreshBefore.tokens + 1, { label: 'refresh re-reads tokens' });
-    await waitFor(async () => (await count(state, 'GET', '/api/local/approvals')) === refreshBefore.approvals + 1, { label: 'refresh re-reads approvals' });
-    assert(await page.locator('[data-lf-access-strip]').isVisible(), 'status strip remains after refresh');
-    await waitFor(async () => (await page.locator('[data-lf-access-busy]').getAttribute('data-lf-access-busy')) === 'false', { label: 'refresh finishes' });
-    assertEqual(await page.locator('[data-lf-access-busy-indicator]').count(), 0, 'refresh busy indicator cleared');
-    evidence.refresh = { clients: refreshBefore.clients + 1, policy: refreshBefore.policy + 1, tokens: refreshBefore.tokens + 1 };
-
-    assertEqual(external.length, 0, `no external requests: ${external.join(',')}`);
-    assertEqual(consoleErrors.filter((e) => !/favicon|404|409/i.test(e)).length, 0, `no console errors: ${consoleErrors.slice(0, 5).join(' | ')}`);
-    evidence.text = { endpoints: 4, clients: state.clients.length, pendingLinkage: 1, copiedAll: true };
-    evidence.policy = { revision: state.policy.revision, browserActions: state.policy.default.browser_actions, askTools: state.policy.default.ask_tools, override: state.policy.clients['token:tok1'] };
-    evidence.tokens = state.tokens.map((token) => ({ id: token.id, name: token.name, revoked: token.revoked }));
-    evidence.profileSwitches = state.profileSwitches;
-    evidence.requests = state.requests.length;
-    evidence.consoleErrors = consoleErrors;
-
-    // 7) Compact breakpoints: no horizontal overflow; 390 keeps 40px touch targets.
-    for (const [width, height, name] of [[1200, 800, 'access-1200x800.png'], [760, 900, 'access-760x900.png'], [390, 844, 'access-390x844.png']]) {
-      await page.setViewportSize({ width, height });
-      await page.waitForTimeout(300);
-      const overflow = await page.evaluate(() => ({
-        doc: document.documentElement.scrollWidth - window.innerWidth,
-        body: document.body.scrollWidth - window.innerWidth
-      }));
-      assert(overflow.doc <= 1 && overflow.body <= 1, `no horizontal overflow at ${width}: ${JSON.stringify(overflow)}`);
-      await page.screenshot({ path: path.join(evidenceDir, name) });
-      if (width === 390) {
-        const touch = await page.evaluate(() => [...document.querySelectorAll('[data-lf-access] button, [data-lf-access] input:not([type="hidden"]), [data-lf-access] select')].map((el) => {
-          // A native checkbox/radio is a 13–16px glyph inside a label; the label is the touch target.
-          const target = (el.matches('input[type="checkbox"], input[type="radio"]') && el.closest('label')) || el;
-          const r = target.getBoundingClientRect();
-          return { label: (target.textContent ?? target.getAttribute('aria-label') ?? el.getAttribute('aria-label') ?? '').trim().slice(0, 24), tag: el.tagName, type: el.getAttribute('type'), w: Math.round(r.width), h: Math.round(r.height), visible: r.width > 0 && r.height > 0 };
-        }).filter((row) => row.visible));
-        const tooShort = touch.filter((row) => row.h < 39.5 || row.w < 39.5);
-        assertEqual(tooShort.length, 0, `every visible Access control is a 40px touch target at 390: ${JSON.stringify(tooShort.slice(0, 8))}`);
-        evidence.touchAccess = { controls: touch.length, minHeight: Math.min(...touch.map((row) => row.h)) };
-      }
-    }
-    evidence.breakpoints = { '1200x800': 'no-overflow', '760x900': 'no-overflow', '390x844': 'no-overflow' };
-    return evidence;
-  } catch (error) {
-    console.error('ACCESS DEBUG body:', (await page.locator('body').innerText().catch(() => '')).slice(0, 1200));
-    console.error('ACCESS DEBUG console:', consoleErrors.slice(0, 8).join(' | '));
-    console.error('ACCESS DEBUG reqs:', state.requests.slice(-16).map((r) => `${r.method} ${r.path} ${r.status}`).join(' | '));
-    await page.screenshot({ path: '/tmp/gate-access-fail.png' }).catch(() => {});
-    throw error;
-  } finally {
-    await context.close();
-    await fixture.close();
-  }
-}
-
-// ── Remote leg: read-only remote machine tasks/observe, no local task controls ────────────────
-async function runRemoteLeg(browser, html, evidenceDir) {
-  const state = createState({ joined: true, role: 'member' });
-  const fixture = await startFixture(state, html);
-  const { context, page, external, consoleErrors } = await newPage(browser, fixture.base, { onboarded: true, viewport: { width: 1600, height: 896 }, clock: state.at });
-  const evidence = {};
-  try {
-    await goto(page, fixture.base);
-    await waitFor(() => page.locator('[data-lf-desktop="true"]').isVisible(), { label: 'local desktop before switching' });
-    const remoteKey = OTHER_ID.slice(0, 12);
-    await page.selectOption('[data-lf-machine-selector]', remoteKey);
-    await waitFor(() => page.evaluate((key) => window.location.hash.includes(key), remoteKey), { label: 'remote machine route' });
-    await waitFor(() => page.locator('[data-lf-task-chip]').isVisible(), { label: 'remote task selected from pushed summaries' });
-    await waitFor(async () => (await page.locator('[data-lf-live-chip]').innerText().catch(() => '')).includes('只读观察'), { label: 'remote read-only topbar status' });
-    await waitFor(() => page.locator('[data-lf-main-window]').isVisible(), { label: 'remote stage main window' });
-
-    // Remote read-only state is stated in words, and the local controls are absent.
-    const liveChip = await page.locator('[data-lf-live-chip]').innerText();
-    assert(liveChip.includes('只读观察') && liveChip.includes('1 个任务运行中'), `remote topbar status is read-only: ${liveChip}`);
-    assertEqual(await page.locator('[data-lf-rail] [aria-current="page"]').getAttribute('data-lf-rail-btn'), 'workbench', 'remote keeps AI workbench rail current');
-    assert((await page.locator('[data-lf-task-chip]').innerText()).includes('巡检远程机器'), 'task chip names remote task');
-    assert((await page.locator('[data-lf-machine-text]').innerText()).includes('DESKTOP-9VH92BJ'), 'machine breadcrumb names remote machine');
-    assert((await page.locator('[data-lf-ops]').innerText()).includes('巡检远程机器'), 'ops sidebar names the remote task');
-    assertEqual(await page.locator('[data-lf-local-tools-open]').count(), 0, 'no local tools button on a remote machine');
-    for (const missing of ['[data-lf-local-tools-open]', '[data-lf-pause]', '[data-lf-approval]', '[data-lf-approval-allow]', '[data-lf-approval-deny]', '[data-lf-takeover]', '[data-lf-handback]', '[data-lf-end-task]', '[data-lf-cancel-call]']) {
-      assertEqual(await page.locator(missing).count(), 0, `remote: absent ${missing}`);
-    }
-    const dockButtons = await page.locator('[data-lf-dock-btn]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-dock-btn')));
-    assertEqual(dockButtons.join(','), 'run,browser,terminal,mission', 'remote task Dock: Run + observed Browser/Terminal + 窗口总览 (no local tools)');
-    const defaultWin = await page.locator('[data-lf-main-window]').getAttribute('data-lf-main-window');
-    // Remote observation windows: browser frame + terminal text, both read-only (no CUA input).
-    await page.locator('[data-lf-dock-btn="browser"]').click();
-    await waitFor(() => page.locator('[data-lf-main-window="browser"]').isVisible(), { label: 'remote Browser window' });
-    await waitFor(() => page.evaluate(() => { const img = document.querySelector('[data-lf-main-window="browser"] img'); return img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0; }), { label: 'remote browser observation frame' });
-    const browserText = await page.locator('[data-lf-main-window="browser"]').innerText();
-    for (const needle of ['只读观察', '浏览器会话', 'localhost:3000/dashboard']) assert(browserText.includes(needle), `remote Browser ${needle}: ${browserText.replace(/\n/g, ' | ').slice(0, 300)}`);
-    assertEqual(await page.locator('[data-lf-main-window="browser"] input, [data-lf-main-window="browser"] textarea, [data-lf-main-window="browser"] [contenteditable="true"]').count(), 0, 'remote Browser window has no editable input');
-    await settle(page);
-    await page.screenshot({ path: path.join(evidenceDir, 'remote-readonly-1600x896.png') });
-
-    await page.locator('[data-lf-dock-btn="terminal"]').click();
-    await waitFor(() => page.locator('[data-lf-main-window="terminal"]').isVisible(), { label: 'remote Terminal window' });
-    await waitFor(async () => (await page.locator('[data-lf-main-window="terminal"]').innerText()).includes('git status'), { label: 'remote terminal observation text' });
-    const termText = await page.locator('[data-lf-main-window="terminal"]').innerText();
-    for (const needle of ['只读观察', '终端会话 #1', 'git status', 'working tree clean', 'npm test']) assert(termText.includes(needle), `remote Terminal ${needle}: ${termText.replace(/\n/g, ' | ').slice(0, 300)}`);
-    assertEqual(await page.locator('[data-lf-main-window="terminal"] input, [data-lf-main-window="terminal"] textarea, [data-lf-main-window="terminal"] [contenteditable="true"]').count(), 0, 'remote Terminal window has no editable input');
-    await page.screenshot({ path: path.join(evidenceDir, 'remote-terminal-1600x896.png') });
-    await assertNoHumanControls(page, state, 'remote');
-
-    // Streams: discovery + task over the group observe route; no polling, no group/tasks read on
-    // the happy path (pushed summaries), and the local observe streams close after switching.
-    assertEqual(await count(state, 'GET', '/api/group/observe'), 2, 'group observe stream: one discovery + one task');
-    assertEqual(await count(state, 'GET', '/api/group/tasks'), 0, 'pushed discovery needs no bounded tasks read');
-    assertEqual(await count(state, 'GET', '/api/local/tasks'), 1, 'local tasks list read once at boot');
-    assertEqual(await count(state, 'GET', '/events'), 1, 'one /events stream');
-    await waitFor(() => state.observeOpen === 0, { label: 'local observe streams closed after switching to the remote machine' });
-    await page.waitForTimeout(1200); // let the fixture's one-shot local call events settle
-    const quietAt = state.requests.length;
-    await page.waitForTimeout(1300);
-    assertEqual(state.requests.length, quietAt, 'no requests while watching a remote task');
-    assertEqual(state.cookies.length, 0, 'no cookies');
-    assertEqual(external.length, 0, `no external requests: ${external.join(',')}`);
-    assertEqual(consoleErrors.filter((e) => !/favicon|404/i.test(e)).length, 0, `no console errors: ${consoleErrors.slice(0, 5).join(' | ')}`);
-    evidence.remote = { machine: 'DESKTOP-9VH92BJ', task: 'task-remote-1', observeStreams: 2, groupTasksReads: 0, defaultWindow: defaultWin, dock: dockButtons, requests: state.requests.length };
-    evidence.consoleErrors = consoleErrors;
-
-    for (const [width, height, name] of [[1200, 800, 'remote-readonly-1200x800.png'], [760, 900, 'remote-readonly-760x900.png']]) {
-      await page.setViewportSize({ width, height });
-      await page.waitForTimeout(300);
-      const overflow = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth - window.innerWidth, body: document.body.scrollWidth - window.innerWidth }));
-      assert(overflow.doc <= 1 && overflow.body <= 1, `no horizontal overflow at ${width}: ${JSON.stringify(overflow)}`);
-      await page.screenshot({ path: path.join(evidenceDir, name) });
-    }
-    evidence.breakpoints = { '1200x800': 'no-overflow', '760x900': 'no-overflow' };
-
-    // 本机 on a remote machine: a read-only notice only — no catalogue, no actions, no reads.
-    await page.setViewportSize({ width: 1600, height: 896 });
-    await page.waitForTimeout(250);
-    const apiCount = () => state.requests.filter((r) => r.path.startsWith('/api/') || r.path === '/events' || r.path === '/session').length;
-    const beforeMachine = apiCount();
-    const beforeMachineAll = state.requests.length;
-    await page.locator('[data-lf-rail-btn="machine"]').click();
-    await page.locator('[data-lf-page="machine"]').waitFor({ state: 'visible' });
-    await page.locator('[data-lf-machine-remote-notice]').waitFor({ state: 'visible' });
-    assertEqual(await page.locator('[data-lf-page-tab="tools"]').getAttribute('aria-selected'), 'true', 'remote 本机 · 工具 tab selected');
-    assertEqual(await page.locator('[data-lf-machine-tools]').count(), 0, 'no local tool catalogue on a remote machine');
-    assertEqual(await page.locator('[data-lf-machine-system]').count(), 0, 'no local system actions on a remote machine');
-    const remotePageText = await page.locator('[data-lf-page="machine"]').innerText();
-    assert(remotePageText.includes('只读') && remotePageText.includes('DESKTOP-9VH92BJ'), 'remote page explains the read-only boundary');
-    await page.waitForTimeout(250);
-    assertEqual(apiCount(), beforeMachine, `remote 本机 page makes no API requests: ${state.requests.slice(beforeMachineAll).map((r) => `${r.method} ${r.path}`).join(' | ')}`);
-    await page.screenshot({ path: path.join(evidenceDir, 'remote-machine-readonly-1600x896.png') });
-    await page.locator('[data-lf-page-tab="machine"]').click();
-    await page.locator('[data-lf-machine-remote-notice]').waitFor({ state: 'visible' });
-    assertEqual(await page.locator('[data-lf-machine-remote-notice]').count(), 1, 'remote 本机 · 机器 shows the same read-only notice');
-    assertEqual(apiCount(), beforeMachine, 'switching remote machine tabs makes no API requests');
-    for (const [width, height, name] of [[1200, 800, 'remote-machine-1200x800.png'], [760, 900, 'remote-machine-760x900.png']]) {
-      await page.setViewportSize({ width, height });
-      await page.waitForTimeout(250);
-      const overflow = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth - window.innerWidth, body: document.body.scrollWidth - window.innerWidth }));
-      assert(overflow.doc <= 1 && overflow.body <= 1, `no remote 本机 overflow at ${width}: ${JSON.stringify(overflow)}`);
-      await page.screenshot({ path: path.join(evidenceDir, name) });
-    }
-    evidence.remoteMachine = { readOnly: true, requests: 0 };
-    return evidence;
-  } catch (error) {
-    console.error('REMOTE DEBUG body:', (await page.locator('body').innerText().catch(() => '')).slice(0, 1400));
-    console.error('REMOTE DEBUG console:', consoleErrors.slice(0, 8).join(' | '));
-    console.error('REMOTE DEBUG reqs:', state.requests.slice(-20).map((r) => `${r.method} ${r.path} ${r.status}`).join(' | '));
-    await page.screenshot({ path: '/tmp/gate-remote-fail.png' }).catch(() => {});
-    throw error;
-  } finally {
-    await context.close();
-    await fixture.close();
-  }
-}
-
-// English is the default language and 中/EN switches and persists. Covers onboarding (default
-// English, no stored locale), the idle desktop, both switch directions across reloads, and the
-// live AI workbench/Mission Control in English (no Chinese chrome except the 中文 switch).
-async function runEnLeg(browser, html, evidenceDir) {
-  const evidence = {};
-  // ── Part 1: default English onboarding + idle, 中/EN switch persists both ways ──────────────
-  const state = createState({ joined: false });
-  const fixture = await startFixture(state, html);
-  const first = await newPage(browser, fixture.base, { onboarded: false, locale: null, clock: state.at });
-  try {
-    await goto(first.page, fixture.base);
-    await waitFor(() => first.page.locator('[data-lf-onboarding]').isVisible(), { label: 'onboarding (default English)' });
-    const onboarding = await first.page.locator('body').innerText();
-    for (const choice of ['Use this machine only', 'Create a group', 'Join a group']) assert(onboarding.includes(choice), `English onboarding choice ${choice}`);
-    assert(!/[\u4e00-\u9fff]/.test(onboarding.replace(/中文/g, '')), `default onboarding must be English (only the 中文 switch is Chinese): ${onboarding.slice(0, 400)}`);
-    await first.page.screenshot({ path: path.join(evidenceDir, 'en-onboarding-1600x896.png') });
-    await first.page.getByRole('button', { name: /Use this machine only/ }).click();
-    await waitFor(() => first.page.locator('[data-lf-idle="true"]').isVisible(), { label: 'idle desktop (English)' });
-    const idle = await first.page.locator('body').innerText();
-    for (const needle of ['No AI task', 'Waiting for AI operations', 'View access', 'Local Terminal', 'Local Files', 'Local Runs', 'Local Screen', 'AI runs automatically · operator observes read-only']) assert(idle.includes(needle), `English idle copy ${needle}: ${idle.replace(/\n/g, ' | ').slice(0, 400)}`);
-    assert(!/[\u4e00-\u9fff]/.test(idle.replace(/中文/g, '')), `default idle desktop must be English (only the 中文 switch is Chinese): ${idle.slice(0, 400)}`);
-    assertEqual(await first.page.locator('[data-lf-locale="en"]').getAttribute('aria-pressed'), 'true', 'EN is the default active switch');
-    assertEqual(await first.page.locator('[data-lf-live-chip]').getAttribute('data-lf-live-tone'), 'idle', 'EN idle topbar tone');
-    assert((await first.page.locator('[data-lf-live-chip]').innerText()).includes('Idle · no task running'), 'EN idle topbar status');
-    assertEqual(await first.page.locator('[data-lf-dock-btn]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-dock-btn')).join(',')), 'local-terminal,local-files,local-runs,local-screen', 'EN idle Dock');
-    await first.page.screenshot({ path: path.join(evidenceDir, 'workbench-idle-en-1600x896.png') });
-    // Switch to Chinese immediately; it persists across reload.
-    await first.page.locator('[data-lf-locale="zh"]').click();
-    await waitFor(() => first.page.locator('[data-lf-idle="true"]').innerText().then((t) => t.includes('等待 AI 操作')), { label: 'Chinese idle after switch' });
-    assert((await first.page.locator('body').innerText()).includes('当前没有 AI 任务'), 'Chinese empty state after switch');
-    assertEqual(await first.page.locator('[data-lf-locale="zh"]').getAttribute('aria-pressed'), 'true', 'Chinese switch reflected');
-    await first.page.reload({ waitUntil: 'domcontentloaded' });
-    await first.page.waitForSelector('[data-lf-shell]', { timeout: 15000 });
-    await waitFor(() => first.page.locator('[data-lf-idle="true"]').innerText().then((t) => t.includes('等待 AI 操作')), { label: 'Chinese persists after reload' });
-    // Back to English; it persists too.
-    await first.page.locator('[data-lf-locale="en"]').click();
-    await waitFor(() => first.page.locator('[data-lf-idle="true"]').innerText().then((t) => t.includes('Waiting for AI operations')), { label: 'English idle after switch back' });
-    await first.page.reload({ waitUntil: 'domcontentloaded' });
-    await first.page.waitForSelector('[data-lf-shell]', { timeout: 15000 });
-    await waitFor(() => first.page.locator('[data-lf-idle="true"]').innerText().then((t) => t.includes('Waiting for AI operations')), { label: 'English persists after reload' });
-    assertEqual(first.consoleErrors.filter((e) => !/favicon|404/i.test(e)).length, 0, `no console errors in English idle: ${first.consoleErrors.join(' | ')}`);
-    evidence.enIdle = { choices: 3, defaultEnglish: true, switchedZh: true, persistedReloads: true, screenshot: 'workbench-idle-en-1600x896.png' };
-  } catch (error) {
-    console.error('EN DEBUG body:', (await first.page.locator('body').innerText().catch(() => '')).slice(0, 1200));
-    throw error;
-  } finally {
-    await first.context.close();
-    await fixture.close();
-  }
-
-  // ── Part 2: English multi-task workbench — new labels, no Chinese chrome ──────────────────
-  const ZHTAI = ['运行中'];
-  const zhChrome = ['AI 操作', '操作显示', '跟随 AI', '恢复跟随', '本机工具', '窗口总览', '直播条', '执行记录', '当前任务', '全自动', '最近调用', '最近任务', '当前没有 AI 任务', '等待 AI 操作', '接入与策略', '查看接入方式', '只读观察', '已完成', '待执行', '心跳', '首行输出', '退出码', '已贴底', '在 Runs 中查看记录', '任务会话', '步骤 ', '含失败', '最新输出', '等待最新输出', '失败', '运行'];
-  const state2 = createState({ joined: true, scenario: 'multi' });
-  const fixture2 = await startFixture(state2, html);
-  const second = await newPage(browser, fixture2.base, { onboarded: true, locale: null, clock: state2.at });
-  const noZhChrome = (label, text, allow = []) => {
-    let cleaned = text;
-    for (const item of allow) cleaned = cleaned.split(item).join('');
-    const bad = zhChrome.filter((needle) => cleaned.includes(needle));
-    assertEqual(bad.length, 0, `${label}: no Chinese chrome in EN: ${JSON.stringify(bad)} in ${text.replace(/\n/g, ' | ').slice(0, 400)}`);
-  };
-  try {
-    await goto(second.page, fixture2.base);
-    await waitFor(() => second.page.locator('[data-lf-desktop="true"]').isVisible(), { label: 'English workbench desktop' });
-    await waitFor(async () => (await second.page.locator('[data-lf-live-card]').count()) === 3, { label: 'English live strip' });
-    await waitFor(async () => (await second.page.locator('[data-lf-live-tail="task-auto"]').innerText().catch(() => '')).includes('✓ total.test.ts · 8 tests'), { label: 'English auto tail' });
-    await waitFor(async () => (await second.page.locator('[data-lf-run-tail]').innerText().catch(() => '')).includes('等待跳转 /checkout/success'), { label: 'English Run tail' });
-    await settle(second.page);
-    const body = await second.page.locator('body').innerText();
-    // Topbar: English global status; machine/task data stays its own spelling.
-    const enChip = await second.page.locator('[data-lf-live-chip]').innerText();
-    assert(enChip.includes('4 tasks running'), `EN topbar global status: ${enChip}`);
-    assertEqual(await second.page.locator('[data-lf-live-chip]').getAttribute('data-lf-live-tone'), 'operating', 'EN topbar tone');
-    const topbar = await second.page.locator('[data-lf-topbar]').innerText();
-    assert(topbar.includes('Task') || topbar.includes('task'), `EN topbar task crumb: ${topbar.replace(/\n/g, ' | ')}`);
-    const opsText = await second.page.locator('[data-lf-ops]').innerText();
-    for (const needle of ['AI Ops', 'Automatic', 'Current task', 'Step 3 / 5', 'Recent calls', 'AI runs automatically · Operator observes only · No action needed']) assert(opsText.includes(needle), `EN sidebar ${needle}: ${opsText.replace(/\n/g, ' | ').slice(0, 400)}`);
-    const stagebar = await second.page.locator('[data-lf-stagebar]').innerText();
-    for (const needle of ['Operation display', 'Multi-task · main stage shows the active task', 'Follow AI', 'On', 'Local tools']) assert(stagebar.includes(needle), `EN stagebar ${needle}: ${stagebar.replace(/\n/g, ' | ')}`);
-    const stripText = await second.page.locator('[data-lf-live-strip]').innerText();
-    for (const needle of ['Live strip', '3 other tasks', 'Latest output', 'Click a task to switch and pin · resume follow in the stage bar']) assert(stripText.includes(needle), `EN live strip ${needle}: ${stripText.replace(/\n/g, ' | ').slice(0, 400)}`);
-    const mainText = await second.page.locator('[data-lf-main-window="runs"]').innerText();
-    for (const needle of ['Read-only', 'Running', 'Started', 'First output', 'Output', 'Passed', 'AI is running:', 'Output streaming', 'At bottom', 'Latest 80 lines / 16 KiB; Runs keeps run metadata only', 'View record in Runs']) assert(mainText.includes(needle), `EN Run window ${needle}: ${mainText.replace(/\n/g, ' | ').slice(0, 500)}`);
-    assert((await second.page.locator('[data-lf-window-title]').innerText()).startsWith('Run #5'), `EN Run title: ${await second.page.locator('[data-lf-window-title]').innerText()}`);
-    const dockText = await second.page.locator('[data-lf-dock]').innerText();
-    for (const needle of ['Run', 'Window overview']) assert(dockText.includes(needle), `EN Dock ${needle}: ${dockText.replace(/\n/g, ' | ')}`);
-    noZhChrome('English multi workbench', body);
-    await noHorizontalOverflow(second.page, 'EN multi 1600x896');
-    await second.page.screenshot({ path: path.join(evidenceDir, 'workbench-multi-en-1600x896.png') });
-
-    // Pin + Resume follow labels in English.
-    await second.page.locator('[data-lf-live-task="task-auto"]').click();
-    await waitFor(async () => (await second.page.locator('[data-lf-stagebar]').innerText()).includes('Pinned · 自动巡检测试'), { label: 'EN pinned badge' });
-    assert((await second.page.locator('[data-lf-follow-on="true"]').innerText()).includes('Resume follow'), 'EN 恢复跟随 label is Resume follow');
-    assertEqual(await second.page.locator('[data-lf-follow]').getAttribute('aria-checked'), 'false', 'EN follow pinned off');
-    noZhChrome('English pinned workbench', await second.page.locator('body').innerText(), ['Pinned · 自动巡检测试', 'Resume follow']);
-    await second.page.locator('[data-lf-follow-on="true"]').click();
-    await waitFor(async () => (await second.page.locator('[data-lf-follow]').getAttribute('aria-checked')) === 'true', { label: 'EN follow resumed' });
-
-    // English window overview and local tools drawer.
-    await second.page.locator('[data-lf-dock-btn="mission"]').click();
-    await second.page.locator('[data-lf-overview="true"]').waitFor({ state: 'visible' });
-    const ov = await second.page.locator('[data-lf-overview="true"]').innerText();
-    for (const needle of ['Window overview', 'View-only switch; does not affect the AI task', 'Shown']) assert(ov.includes(needle), `EN overview ${needle}: ${ov.replace(/\n/g, ' | ')}`);
-    await second.page.keyboard.press('Escape');
-    await waitFor(async () => (await second.page.locator('[data-lf-overview="true"]').count()) === 0, { label: 'EN overview Esc closes' });
-    await second.page.locator('[data-lf-local-tools-open="true"]').click();
-    await second.page.locator('[data-lf-local-tools="true"]').waitFor({ state: 'visible' });
-    const drawerText = await second.page.locator('[data-lf-local-tools="true"]').innerText();
-    for (const needle of ['Local tools', 'Terminal', 'Files', 'Runs', 'Screen', 'Esc']) assert(drawerText.includes(needle), `English drawer ${JSON.stringify(needle)}: ${drawerText.slice(0, 240)}`);
-    noZhChrome('English drawer', drawerText);
-    await second.page.locator('[data-lf-local-tools-close]').click();
-    await second.page.locator('[data-lf-local-tools="true"]').waitFor({ state: 'detached' });
-
-    // 中/EN switch re-renders the live workbench both ways.
-    await second.page.locator('[data-lf-locale="zh"]').click();
-    await waitFor(async () => (await second.page.locator('[data-lf-stagebar]').innerText()).includes('操作显示'), { label: 'Chinese workbench after switch' });
-    assert((await second.page.locator('[data-lf-main-window="runs"]').innerText()).includes('只读观察'), 'Chinese workbench copy after switch');
-    await second.page.locator('[data-lf-locale="en"]').click();
-    await waitFor(async () => (await second.page.locator('[data-lf-stagebar]').innerText()).includes('Operation display'), { label: 'English workbench after switch back' });
-    assert((await second.page.locator('[data-lf-main-window="runs"]').innerText()).includes('Read-only'), 'English workbench copy after switch back');
-    evidence.enWorkbench = { defaultEnglish: true, togglesBothWays: true, screenshot: 'workbench-multi-en-1600x896.png' };
-
-    // 2.2.8: the same English session visits the machine, group and Access surfaces.
-    await second.page.locator('[data-lf-rail-btn="machine"]').click();
-    await second.page.locator('[data-lf-page="machine"]').waitFor({ state: 'visible' });
-    await waitFor(async () => await second.page.locator('[data-lf-tool-row="files.list"]').isVisible(), { label: 'English 本机 tools' });
-    await waitFor(async () => await second.page.locator('[data-lf-memory-row="mem-1"]').isVisible(), { label: 'English memory rows' });
-    const enTools = await second.page.locator('[data-lf-page="machine"]').innerText();
-    for (const needle of ['Tool catalogue', 'Installed plugins', 'Memory', 'core ships 38 by default', 'Need to run a command or look at files?', 'Git tools', 'Workspace conventions']) assert(enTools.includes(needle), `English 工具 ${JSON.stringify(needle)}`);
-    const noZh = (label, text, dataAllow = []) => {
-      let cleaned = text;
-      for (const allow of dataAllow) cleaned = cleaned.split(allow).join('');
-      const leak = cleaned.match(/[\u4e00-\u9fff]+/g);
-      assert(leak === null, `${label} has no Chinese chrome: ${leak?.slice(0, 8).join(', ')} in ${text.slice(0, 300)}`);
-    };
-    noZh('English 本机 · 工具', enTools);
-    await second.page.locator('[data-lf-page-tab="machine"]').click();
-    await second.page.locator('[data-lf-machine-system]').waitFor({ state: 'visible' });
-    await waitFor(async () => await second.page.locator('[data-lf-process-row="5102"]').isVisible(), { label: 'English machine processes' });
-    await waitFor(async () => await second.page.locator('[data-lf-network-card="true"]').isVisible(), { label: 'English network card' });
-    await waitFor(async () => (await second.page.locator('[data-lf-recent-op]').count()) === 5, { label: 'English recent operations' });
-    const enMachine = await second.page.locator('[data-lf-page="machine"]').innerText();
-    for (const needle of ['Service status', 'Up to date', 'App & updates', 'Machine facts', 'Background processes', 'Network & reachability', 'Recent operations', 'Check for updates', 'Restart app', 'Data directory', 'Page address']) assert(enMachine.includes(needle), `English 机器 ${JSON.stringify(needle)}`);
-    noZh('English 本机 · 机器', enMachine);
-
-    await second.page.locator('[data-lf-rail-btn="group"]').click();
-    await second.page.locator('[data-lf-page="group"]').waitFor({ state: 'visible' });
-    await waitFor(async () => await second.page.locator('[data-lf-group-overview]').isVisible(), { label: 'English group overview' });
-    await waitFor(async () => (await second.page.locator('[data-lf-group-stat]').count()) === 4, { label: 'English overview stats' });
-    await waitFor(async () => (await second.page.locator('[data-lf-group-pending-item]').count()) >= 1, { label: 'English overview pending change row' });
-    const enOverview = await second.page.locator('[data-lf-page="group"]').innerText();
-    for (const needle of ['Overview', 'Machines', 'Activity', 'Online machines', 'My role', 'Pending changes', 'Recovery anchor', 'Member machines', 'Recent activity', 'Group information', 'Review & confirm', 'Promote LAPTOP-7K2M4Q to admin', 'This machine', 'Offline']) assert(enOverview.includes(needle), `English overview ${JSON.stringify(needle)}: ${enOverview.slice(0, 400)}`);
-    noZh('English group overview', enOverview);
-    await second.page.locator('[data-lf-page-tab="machines"]').click();
-    await waitFor(async () => await second.page.locator('[data-lf-group-invite-link]').isVisible(), { label: 'English invite link' });
-    const enMachines = await second.page.locator('[data-lf-page="group"]').innerText();
-    for (const needle of ['Invites & joining', 'Invite link', 'Copy invite', 'Admin co-signing', 'Recovery anchor', 'Group management', 'LAPTOP-7K2M4Q', 'DESKTOP-9VH92BJ']) assert(enMachines.includes(needle), `English machines ${JSON.stringify(needle)}`);
-    noZh('English group machines', enMachines);
-    await second.page.locator('[data-lf-page-tab="activity"]').click();
-    await waitFor(async () => (await second.page.locator('[data-lf-group-activity-row]').count()) === 6, { label: 'English activity rows' });
-    const enActivity = await second.page.locator('[data-lf-page="group"]').innerText();
-    for (const needle of ['Group activity', 'How to read this activity', 'Machine availability', 'All', 'Tasks', 'Group', 'Access', 'Called terminal.write', 'Succeeded', 'Denied', 'Failed', 'from DESKTOP-84T3LIN', 'AI client']) assert(enActivity.includes(needle), `English activity ${JSON.stringify(needle)}: ${enActivity.slice(0, 400)}`);
-    noZh('English group activity', enActivity);
-    await second.page.screenshot({ path: path.join(evidenceDir, 'en-group-activity-1600x896.png') });
-
-    await second.page.locator('[data-lf-rail-btn="access"]').click();
-    await second.page.locator('[data-lf-page="access"]').waitFor({ state: 'visible' });
-    await waitFor(async () => await second.page.locator('[data-lf-access-strip]').isVisible(), { label: 'English Access strip' });
-    await waitFor(async () => await second.page.locator('[data-lf-client-row="install"]').isVisible(), { label: 'English Access clients' });
-    const enAccess = await second.page.locator('[data-lf-page="access"]').innerText();
-    for (const needle of ['Access & policy', 'Access endpoints', 'Copy all endpoints', 'AI clients', 'Confirmation policy', 'Local install token', 'Approvals & history', 'Group tokens', 'Editable only on this machine', 'admin', 'home']) assert(enAccess.includes(needle), `English Access ${JSON.stringify(needle)}: ${enAccess.slice(0, 400)}`);
-    noZh('English Access page', enAccess, ['修复 checkout 布局']);
-    evidence.enPages = { tools: true, machine: true, group: true, access: true, drawer: true, noChinese: true };
-    assertEqual(second.consoleErrors.filter((e) => !/favicon|404/i.test(e)).length, 0, `no console errors in English workbench: ${second.consoleErrors.join(' | ')}`);
-  } catch (error) {
-    console.error('EN DEBUG body:', (await second.page.locator('body').innerText().catch(() => '')).slice(0, 1600));
-    await second.page.screenshot({ path: '/tmp/gate-en-fail.png' }).catch(() => {});
-    throw error;
-  } finally {
-    await second.context.close();
-    await fixture2.close();
-  }
-
-  // ── Part 3: English single-task workbench — film, sessions, heartbeat labels ───────────────
-  const state3 = createState({ joined: true, scenario: 'single' });
-  const fixture3 = await startFixture(state3, html);
-  const third = await newPage(browser, fixture3.base, { onboarded: true, locale: null, clock: state3.at });
-  try {
-    await goto(third.page, fixture3.base);
-    await waitFor(async () => (await third.page.locator('[data-lf-film-item]').count()) === 5, { label: 'EN film entries' });
-    await waitFor(async () => (await third.page.locator('[data-lf-run-tail]').innerText().catch(() => '')).includes('等待跳转 /checkout/success'), { label: 'EN single tail' });
-    await settle(third.page);
-    const chip = await third.page.locator('[data-lf-live-chip]').innerText();
-    assert(chip.includes('AI is working'), `EN single topbar status AI is working: ${chip}`);
-    assert((await third.page.locator('[data-lf-stage-sub]').innerText()).includes('Single task · main stage shows the running task'), 'EN single stage sub');
-    const opsText = await third.page.locator('[data-lf-ops]').innerText();
-    for (const needle of ['AI Ops', 'Automatic', 'Task sessions 5 / 128', 'Step 3 / 5', 'AI plan', 'Calls', 'AI runs automatically · Operator observes only · No action needed']) assert(opsText.includes(needle), `EN single sidebar ${needle}: ${opsText.replace(/\n/g, ' | ').slice(0, 400)}`);
-    const filters = await third.page.locator('[data-lf-ops-filter]').evaluateAll((els) => els.map((el) => (el.textContent ?? '').replace(/\s+/g, '')));
-    assertEqual(filters.join(' | '), 'Calls6 | Files5 | Runs1', `EN filter counts Calls 6 / Files 5 / Runs 1: ${JSON.stringify(filters)}`);
-    const filmText = await third.page.locator('[data-lf-film]').innerText();
-    for (const needle of ['Run history', '5 runs', "The current task's execution film", 'npm run lint', 'npm run build', 'npm run test:e2e -- --grep checkout', 'Running', 'Waiting for exit', 'Click a film item to review it in the main window']) assert(filmText.includes(needle), `EN single film ${needle}: ${filmText.replace(/\n/g, ' | ').slice(0, 500)}`);
-    const hero = await third.page.locator('[data-lf-main-window="runs"]').innerText();
-    for (const needle of ['Heartbeat', 'Normal', '8 lines received', 'Streaming output', 'At bottom', 'not exited yet', 'Read-only']) assert(hero.includes(needle), `EN single hero ${needle}: ${hero.replace(/\n/g, ' | ').slice(0, 400)}`);
-    noZhChrome('English single workbench', await third.page.locator('body').innerText());
-    await noHorizontalOverflow(third.page, 'EN single 1600x896');
-    await third.page.screenshot({ path: path.join(evidenceDir, 'workbench-single-en-1600x896.png') });
-    evidence.enSingle = { film: 5, sessions: '5 / 128', screenshot: 'workbench-single-en-1600x896.png' };
-  } catch (error) {
-    console.error('EN SINGLE DEBUG body:', (await third.page.locator('body').innerText().catch(() => '')).slice(0, 1200));
-    await third.page.screenshot({ path: '/tmp/gate-en-single-fail.png' }).catch(() => {});
-    throw error;
-  } finally {
-    await third.context.close();
-    await fixture3.close();
-  }
-  return evidence;
-}
-
-// ── main ────────────────────────────────────────────────────────────────────────────────────────
 function parseArgs(argv) {
   const args = { only: null, evidence: null, help: false, shots: false };
   for (let i = 0; i < argv.length; i += 1) {
@@ -2860,7 +2360,7 @@ function parseArgs(argv) {
   }
   return args;
 }
-const LEGS = ['local', 'ai', 'states', 'layout', 'access', 'remote', 'en'];
+const LEGS = ['local', 'home', 'states', 'layout', 'access', 'update', 'devices', 'en'];
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -2880,7 +2380,8 @@ async function main() {
     for (const leg of only) {
       const t0 = Date.now();
       try {
-        const evidence = leg === 'local' ? await runLocalLeg(browser, html, evidenceDir) : leg === 'ai' ? await runAiLeg(browser, html, evidenceDir) : leg === 'states' ? await runStatesLeg(browser, html, evidenceDir) : leg === 'layout' ? await runLayoutLeg(browser, html, evidenceDir) : leg === 'access' ? await runAccessLeg(browser, html, evidenceDir) : leg === 'en' ? await runEnLeg(browser, html, evidenceDir) : await runRemoteLeg(browser, html, evidenceDir);
+        const runners = { local: runLocalLeg, home: runHomeLeg, states: runStatesLeg, layout: runLayoutLeg, access: runAccessLeg, update: runUpdateLeg, devices: runDevicesLeg, en: runEnLeg };
+        const evidence = await runners[leg](browser, html, evidenceDir);
         report.legs[leg] = { ok: true, ms: Date.now() - t0, evidence };
         report.passed.push(leg);
         console.log(`PASS ${leg} (${Date.now() - t0}ms)`);

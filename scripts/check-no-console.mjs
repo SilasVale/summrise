@@ -30,8 +30,9 @@
 // need it and names why. It covers:
 //   - inline unit tests and config doc examples that assert a retired thing is absent;
 //   - the retained legacy hub-entry operator auth/routes/session/UI code (and the committed
-//     bundle that still includes that page) that slice 2 retires; the local entry returns
-//     LocalApp before it, and the hub page stays only for the hub origin and old-mode tests;
+//     bundle that still includes that page) deprecated in v2.2.16 and tracked for removal in
+//     docs/design/2026-12-28-legacy-retirement.md; the local entry returns LocalApp before it,
+//     and the hub page stays only for the hub origin and old-mode tests;
 //   - the desktop document allowlist comments that name retired paths only to refuse them;
 //   - legacy auth-realm/store-log-prefix uses of the string `summrise-console`;
 //   - the release-mirror origin in `installer.yml` (distribution tooling, owned by the release
@@ -199,22 +200,22 @@ const ALLOWLIST = [
     reason: "historical retirement comment (`summrise-console.exe` retired); release tooling",
   },
 
-  // ---- legacy hub-entry operator auth/routes: retired with slice 2 ----
+  // ---- legacy hub-entry operator auth/routes: deprecated 2026-12-28, tracked in docs/design/2026-12-28-legacy-retirement.md ----
   {
     rule: "operator-login-route",
     match:
       /^device\/device\/src\/entry\/(?:auth|door|identity|sessions)\.rs$|^device\/device\/src\/entry\/routes\/matrix\.rs$/,
-    reason: "legacy hub-entry operator routes (`/auth`, `/next`, `/entry/identity`); slice 2 retires the entry",
+    reason: "legacy hub-entry operator routes (`/auth`, `/next`, `/entry/identity`); deprecated 2026-12-28, retirement tracked in docs/design/2026-12-28-legacy-retirement.md",
   },
   {
     rule: "operator-login-route",
     match: /^device\/device\/src\/hub\.rs$/,
-    reason: "legacy hub-entry `POST /auth` login comment/test; slice 2 retires the operator entry",
+    reason: "legacy hub-entry `POST /auth` login comment/test; deprecated 2026-12-28, retirement tracked in docs/design/2026-12-28-legacy-retirement.md",
   },
   {
     rule: "operator-login-route",
     match: /^device\/console-page\/src\/(?:static_page\.rs|lib\.rs)$/,
-    reason: "legacy `/` ?code= redirect to the retired entry `/next`; removed with slice 2",
+    reason: "legacy `/` ?code= redirect to the retired entry `/next`; deprecated 2026-12-28, retirement tracked in docs/design/2026-12-28-legacy-retirement.md",
   },
   {
     rule: "operator-login-route",
@@ -225,19 +226,19 @@ const ALLOWLIST = [
   {
     rule: "operator-login-route",
     match: /^device\/console-page\/web\/src\/entryIdentity\.ts$/,
-    reason: "legacy hub-entry `/entry/identity` document comments; retained for hub mode, slice 2 retires it",
+    reason: "legacy hub-entry `/entry/identity` document comments; retained for hub mode, deprecated 2026-12-28 and tracked in docs/design/2026-12-28-legacy-retirement.md",
   },
   {
     rule: "operator-login-route",
     match:
       /^device\/console-page\/web\/src\/(?:App\.tsx|api\.ts|main\.tsx)$/,
     reason:
-      "retained legacy hub-entry sign-in calls/comments (`/auth`, `/logout`, `/principal/assertion`, `/entry/identity`); the local entry returns LocalApp first; slice 2 retires the hub page",
+      "retained legacy hub-entry sign-in calls/comments (`/auth`, `/logout`, `/principal/assertion`, `/entry/identity`); the local entry returns LocalApp first; deprecated 2026-12-28 and tracked in docs/design/2026-12-28-legacy-retirement.md",
   },
   {
     rule: "operator-login-route",
     match: /^device\/console-page\/web\/dist\/index\.html$/,
-    reason: "committed bundle includes the retained legacy hub-entry page; slice 2 removes it (`build-web.sh --check` keeps it fresh)",
+    reason: "committed bundle includes the retained legacy hub-entry page; deprecated 2026-12-28 and tracked in docs/design/2026-12-28-legacy-retirement.md (`build-web.sh --check` keeps it fresh)",
   },
   {
     rule: "operator-login-route",
@@ -247,18 +248,18 @@ const ALLOWLIST = [
   {
     rule: "operator-auth",
     match: /^device\/device\/src\/entry\/(?:auth|sessions)\.rs$/,
-    reason: "legacy hub-entry operator cookie/session store; slice 2 retires it",
+    reason: "legacy hub-entry operator cookie/session store; deprecated 2026-12-28 and tracked in docs/design/2026-12-28-legacy-retirement.md",
   },
   {
     rule: "operator-auth",
     match:
       /^device\/device\/src\/(?:hub\.rs|hub\/.*|ceremony\.rs|main\.rs|config\/role_file\.rs|config\/parse\.rs)$/,
-    reason: "legacy hub boot / operator token path / login-link one-shot; slice 2 retires it",
+    reason: "legacy hub boot / operator token path / login-link one-shot; deprecated 2026-12-28 and tracked in docs/design/2026-12-28-legacy-retirement.md",
   },
   {
     rule: "operator-auth",
     match: /^device\/control\/src\/(?:identity\/.*|config\.rs)$/,
-    reason: "legacy control operator-token / login-code custody; slice 2 retires the hub-entry page login",
+    reason: "legacy control operator-token / login-code custody; deprecated 2026-12-28 and tracked in docs/design/2026-12-28-legacy-retirement.md",
   },
   {
     rule: "operator-auth",
@@ -266,18 +267,18 @@ const ALLOWLIST = [
     reason: "legacy login-link comment on the page router; removed with the entry `/next`",
   },
 
-  // ---- retained legacy hub-entry operator UI: hub origin only, slice 2 retires it ----
+  // ---- retained legacy hub-entry operator UI: hub origin only; deprecated 2026-12-28 ----
   {
     rule: "operator-login-ui",
     match:
       /^device\/console-page\/web\/src\/(?:App\.tsx|AccountMenu\.tsx|navigation\.ts|main\.tsx)$/,
     reason:
-      "retained legacy hub-entry sign-in UI (`#signin`, `Sign in to the console`, account menu); the local entry returns LocalApp first; slice 2 retires the hub page",
+      "retained legacy hub-entry sign-in UI (`#signin`, `Sign in to the console`, account menu); the local entry returns LocalApp first; deprecated 2026-12-28 and tracked in docs/design/2026-12-28-legacy-retirement.md",
   },
   {
     rule: "operator-login-ui",
     match: /^device\/console-page\/web\/dist\/index\.html$/,
-    reason: "committed bundle includes the retained legacy hub-entry page; slice 2 removes it",
+    reason: "committed bundle includes the retained legacy hub-entry page; deprecated 2026-12-28 and tracked in docs/design/2026-12-28-legacy-retirement.md",
   },
 ];
 

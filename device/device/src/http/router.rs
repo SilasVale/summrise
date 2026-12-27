@@ -238,6 +238,13 @@ pub(super) fn router_with_browser(
             "/api/local/clients/profile",
             post(access::set_client_profile),
         )
+        // The page's explicit "copy the complete DSH MCP configuration" action (local install
+        // token, so the operator does not hand-fill endpoint + bearer). Local page only.
+        .route("/api/local/connect", post(local_connect))
+        // The launcher's previous version read and the supported "restore previous version"
+        // action. Both are local page only; the launcher owns the pointer transaction.
+        .route("/api/local/update", get(local_update_state))
+        .route("/api/local/update/rollback", post(local_rollback))
         // Approvals: the device-local policy, the pending/recent lists and the page's single-use
         // decision (`allow_once`/`deny`). The AI can never reach these routes.
         .route("/api/local/approvals", get(operator::list_approvals))

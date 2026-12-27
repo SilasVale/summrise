@@ -69,6 +69,11 @@ jobs:
         run: node scripts/check-brand-assets.mjs
       - name: the brand-asset gate's regressions
         run: node --test scripts/check-brand-assets.test.mjs
+      # E2a internal-trust signing: the committed root certificate, the two signing secrets and
+      # the CI verification step stay pinned together. This is the no-code gate; the Windows
+      # installer job proves the signatures on the actual artifacts.
+      - name: the E2a internal-trust signing wiring is pinned
+        run: node scripts/check-e2a-signing.mjs
       # THE HOSTLESS COPY GATE. The active product docs and landing pages must describe the
       # hostless group (members/admins, direct MCP doors, anchor offline tooling, honest
       # canary/candidate state) and must not carry retired host-shaped authority wording.

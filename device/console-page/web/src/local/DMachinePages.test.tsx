@@ -469,7 +469,7 @@ describe("DMachineToolsPage", () => {
 
     click('[data-lf-plugin-add="true"]');
     expect(byAttr('[data-lf-plugin-add-warning="true"]')?.textContent).toContain(
-      "安装插件会在本机运行它的代码；添加前会说明来源与工具。"
+      "插件以设备用户身份运行未沙箱代码（服务以 SYSTEM 运行时即 SYSTEM）；只从你信任的目录安装"
     );
     const input = byAttr('[data-lf-plugin-add-input="true"]') as HTMLInputElement;
     fireEvent.change(input, { target: { value: "  /opt/plugins/demo  " } });

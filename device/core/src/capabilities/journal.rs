@@ -15,19 +15,19 @@ pub const CAPABILITY: Capability = Capability {
         ToolDef {
             name: "journal.get",
             destructive: false,
-            description: "Name which of the asked traces this machine's retained journal still holds, split into retained and missing; a scan that hit its row cap claims no absence beyond it.",
+            description: "Use when you need to check which of some call traces this device's journal still retains.\n\nName which of the asked traces this machine's retained journal still holds, split into retained and missing; a scan that hit its row cap claims no absence beyond it.",
             schema: Some(get_schema),
         },
         ToolDef {
             name: "journal.read",
             destructive: false,
-            description: "Return a page of this machine's record below a cursor: rows carry the frame and, on a call, the tool and outcome, never a payload. The answer names the retained bounds and whether more lie below; a device with no journal answers journal: false.",
+            description: "Use when you need a page of this device's call journal below a cursor (evidence of what was called and how it ended).\n\nReturn a page of this machine's record below a cursor: rows carry the frame and, on a call, the tool and outcome, never a payload. The answer names the retained bounds and whether more lie below; a device with no journal answers journal: false.",
             schema: Some(read_schema),
         },
         ToolDef {
             name: "journal.day",
             destructive: false,
-            description: "Count one day's calls by the door they arrived by and by failure, over an inclusive range the caller names; a device with no journal answers journal: false with zero counts.",
+            description: "Use when you need a per-day count of calls by door and failure.\n\nCount one day's calls by the door they arrived by and by failure, over an inclusive range the caller names; a device with no journal answers journal: false with zero counts.",
             schema: Some(day_schema),
         },
     ],

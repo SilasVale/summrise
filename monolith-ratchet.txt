@@ -144,9 +144,12 @@ device/device/src/http/group.rs 1260
 # the 1500-line limit (observe/mod.rs measured 2026 after the clippy-clean pass). Caps are
 # re-baselined once at the measured production count (ceil10) at the candidate tip; from here they only move down, and splitting the new modules below 1500 is
 # a tracked follow-up, not a release gate.
-device/device/src/group/direct_mcp/caller.rs 2320
+# Split 2026-12-27 (v2.2.16 A7/R3): `CallerAudit` moved out of caller.rs into
+# direct_mcp/caller_audit.rs (caller.rs 2369 -> 2273, cap 2320 -> 2280); the argument preflight
+# (schema + semantic validation) moved out of mcp/call.rs into mcp/call_args.rs (call.rs
+# 1788 -> 1474, below the 1500 new-file limit, so its cap line is dropped).
+device/device/src/group/direct_mcp/caller.rs 2280
 device/device/src/group/hostless/node.rs 6570
-device/device/src/mcp/call.rs 1720
 device/device/src/mcp/operator.rs 2280
 device/device/src/observe/mod.rs 2030
 device/device/src/group/migration/anchor.rs 1900

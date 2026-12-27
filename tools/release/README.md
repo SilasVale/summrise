@@ -1,8 +1,10 @@
-# Release tools (Phase 1)
+# Release tools
 
-Reusable release helpers extracted from the 2.2.14/2.2.15 closeout scripts. Phase 1 covers the
-current-state helper and evidence retention; the rollout, live-verify and cleanup helpers remain in
-the per-release evidence directories until the Phase 2 release-conductor extraction.
+Reusable release helpers extracted from the 2.2.14/2.2.15 closeout scripts and the v2.2.16
+release checks. Phase 1 covers the current-state helper and evidence retention; v2.2.16 adds the
+versioned page-marker table for the local page; credentials/live-environment rollout, live-verify
+and cleanup drivers remain with the per-release evidence until a generic release-conductor
+extraction is justified.
 
 ## What is reusable now
 
@@ -10,19 +12,41 @@ the per-release evidence directories until the Phase 2 release-conductor extract
   JSON current-state block. It never edits docs; `--check` compares a marker block.
 - `prune-evidence` — classifies large evidence intermediates, prints a plan with byte counts, and
   deletes only safe intermediates with `--apply`. `--dry-run` is the default.
+- `page-markers` + `page-markers.json` — checks a saved or served local page bundle for the
+  versioned one-task/settings/overlay marker sets (`all`, `home`, `access`, `update`). It is the
+  shared in-repo table: at release time the per-release D2/live scripts (kept with the evidence
+  package because they carry host paths and tokens) are reconciled against this table and
+  `page-markers` must pass on the committed dist, so a page rename cannot drift silently between
+  releases.
 - `test_current_state.py`, `test_prune_evidence.py` — tests; the prune tests build temporary
-  evidence trees. `tests/sample-closeout-values.json` and `tests/sample-current-state.md` are the
-  current-state fixture.
+  evidence trees. `test_page_markers.py` builds temporary page fixtures.
+  `tests/sample-closeout-values.json` and `tests/sample-current-state.md` are the current-state
+  fixture.
 
 ## What stays Phase 2
 
 - Extracting `rollout*.py`, `live_verify_*.py`, `run_cleanup.py`, `finalize-steps.sh`,
   `advance-pointer.sh`, `hub-switch.sh` and the release conductor from the per-release evidence
-  directories into `tools/release/`.
+  directories into `tools/release/` (v2.2.16 keeps them in `/home/zss/lf-evidence/2.2.16-release/`
+  because they carry release-time tokens, host paths and operator windows; only the marker table
+  and its tests are versioned here; the release-time page/D2/live drivers live in the evidence
+  package and are reconciled against `page-markers.json`).
 - Generating `EVIDENCE.md`/`CLOSEOUT` from the evidence directory.
 - Automating the disk-budget check in CI or the release runbook.
 - Wiring `current-state --check` into a docs gate; the docs lane owns the marker block in the
   living docs.
+
+## page-markers
+
+```
+tools/release/page-markers --html device/console-page/web/dist/index.html
+tools/release/page-markers --url http://127.0.0.1:7737/ --require home,access,update
+tools/release/page-markers --html ... --json
+```
+
+Exit 0 means every selected marker literal is present; exit 1 names the missing or unknown
+markers. The table is the v2.2.16 page; update it in the same commit as a marker rename (the test
+rejects a required key with no literal).
 
 ## current-state
 

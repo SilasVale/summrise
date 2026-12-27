@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Check the local page bundle against the versioned page-marker table (Phase 2 C4).
+
+The local page is one built HTML file (`device/console-page/web/dist/index.html`). A live page
+check (D2 / live verification) used to hard-code its marker literals in each per-release evidence
+directory, so a page rename could drift silently between releases. This helper reads
+`tools/release/page-markers.json` and answers whether a served page has the required markers.
+
+Usage:
+    tools/release/page-markers --html device/console-page/web/dist/index.html
+    tools/release/page-markers --url http://127.0.0.1:7737/
+    tools/release/page-markers --html ... --require home,access,update
+    tools/release/page-markers --markers tools/release/page-markers.json --html ... --json
+
+Exit codes: 0 all required markers are present; 1 a marker is missing or the input is invalid;
+2 usage or transport error.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+DEFAULT_MARKERS = Path(__file__).resolve().with_name("page-markers.json")
+
+
+def load_markers(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise ValueError(f"cannot read marker file {path}: {error}") from error
+    except json.JSONDecodeError as error:
+        raise ValueError(f"marker file {path} is not JSON: {error}") from error
+    if not isinstance(data, dict) or not isinstance(data.get("markers"), dict):
+        raise ValueError(f"marker file {path} needs a 'markers' object")
+    if not isinstance(data.get("required"), dict):
+        raise ValueError(f"marker file {path} needs a 'required' object")
+    return data
+
+
+def marker_keys(data: dict, required: str) -> list[str]:
+    markers = data["markers"]
+    sets = data["required"]
+    if required == "all":
+        return list(sets.get("all", []))
+    keys: list[str] = []
+    for name in required.split(","):
+        name = name.strip()
+        if not name:
+            continue
+        if name not in sets:
+            raise ValueError(f"unknown marker set {name!r}; known: {', '.join(sorted(sets))}")
+        keys.extend(sets[name])
+    # Preserve order, drop duplicates.
+    return list(dict.fromkeys(keys))
+
+
+def missing_markers(html: str, data: dict, keys: list[str]) -> tuple[list[str], list[str]]:
+    markers = data["markers"]
+    missing: list[str] = []
+    unknown: list[str] = []
+    for key in keys:
+        literal = markers.get(key)
+        if literal is None:
+            unknown.append(key)
+        elif literal not in html:
+            missing.append(key)
+    return missing, unknown
+
+
+def read_html(args: argparse.Namespace) -> str:
+    if args.html:
+        try:
+            return Path(args.html).read_text(encoding="utf-8", errors="replace")
+        except OSError as error:
+            raise SystemExit(f"page-markers: cannot read {args.html}: {error}") from error
+    if args.url:
+        try:
+            with urllib.request.urlopen(args.url, timeout=args.timeout) as response:
+                return response.read().decode("utf-8", errors="replace")
+        except (urllib.error.URLError, OSError) as error:
+            raise SystemExit(f"page-markers: cannot fetch {args.url}: {error}") from error
+    raise SystemExit("page-markers: give --html PATH or --url URL")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="page-markers",
+        description="Check a Summrise local page bundle against the versioned marker table.",
+    )
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--html", help="path to a saved page HTML")
+    source.add_argument("--url", help="fetch the page from this URL")
+    parser.add_argument("--markers", default=str(DEFAULT_MARKERS), help="marker table JSON")
+    parser.add_argument(
+        "--require",
+        default="all",
+        help="marker set(s): all, home, access, update, or a comma-separated list (default: all)",
+    )
+    parser.add_argument("--timeout", type=float, default=15.0, help="fetch timeout in seconds")
+    parser.add_argument("--json", action="store_true", help="print JSON")
+    args = parser.parse_args(argv)
+
+    try:
+        data = load_markers(Path(args.markers))
+        keys = marker_keys(data, args.require)
+    except ValueError as error:
+        print(f"page-markers: {error}", file=sys.stderr)
+        return 1
+    if not keys:
+        print("page-markers: no marker keys selected", file=sys.stderr)
+        return 1
+    html = read_html(args)
+    missing, unknown = missing_markers(html, data, keys)
+    result = {
+        "version": data.get("version"),
+        "source": args.html or args.url,
+        "required": keys,
+        "missing": missing,
+        "unknown": unknown,
+        "ok": not missing and not unknown,
+    }
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    elif result["ok"]:
+        print(f"page-markers: ok — {len(keys)} marker(s) present (version {data.get('version')})")
+    else:
+        if unknown:
+            print(f"page-markers: unknown marker key(s): {', '.join(unknown)}")
+        if missing:
+            print(f"page-markers: missing marker(s): {', '.join(missing)}")
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

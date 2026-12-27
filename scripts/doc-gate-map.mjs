@@ -47,7 +47,10 @@ const PATH_ALIASES = new Map([
 ]);
 
 // Tokens that begin like a repo path but name something else.
-const NOT_REFERENCES = new Map([["tools/list", "MCP tool name, not a path"]]);
+const NOT_REFERENCES = new Map([
+  ["tools/list", "MCP tool name, not a path"],
+  ["tools/call", "MCP method name, not a path"]
+]);
 
 // Per-span context the span itself does not carry (a command run from a directory named in the
 // sentence around it).

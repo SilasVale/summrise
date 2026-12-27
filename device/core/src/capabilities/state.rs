@@ -14,7 +14,7 @@ pub const CAPABILITY: Capability = Capability {
     tools: &[ToolDef {
         name: "state.get",
         destructive: false,
-        description: "Read this machine's state document plus its health: status (ok or degraded), release version, pid, whether the state document is poisoned (unreadable), and the last ten events the device recorded. A poisoned document is returned as null state with degraded health rather than a failed call.",
+        description: "Use when you need a quick read of this machine's health and state document (an ambient read: no task needed).\n\nRead this machine's state document plus its health: status (ok or degraded), release version, pid, whether the state document is poisoned (unreadable), and the last ten events the device recorded. A poisoned document is returned as null state with degraded health rather than a failed call.",
         schema: Some(empty_schema),
     }],
 };

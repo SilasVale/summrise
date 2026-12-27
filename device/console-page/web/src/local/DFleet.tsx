@@ -523,7 +523,7 @@ export function DFleetActivity(props: DFleetCommonProps) {
         </header>
         <p className="d-muted d-activity-note" data-lf-activity-note="true">
           {tr(
-            "活动来自当前可达的机器，不保证是完整记录；仅本机历史留在本机。调用、审批、暂停/接管与恢复操作都会出现在这里。每台机器的最近使用时间不逐令牌记录。",
+            "活动来自当前可达的机器，不保证是完整记录；仅本机历史留在本机。调用、任务与审计事件会出现在这里；本页没有暂停或审批入口，停止/恢复 AI 请用桌面托盘或 scripts/operator-stop。每台机器的最近使用时间不逐令牌记录。",
             "Activity comes from currently reachable machines and is not guaranteed to be a complete record; only this machine's history stays local. Calls, approvals, pause/takeover and recovery actions all appear here. Each machine's last-used time is not recorded per token."
           )}
         </p>
@@ -558,7 +558,7 @@ export function DFleetActivity(props: DFleetCommonProps) {
         )}
         {audit !== null && rows.length === 0 && (
           <p className="d-muted" data-lf-activity-empty="true">
-            {tr("当前没有群组活动记录。AI 调用、审批与接管操作会记录在这里。", "No group activity recorded yet. AI calls, approvals and takeover actions are recorded here.")}
+            {tr("当前没有群组活动记录。AI 调用与任务事件会记录在这里（本页无审批或暂停入口）。", "No group activity recorded yet. AI calls and task events are recorded here (this page has no approval or pause control).")}
           </p>
         )}
         {rows.length > 0 && (

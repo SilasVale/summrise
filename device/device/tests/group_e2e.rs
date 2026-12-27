@@ -101,6 +101,25 @@ async fn node_gateway(fx: &Fixture, token: &str, request: &Value) -> HttpRespons
         fx.client()
             .post(format!("{}/mcp/all", fx.node_url))
             .header("authorization", format!("Bearer {token}"))
+            .header("x-summrise-client-id", "group-e2e-node")
+            .header("x-summrise-client-name", "Group e2e node")
+            .header("x-summrise-client-version", "0.1.0")
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .body(request.to_string())
+            .send()
+            .await
+            .expect("POST /mcp/all on node B"),
+    )
+    .await
+}
+
+/// `POST /mcp/all` on the local listener with NO identity headers (the hard-contract refusal test).
+async fn node_gateway_anonymous(fx: &Fixture, token: &str, request: &Value) -> HttpResponse {
+    capture(
+        fx.client()
+            .post(format!("{}/mcp/all", fx.node_url))
+            .header("authorization", format!("Bearer {token}"))
             .header("content-type", "application/json")
             .header("accept", "application/json")
             .body(request.to_string())
@@ -116,6 +135,9 @@ async fn hub_gateway(fx: &Fixture, token: &str, request: &Value) -> HttpResponse
         fx.client()
             .post(format!("{}/mcp/all", fx.hub_local_url))
             .header("authorization", format!("Bearer {token}"))
+            .header("x-summrise-client-id", "group-e2e-hub")
+            .header("x-summrise-client-name", "Group e2e hub")
+            .header("x-summrise-client-version", "0.1.0")
             .header("content-type", "application/json")
             .header("accept", "application/json")
             .body(request.to_string())
@@ -576,6 +598,32 @@ async fn the_group_host_routes_page_and_gateway_calls_over_the_real_mesh() {
             "a raw token reached the audit log or events"
         );
     }
+
+    // ── R3 hard contract on `/mcp/all`: with no `X-Summrise-Client-*` identity headers, the fleet
+    //    tools/call is refused `client_identity_required` before any target work. The gateway's
+    //    stamped contract marker travels through the group op and the aggregate to the target.
+    let anonymous = node_gateway_anonymous(
+        &fx,
+        &fx.fleet_b_only,
+        &tools_call(10, "state.get", json!({})),
+    )
+    .await;
+    assert_eq!(anonymous.status(), 200, "{}", anonymous.text());
+    let anonymous = anonymous.json();
+    assert_eq!(anonymous["result"]["isError"], true, "{anonymous}");
+    assert_eq!(
+        anonymous["result"]["structuredContent"]["code"], "client_identity_required",
+        "{anonymous}"
+    );
+    assert_eq!(
+        anonymous["result"]["structuredContent"]["missing"],
+        json!(["X-Summrise-Client-Id", "X-Summrise-Client-Name"]),
+        "{anonymous}"
+    );
+    assert_eq!(
+        anonymous["result"]["structuredContent"]["next"]["action"], "configure_mcp_client",
+        "{anonymous}"
+    );
 
     // ── Host down: the member's bounded status is the cached unreachable shape ─────────────────
     fx.stop_hub().await;

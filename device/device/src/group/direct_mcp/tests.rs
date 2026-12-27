@@ -17,7 +17,9 @@ use super::admission::{admit_target, AdmissionContext, AdmittedCall};
 use super::audit::{
     diagnostics_from_response, CallDiagnostics, GroupAuditRow, GroupAuditStore, RowFacts, RowRole,
 };
-use super::caller::{activity_audit, activity_audit_page, call_fleet, call_page};
+use super::caller::{
+    activity_audit, activity_audit_page, call_fleet, call_fleet_with_client, call_page,
+};
 use super::exec::{DirectExecutor, DirectTarget, ExecOutcome};
 use super::frame::{
     default_page_holder, sign_page_grant_with_identity, token_hash, DirectCallParams,
@@ -221,6 +223,7 @@ impl DirectExecutor for FakeExecutor {
                 outcome,
                 refusal: None,
                 diagnostics,
+                task_id: None,
             }
         })
     }
@@ -267,6 +270,7 @@ impl DirectExecutor for FakeExecutor {
                     error_kind: Some("cancelled".to_owned()),
                     ..CallDiagnostics::default()
                 },
+                task_id: None,
             }
         })
     }
@@ -709,8 +713,12 @@ async fn fleet_token_via_a_reaches_b_directly_and_the_device_argument_is_strippe
         3,
         Some(now + 3_600_000),
     )];
-    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
-    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+    let mut view_a = view_with(&owner, &[&owner, &peer], 3, tokens.clone());
+    view_a.snapshot.policy.allow_member_destructive = true;
+    let mut view_b = view_with(&peer, &[&owner, &peer], 3, tokens);
+    view_b.snapshot.policy.allow_member_destructive = true;
+    let _a = net.add_device(0xaa, view_a);
+    let b = net.add_device(0xbb, view_b);
 
     let request = tool_call(2, "files.list", json!({"device": peer, "path": "C:/work"}));
     let result = call_fleet(
@@ -771,8 +779,12 @@ async fn runs_exec_error_row_carries_diagnostics_and_token_name() {
         3,
         Some(now + 3_600_000),
     )];
-    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
-    let b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+    let mut view_a = view_with(&owner, &[&owner, &peer], 3, tokens.clone());
+    view_a.snapshot.policy.allow_member_destructive = true;
+    let mut view_b = view_with(&peer, &[&owner, &peer], 3, tokens);
+    view_b.snapshot.policy.allow_member_destructive = true;
+    let _a = net.add_device(0xaa, view_a);
+    let b = net.add_device(0xbb, view_b);
     b.executor.set_result(json!({
         "content": [{"type": "text", "text": "runs.exec: run run-xyz exited with code 7"}],
         "isError": true,
@@ -3222,12 +3234,16 @@ async fn activity_keeps_a_reused_trace_as_two_calls_and_drops_untrusted_peer_row
             credential_kind: "fleet_token",
             credential_id: &token_record_id,
             credential_name: None,
+            client_id: None,
+            client_name: None,
+            client_version: None,
             token_id: &token_record_id,
             holder_id: &holder,
             method: "tools/call",
             tool: Some("files.list"),
             session_id: None,
             txn_id: None,
+            task_id: None,
             epoch: 3,
             duration_ms: 7,
             status: 200,
@@ -3630,12 +3646,16 @@ async fn sixteen_member_activity_fans_out_parallel_and_marks_one_slow_peer_parti
             credential_kind: "fleet_token",
             credential_id: &token_record_id,
             credential_name: None,
+            client_id: None,
+            client_name: None,
+            client_version: None,
             token_id: &token_record_id,
             holder_id: &holder,
             method: "tools/call",
             tool: Some("files.list"),
             session_id: None,
             txn_id: None,
+            task_id: None,
             epoch: 5,
             duration_ms: 5,
             status: 200,
@@ -5474,4 +5494,568 @@ async fn target_tools_list_intersects_the_token_allowlist_with_the_credentials_p
     assert!(!full_names.iter().any(|name| name == "host.facts"));
     assert!(!full_names.iter().any(|name| name == "monitor.add"));
     assert!(!full_names.iter().any(|name| name == "terminal.create"));
+}
+
+// ── v2.2.16 R1: client headers, run/session extraction, target task id, client-scoped tasks ──
+
+/// The JSON object of a tool answer's first text block (the task/runs/terminal results are JSON).
+fn rpc_text(response: &Value) -> Value {
+    response
+        .pointer("/result/content/0/text")
+        .and_then(Value::as_str)
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .unwrap_or(Value::Null)
+}
+
+fn hint_for_client(id: &str, name: &str, version: Option<&str>) -> crate::mcp::ClientHint {
+    crate::mcp::ClientHint {
+        id: Some(id.to_owned()),
+        name: Some(name.to_owned()),
+        version: version.map(str::to_owned),
+        contract: false,
+    }
+}
+
+#[tokio::test]
+async fn fleet_client_headers_land_on_caller_and_target_rows_and_no_header_keeps_old_output() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let expiry = net.clock.load(Ordering::SeqCst) + 3_600_000;
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &["files.*"],
+        true,
+        3,
+        Some(expiry),
+    )];
+    let _a = net.add_device(0xaa, view_with(&owner, &[&owner, &peer], 3, tokens.clone()));
+    let _b = net.add_device(0xbb, view_with(&peer, &[&owner, &peer], 3, tokens));
+
+    let hint = hint_for_client("dsh-local", "DeepSeek Harness", Some("0.4.0"));
+    let answered = call_fleet_with_client(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &tool_call(101, "files.list", json!({"device": peer})),
+        None,
+        &hint,
+    )
+    .await
+    .expect("a fleet call with client headers answers");
+    assert_eq!(answered["result"]["isError"], false, "{answered}");
+
+    // Caller row: the header values are recorded (display attribution), task_id stays absent.
+    let caller = net.audit(&owner).read_newest(10).await;
+    let caller = caller
+        .iter()
+        .find(|row| row.role == RowRole::Caller)
+        .expect("caller row");
+    assert_eq!(caller.client_id.as_deref(), Some("dsh-local"));
+    assert_eq!(caller.client_name.as_deref(), Some("DeepSeek Harness"));
+    assert_eq!(caller.client_version.as_deref(), Some("0.4.0"));
+    assert!(caller.task_id.is_none());
+    assert_eq!(caller.holder_id, format!("token:{}:{owner}", id(TOKEN_ID)));
+
+    // Target row: the gateway-stamped hint reached the target and is recorded too.
+    let target = net.audit(&peer).read_newest(10).await;
+    let target = target
+        .iter()
+        .find(|row| row.role == RowRole::Target)
+        .expect("target row");
+    assert_eq!(target.client_id.as_deref(), Some("dsh-local"));
+    assert_eq!(target.client_name.as_deref(), Some("DeepSeek Harness"));
+    assert_eq!(target.client_version.as_deref(), Some("0.4.0"));
+
+    // The forwarded frame carries the stamp; a client-supplied copy is stripped before stamping.
+    {
+        let frames = net.frames.lock().unwrap();
+        let framed = frames
+            .iter()
+            .rev()
+            .find(|frame| frame.op == "mcp.call")
+            .expect("one mcp.call frame");
+        assert_eq!(
+            framed.params["request"]["_summrise_gateway_client"]["id"],
+            "dsh-local"
+        );
+        assert_eq!(
+            framed.params["request"]["_summrise_gateway_client"]["name"],
+            "DeepSeek Harness"
+        );
+        assert_eq!(
+            framed.params["request"]["_summrise_gateway_client"]["version"],
+            "0.4.0"
+        );
+        assert_eq!(
+            framed.params["request"]["_summrise_gateway_client"]["contract"], true,
+            "every gateway-stamped tools/call carries the A7 contract marker"
+        );
+    }
+
+    // Spoof try: a client-supplied gateway member is stripped when no header was sent; the
+    // gateway still stamps the bare contract marker for tools/call, so the target row gets no
+    // attribution but the AI-door contract holds.
+    let mut spoof = tool_call(102, "files.list", json!({"device": peer}));
+    spoof["_summrise_gateway_client"] = json!({"id": "spoof", "name": "Spoof"});
+    let answered = call_fleet(
+        net.backend(&owner),
+        Some(net.target(&owner)),
+        &token,
+        &spoof,
+    )
+    .await
+    .expect("a no-header fleet call answers");
+    assert_eq!(answered["result"]["isError"], false, "{answered}");
+    {
+        let frames = net.frames.lock().unwrap();
+        let framed = frames
+            .iter()
+            .rev()
+            .find(|frame| frame.op == "mcp.call")
+            .expect("one mcp.call frame");
+        assert_eq!(
+            framed.params["request"]["_summrise_gateway_client"],
+            json!({ "contract": true }),
+            "the client-supplied member is stripped and only the contract marker is stamped: {}",
+            framed.params["request"]
+        );
+    }
+    let target = net.audit(&peer).read_newest(10).await;
+    let newest = target.first().expect("the newest target row");
+    assert!(newest.client_id.is_none());
+    assert!(newest.client_name.is_none());
+    assert!(newest.client_version.is_none());
+
+    // No header: the serialized rows are unchanged (no new client members in the JSONL file).
+    let raw = std::fs::read_to_string(net.dir.join(&owner[..8]).join("group-audit.jsonl"))
+        .expect("caller audit file");
+    let last: Value = serde_json::from_str(raw.lines().last().expect("one line")).expect("a row");
+    for field in ["client_id", "client_name", "client_version", "task_id"] {
+        assert!(
+            last.get(field).is_none(),
+            "no-header row keeps today's exact shape ({field}): {last}"
+        );
+    }
+}
+
+/// A real `DeviceServer` target: the same handler the local `/mcp` serves, so task resolution,
+/// task tools, terminal sessions and runs are the production path.
+fn real_target(
+    net: &Arc<Net>,
+    peer: &str,
+) -> (
+    Arc<crate::mcp::DeviceServer>,
+    Arc<DirectTarget>,
+    crate::test_support::TempDir,
+) {
+    let dir = crate::test_support::TempDir::new("direct-mcp-target-r1");
+    let install = dir.join("install");
+    let data = dir.join("data");
+    let files_root = dir.join("workspace");
+    for path in [&install, &data, &files_root] {
+        std::fs::create_dir_all(path).expect("fixture directory");
+    }
+    let config = crate::config::Config {
+        install,
+        data,
+        port: 0,
+        token_file: dir.join("token"),
+        files_root,
+        files_shared_root: None,
+        release_version: None,
+        release_sha: None,
+        release_channel: None,
+        supervised: false,
+        hub_origin: None,
+        mesh_broker: None,
+        mesh_relay: None,
+        mesh_stun: None,
+        mesh_broker_pin: None,
+        mesh_broker_pin_next: None,
+        mesh_broker_allow_insecure: false,
+        role: crate::config::RoleConfig::default(),
+    };
+    let server = Arc::new(crate::mcp::DeviceServer::new(
+        &config,
+        crate::capabilities::terminal::Limits::default(),
+    ));
+    let executor: Arc<dyn DirectExecutor> =
+        Arc::new(super::exec::DeviceServerExecutor::new(Arc::clone(&server)));
+    let target = Arc::new(DirectTarget::new(net.backend(peer), executor));
+    (server, target, dir)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn target_call(
+    target: &Arc<DirectTarget>,
+    owner: &str,
+    peer: &str,
+    token: &str,
+    seq: u64,
+    mut request: Value,
+    hint: Option<&crate::mcp::ClientHint>,
+) -> Value {
+    if let Some(hint) = hint {
+        hint.stamp(&mut request);
+    }
+    let params = DirectCallParams {
+        group_id: group(),
+        target: peer.to_owned(),
+        trace: format!("{seq:032x}"),
+        request,
+        caller_device_id: owner.to_owned(),
+        epoch: 3,
+        door: Door::Fleet,
+        credential: DirectCredential::FleetToken {
+            token: token.to_owned(),
+        },
+        deadline_ms: Some(20_000),
+        epoch_proof: None,
+    };
+    let params = serde_json::to_value(params).expect("params serialize");
+    target
+        .mcp_call(owner, &params)
+        .await
+        .expect("an admitted target call answers")
+}
+
+async fn target_row_for(net: &Arc<Net>, peer: &str, seq: u64) -> GroupAuditRow {
+    let trace = format!("{seq:032x}");
+    net.audit(peer)
+        .read_newest(200)
+        .await
+        .into_iter()
+        .find(|row| row.trace == trace && row.role == RowRole::Target)
+        .unwrap_or_else(|| panic!("target row for trace {trace}"))
+}
+
+#[tokio::test]
+async fn target_rows_carry_client_task_run_and_session_ids_and_scope_tasks_per_client() {
+    let net = Net::new();
+    let owner = a_id();
+    let peer = b_id();
+    let token = fleet_token();
+    let expiry = net.clock.load(Ordering::SeqCst) + 3_600_000;
+    let tools = [
+        "files.*",
+        "task.*",
+        "state.get",
+        "plugins.list",
+        "runs.*",
+        "terminal.*",
+    ];
+    let tokens = vec![token_record(
+        &token,
+        &[&peer],
+        &tools,
+        true,
+        3,
+        Some(expiry),
+    )];
+    let mut owner_view = view_with(&owner, &[&owner, &peer], 3, tokens.clone());
+    owner_view.snapshot.policy.allow_member_destructive = true;
+    let _a = net.add_device(0xaa, owner_view);
+    let mut peer_view = view_with(&peer, &[&owner, &peer], 3, tokens);
+    peer_view.snapshot.policy.allow_member_destructive = true;
+    let _b = net.add_device(0xbb, peer_view);
+    let (_server, target, _dir) = real_target(&net, &peer);
+
+    let hint_x = hint_for_client("client-x", "DSH X", Some("0.4.0"));
+    let hint_y = hint_for_client("client-y", "DSH Y", None);
+    let hint_z = hint_for_client("client-z", "DSH Z", None);
+
+    let meta = |task: &str| json!({ "summrise": { "task": task } });
+    let with_meta = |mut request: Value, task: &str| {
+        if let Some(object) = request
+            .pointer_mut("/params")
+            .and_then(Value::as_object_mut)
+        {
+            object.insert("_meta".to_owned(), meta(task));
+        }
+        request
+    };
+
+    // 1. task.begin from client X: the target row names the minted task and the client headers.
+    let begun = target_call(
+        &target,
+        &owner,
+        &peer,
+        &token,
+        1,
+        tool_call(1, "task.begin", json!({ "title": "X task" })),
+        Some(&hint_x),
+    )
+    .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task_x = rpc_text(&begun)["task_id"]
+        .as_str()
+        .expect("X task id")
+        .to_owned();
+    let row = target_row_for(&net, &peer, 1).await;
+    assert_eq!(
+        row.task_id.as_deref(),
+        Some(task_x.as_str()),
+        "A4 target row task_id"
+    );
+    assert_eq!(row.client_id.as_deref(), Some("client-x"));
+    assert_eq!(row.client_name.as_deref(), Some("DSH X"));
+    assert_eq!(row.client_version.as_deref(), Some("0.4.0"));
+    assert_eq!(
+        row.holder_id,
+        format!("token:{}:{owner}", id(TOKEN_ID)),
+        "the row's credential holder stays the legacy identity"
+    );
+
+    // 2. task.begin from client Y: a separate task, so two clients sharing one token do not share.
+    let begun = target_call(
+        &target,
+        &owner,
+        &peer,
+        &token,
+        2,
+        tool_call(2, "task.begin", json!({ "title": "Y task" })),
+        Some(&hint_y),
+    )
+    .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task_y = rpc_text(&begun)["task_id"]
+        .as_str()
+        .expect("Y task id")
+        .to_owned();
+    assert_ne!(task_x, task_y, "each client id gets its own task");
+    let row = target_row_for(&net, &peer, 2).await;
+    assert_eq!(row.task_id.as_deref(), Some(task_y.as_str()));
+    assert_eq!(row.client_id.as_deref(), Some("client-y"));
+    assert_eq!(row.client_name.as_deref(), Some("DSH Y"));
+    assert!(row.client_version.is_none());
+
+    // 3. Visibility: X lists only X's task, Y only Y's; Y cannot read or attach X's task.
+    let listed_x = target_call(
+        &target,
+        &owner,
+        &peer,
+        &token,
+        3,
+        tool_call(3, "task.list", json!({})),
+        Some(&hint_x),
+    )
+    .await;
+    let tasks: Vec<String> = rpc_text(&listed_x)["tasks"]
+        .as_array()
+        .expect("task list")
+        .iter()
+        .filter_map(|task| task["task_id"].as_str().map(str::to_owned))
+        .collect();
+    assert!(tasks.contains(&task_x), "X sees its task: {tasks:?}");
+    assert!(
+        !tasks.contains(&task_y),
+        "X does not see Y's task: {tasks:?}"
+    );
+    let listed_y = target_call(
+        &target,
+        &owner,
+        &peer,
+        &token,
+        4,
+        tool_call(4, "task.list", json!({})),
+        Some(&hint_y),
+    )
+    .await;
+    let tasks: Vec<String> = rpc_text(&listed_y)["tasks"]
+        .as_array()
+        .expect("task list")
+        .iter()
+        .filter_map(|task| task["task_id"].as_str().map(str::to_owned))
+        .collect();
+    assert!(tasks.contains(&task_y), "Y sees its task: {tasks:?}");
+    assert!(
+        !tasks.contains(&task_x),
+        "Y does not see X's task: {tasks:?}"
+    );
+    let foreign_status = target_call(
+        &target,
+        &owner,
+        &peer,
+        &token,
+        5,
+        tool_call(5, "task.status", json!({ "task_id": task_x })),
+        Some(&hint_y),
+    )
+    .await;
+    assert_eq!(
+        foreign_status["result"]["isError"], true,
+        "{foreign_status}"
+    );
+    assert_eq!(
+        foreign_status["result"]["structuredContent"]["code"], "task_not_owned",
+        "Y cannot read X's task: {foreign_status}"
+    );
+    let foreign_attach = target_call(
+        &target,
+        &owner,
+        &peer,
+        &token,
+        6,
+        with_meta(tool_call(6, "files.list", json!({ "path": "." })), &task_x),
+        Some(&hint_y),
+    )
+    .await;
+    assert_eq!(
+        foreign_attach["result"]["isError"], true,
+        "{foreign_attach}"
+    );
+    assert_eq!(
+        foreign_attach["result"]["structuredContent"]["code"], "task_not_owned",
+        "Y cannot attach to X's task: {foreign_attach}"
+    );
+    let owned_attach = target_call(
+        &target,
+        &owner,
+        &peer,
+        &token,
+        7,
+        with_meta(tool_call(7, "files.list", json!({ "path": "." })), &task_x),
+        Some(&hint_x),
+    )
+    .await;
+    assert_eq!(owned_attach["result"]["isError"], false, "{owned_attach}");
+    let row = target_row_for(&net, &peer, 7).await;
+    assert_eq!(row.task_id.as_deref(), Some(task_x.as_str()));
+    assert_eq!(row.client_id.as_deref(), Some("client-x"));
+
+    // 4. A6: a fresh client Z's bare ambient reads leave no running auto task.
+    for (seq, tool, arguments) in [
+        (10u64, "state.get", json!({})),
+        (11, "runs.list", json!({})),
+        (12, "plugins.list", json!({})),
+    ] {
+        let answered = target_call(
+            &target,
+            &owner,
+            &peer,
+            &token,
+            seq,
+            tool_call(seq, tool, arguments),
+            Some(&hint_z),
+        )
+        .await;
+        assert_eq!(answered["result"]["isError"], false, "{tool}: {answered}");
+        let row = target_row_for(&net, &peer, seq).await;
+        assert!(
+            row.task_id.is_none(),
+            "{tool} left no auto task on the target row: {}",
+            row.task_id.clone().unwrap_or_default()
+        );
+        assert_eq!(row.client_id.as_deref(), Some("client-z"));
+    }
+    let listed_z = target_call(
+        &target,
+        &owner,
+        &peer,
+        &token,
+        13,
+        tool_call(13, "task.list", json!({})),
+        Some(&hint_z),
+    )
+    .await;
+    assert!(
+        rpc_text(&listed_z)["tasks"]
+            .as_array()
+            .is_some_and(|tasks| tasks.is_empty()),
+        "Z has no running auto task after ambient reads: {listed_z}"
+    );
+
+    // 5. A3+A4: under task X, terminal.create's `id` is the session id and runs.exec's envelope
+    // names the run id; both target rows carry the resolved task id.
+    let created = target_call(
+        &target,
+        &owner,
+        &peer,
+        &token,
+        20,
+        tool_call(20, "terminal.create", json!({ "kind": "pty" })),
+        Some(&hint_x),
+    )
+    .await;
+    assert_eq!(created["result"]["isError"], false, "{created}");
+    let session_id = rpc_text(&created)["id"]
+        .as_str()
+        .expect("terminal session id")
+        .to_owned();
+    let row = target_row_for(&net, &peer, 20).await;
+    assert_eq!(row.session_id.as_deref(), Some(session_id.as_str()));
+    assert_eq!(row.task_id.as_deref(), Some(task_x.as_str()));
+    let _ = target_call(
+        &target,
+        &owner,
+        &peer,
+        &token,
+        21,
+        tool_call(21, "terminal.close", json!({ "id": session_id })),
+        Some(&hint_x),
+    )
+    .await;
+
+    let ran = target_call(
+        &target,
+        &owner,
+        &peer,
+        &token,
+        30,
+        tool_call(
+            30,
+            "runs.exec",
+            json!({ "command": "echo", "args": ["hi"] }),
+        ),
+        Some(&hint_x),
+    )
+    .await;
+    assert_eq!(ran["result"]["isError"], false, "{ran}");
+    let run_id = rpc_text(&ran)["id"].as_str().expect("run id").to_owned();
+    let row = target_row_for(&net, &peer, 30).await;
+    assert_eq!(row.run_id.as_deref(), Some(run_id.as_str()));
+    assert_eq!(row.task_id.as_deref(), Some(task_x.as_str()));
+
+    let accepted = target_call(
+        &target,
+        &owner,
+        &peer,
+        &token,
+        31,
+        tool_call(
+            31,
+            "runs.exec",
+            json!({ "command": "echo", "args": ["later"], "wait": false }),
+        ),
+        Some(&hint_x),
+    )
+    .await;
+    assert_eq!(accepted["result"]["isError"], false, "{accepted}");
+    let accepted_id = rpc_text(&accepted)["id"]
+        .as_str()
+        .expect("accepted run id")
+        .to_owned();
+    let row = target_row_for(&net, &peer, 31).await;
+    assert_eq!(row.run_id.as_deref(), Some(accepted_id.as_str()));
+    assert_eq!(row.task_id.as_deref(), Some(task_x.as_str()));
+    assert_eq!(row.client_name.as_deref(), Some("DSH X"));
+
+    // 6. An ambient read under X's current task still binds to that task (calls under a current
+    // task keep current behavior) and names it on the target row.
+    let ambient_bound = target_call(
+        &target,
+        &owner,
+        &peer,
+        &token,
+        40,
+        tool_call(40, "state.get", json!({})),
+        Some(&hint_x),
+    )
+    .await;
+    assert_eq!(ambient_bound["result"]["isError"], false, "{ambient_bound}");
+    let row = target_row_for(&net, &peer, 40).await;
+    assert_eq!(row.task_id.as_deref(), Some(task_x.as_str()));
 }

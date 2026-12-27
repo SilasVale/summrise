@@ -163,7 +163,7 @@ pub(crate) async fn answer(
             },
             Err(error) => {
                 let (kind, code, message): (&'static str, i32, String) = match &error {
-                    ToolError::Arguments(message) => {
+                    ToolError::Arguments(message) | ToolError::ArgumentsNamed { message, .. } => {
                         ("arguments", INVALID_PARAMS_CODE, message.clone())
                     }
                     ToolError::Refused(message) => {

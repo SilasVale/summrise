@@ -194,30 +194,39 @@ async fn a_denied_call_is_audited_with_ok_false_and_no_detail() {
     let mut client = Client::authorized(&device);
     client.initialize().await;
 
+    // The hard contract needs a running task for work calls; begin one through the same door.
     // The pre-release `terminal.pty.*` names are deliberately not aliases: calling one is an
     // unknown tool, and that refusal is what this audit test records.
+    let begun = client
+        .call("task.begin", json!({ "title": "unknown tool audit" }))
+        .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
     let message = client.call("terminal.pty.create", json!({})).await;
     assert!(message.get("error").is_some(), "{message}");
 
     let lines = audit_lines(&device);
+    let rows: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["tool"] == "terminal.pty.create")
+        .collect();
     assert_eq!(
-        lines.len(),
+        rows.len(),
         2,
-        "a refused call is still a begin and an end: {lines:?}"
+        "a refused call is still a begin and an end: {rows:?}"
     );
-    assert_eq!(lines[0]["event"], "begin");
-    assert_eq!(lines[0]["tool"], "terminal.pty.create");
-    assert_eq!(lines[0]["decision"], "deny");
-    assert_eq!(lines[0]["ok"], Value::Null);
-    assert_eq!(lines[1]["event"], "end");
-    assert_eq!(lines[1]["ok"], false);
+    assert_eq!(rows[0]["event"], "begin");
+    assert_eq!(rows[0]["tool"], "terminal.pty.create");
+    assert_eq!(rows[0]["decision"], "deny");
+    assert_eq!(rows[0]["ok"], Value::Null);
+    assert_eq!(rows[1]["event"], "end");
+    assert_eq!(rows[1]["ok"], false);
     assert_eq!(
-        lines[1]["error_kind"], "unknown_tool",
-        "the reason is a closed kind, not a message: {lines:?}"
+        rows[1]["error_kind"], "unknown_tool",
+        "the reason is a closed kind, not a message: {rows:?}"
     );
     assert!(
-        lines[1].get("detail").is_none(),
-        "the audit does not carry a message or an argument: {lines:?}"
+        rows[1].get("detail").is_none(),
+        "the audit does not carry a message or an argument: {rows:?}"
     );
 }
 #[tokio::test]

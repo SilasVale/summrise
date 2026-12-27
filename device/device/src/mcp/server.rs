@@ -1,9 +1,10 @@
 //! The MCP handler's core types: the server, one call, its transaction resolution and answer.
 
 use std::any::Any;
+use std::sync::{Arc, Mutex};
 
 use rmcp::model::Tool;
-use summrise_core::{ClientAttribution, HolderKind};
+use summrise_core::{ClientAttribution, HolderKind, TaskId};
 
 use super::*;
 
@@ -85,7 +86,49 @@ impl Clone for DeviceServer {
 pub(crate) struct CallContext {
     pub(super) meta: super::call_meta::CallMeta,
     pub(super) client: Option<summrise_core::ClientAttribution>,
+    /// The stable client id from the verified `X-Summrise-Client-Id` hint (display attribution and
+    /// fleet-token task-holder scoping only; never authorization).
+    pub(super) client_id: Option<String>,
     pub(super) session: Option<super::session::SessionHandle>,
+    /// Where a target execution learns the task this call actually resolved (A4).
+    pub(super) task_capture: Option<TaskCapture>,
+    /// Whether this call arrived through an AI door and must satisfy the v2.2.16 hard contract
+    /// (required client identity headers, running task for non-ambient work). Always true on the
+    /// local `/mcp` registry; on a raw door only a mesh arrival whose gateway-stamped
+    /// `_summrise_gateway_client` member carries `"contract": true`.
+    pub(super) enforce_contract: bool,
+}
+
+/// The task id one call actually resolved, captured by the call path so a target execution can
+/// write it on its group row without a second, racing task lookup.
+///
+/// The value is set when the gate resolves a task (explicit, inherited or current), when it
+/// creates an auto task for the call, and when `task.begin` answers the task it minted.
+#[derive(Clone, Default)]
+pub(crate) struct TaskCapture(Arc<Mutex<Option<TaskId>>>);
+
+impl TaskCapture {
+    pub(crate) fn new() -> TaskCapture {
+        TaskCapture::default()
+    }
+
+    pub(crate) fn set(&self, task: &TaskId) {
+        let mut slot = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        *slot = Some(task.clone());
+    }
+
+    pub(crate) fn get(&self) -> Option<TaskId> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// Forget a task the call created and then rolled back (the target row names no task).
+    pub(crate) fn clear(&self) {
+        let mut slot = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        *slot = None;
+    }
 }
 
 /// One tool call, after a door has parsed whatever carried it.

@@ -80,6 +80,41 @@ pub const EXEMPT_READ_TXNS: &[&str] = &[
 /// tool stay exactly as strict.
 pub const CONTROL_PLANE_TXNS: &[&str] = &["txn.begin", "txn.commit", "txn.abort"];
 
+/// The session-free, read-only **ambient** set: a bare AI call to one of these needs no task and
+/// must not leave a running auto task behind. It is a curated subset of [`EXEMPT_READ_TXNS`]:
+/// every name is an advertised read that takes no session/transaction and creates nothing (not
+/// `txn.*`, not `task.begin`/`update`/`end`, not `terminal.create`, not a write or browser action).
+///
+/// `task.list`/`task.status` are listed for completeness even though the task tools never
+/// auto-create one; `terminal.list`/`browser.list`/`monitor.*`/`forward.list`/`system.process_list`
+/// and the journal reads are the other session-free reads the AI profile exposes.
+pub const AMBIENT_READ_TXNS: &[&str] = &[
+    "task.list",
+    "task.status",
+    "state.get",
+    "host.facts",
+    "runs.list",
+    "runs.get",
+    "runs.status",
+    "plugins.list",
+    "plugins.inspect",
+    "terminal.list",
+    "browser.list",
+    "monitor.list",
+    "monitor.status",
+    "forward.list",
+    "system.process_list",
+    "journal.get",
+    "journal.read",
+    "journal.day",
+];
+
+/// Whether `name` belongs to the session-free read-only ambient set (A6): a bare call to it
+/// leaves no running auto task. Unknown names are never ambient.
+pub fn ambient_read(name: &str) -> bool {
+    AMBIENT_READ_TXNS.contains(&name)
+}
+
 /// Whether `name` is one of the protocol's control-plane verbs.
 ///
 /// The one rule every allowlist checkpoint reads for the exemption: a credential's `tools` list

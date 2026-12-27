@@ -237,13 +237,36 @@ impl HostlessCluster {
             .await
     }
 
+    /// `POST /mcp/all` JSON-RPC with a fleet bearer token and NO identity headers (the hard-contract
+    /// refusal test).
+    pub async fn fleet_anonymous(
+        &self,
+        label: &str,
+        token: &str,
+        body: &serde_json::Value,
+    ) -> HttpResponse {
+        self.request(
+            label,
+            reqwest::Method::POST,
+            "/mcp/all",
+            &[("authorization", format!("Bearer {token}"))],
+            Some(body),
+        )
+        .await
+    }
+
     /// `POST /mcp/all` JSON-RPC with a fleet bearer token.
     pub async fn fleet(&self, label: &str, token: &str, body: &serde_json::Value) -> HttpResponse {
         self.request(
             label,
             reqwest::Method::POST,
             "/mcp/all",
-            &[("authorization", format!("Bearer {token}"))],
+            &[
+                ("authorization", format!("Bearer {token}")),
+                ("x-summrise-client-id", "hostless-e2e".to_owned()),
+                ("x-summrise-client-name", "Hostless e2e".to_owned()),
+                ("x-summrise-client-version", "0.1.0".to_owned()),
+            ],
             Some(body),
         )
         .await

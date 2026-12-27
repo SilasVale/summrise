@@ -88,6 +88,18 @@ pub struct GroupAuditRow {
     /// secret). Additive: absent on older rows and on a caller that only has the token hash.
     #[serde(default)]
     pub credential_name: Option<String>,
+    /// Stable client id from the verified `X-Summrise-Client-Id` hint. Display attribution and
+    /// client-scoped task binding only (never authorization). Additive and omitted from JSON when
+    /// absent, so rows written with no header stay byte-for-byte what they were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// The client's self-reported display name/version from `X-Summrise-Client-Name`/`-Version`
+    /// (bounded and sanitised with the `ClientAttribution` rules). Additive; absent when no
+    /// client attribution was captured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_version: Option<String>,
     #[serde(default)]
     pub token_id: String,
     #[serde(default)]
@@ -122,6 +134,11 @@ pub struct GroupAuditRow {
     /// signals and calls that never started a process).
     #[serde(default)]
     pub exit_code: Option<i32>,
+    /// The task the target execution actually resolved (including an auto task created for that
+    /// call), or the task a `task.*` call named. Additive; `None` on older rows, caller rows and
+    /// refusals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
     #[serde(default)]
     pub sentence: String,
     #[serde(default)]
@@ -140,12 +157,16 @@ pub struct RowFacts<'a> {
     pub credential_kind: &'a str,
     pub credential_id: &'a str,
     pub credential_name: Option<&'a str>,
+    pub client_id: Option<&'a str>,
+    pub client_name: Option<&'a str>,
+    pub client_version: Option<&'a str>,
     pub token_id: &'a str,
     pub holder_id: &'a str,
     pub method: &'a str,
     pub tool: Option<&'a str>,
     pub session_id: Option<&'a str>,
     pub txn_id: Option<&'a str>,
+    pub task_id: Option<&'a str>,
     pub epoch: u64,
     pub duration_ms: u64,
     pub status: u16,
@@ -175,20 +196,20 @@ pub fn diagnostics_from_response(tool: Option<&str>, response: &Value) -> CallDi
     let structured = response
         .pointer("/result/structuredContent")
         .and_then(Value::as_object);
-    let run_id = structured
-        .and_then(|object| {
-            object.get("run_id").and_then(Value::as_str).or_else(|| {
-                if tool == Some("runs.exec") {
-                    object.get("id").and_then(Value::as_str)
-                } else {
-                    None
-                }
-            })
-        })
+    // A successful tool answer is a `content` text block holding the JSON object; the accepted
+    // and completed `runs.exec` envelopes live there (not only in `structuredContent`), so the
+    // target row's `run_id`/`exit_code` must be read from the JSON content too (A3).
+    let content = json_content_object(response);
+    let run_id = [structured, content.as_ref()]
+        .into_iter()
+        .flatten()
+        .find_map(|object| run_id_in_object(tool, object).and_then(Value::as_str))
         .and_then(bounded_diagnostic_text)
         .map(str::to_owned);
-    let exit_code = structured
-        .and_then(|object| object.get("exit_code"))
+    let exit_code = [structured, content.as_ref()]
+        .into_iter()
+        .flatten()
+        .find_map(|object| object.get("exit_code"))
         .and_then(Value::as_i64)
         .and_then(|code| i32::try_from(code).ok());
     let is_error = response.get("error").is_some()
@@ -246,6 +267,32 @@ pub fn diagnostics_from_response(tool: Option<&str>, response: &Value) -> CallDi
         error_kind,
         run_id,
         exit_code,
+    }
+}
+
+/// The run id one JSON object names: `run_id`, or `id` on a `runs.exec` envelope (accepted,
+/// replayed or completed; never another tool's `id`).
+fn run_id_in_object<'a>(
+    tool: Option<&str>,
+    object: &'a serde_json::Map<String, Value>,
+) -> Option<&'a Value> {
+    object.get("run_id").or_else(|| {
+        (tool == Some("runs.exec"))
+            .then(|| object.get("id"))
+            .flatten()
+    })
+}
+
+/// The JSON object in a tool answer's first text content block, when it holds one (bounded: the
+/// same 16 KiB limit the id extraction uses). Never reads another content block or free text.
+pub(crate) fn json_content_object(response: &Value) -> Option<serde_json::Map<String, Value>> {
+    let text = response
+        .pointer("/result/content/0/text")
+        .and_then(Value::as_str)
+        .filter(|text| text.len() <= 16 * 1024)?;
+    match serde_json::from_str::<Value>(text).ok()? {
+        Value::Object(object) => Some(object),
+        _ => None,
     }
 }
 
@@ -335,6 +382,9 @@ impl GroupAuditRow {
             credential_kind: stored_text(facts.credential_kind, 32),
             credential_id: stored_text(facts.credential_id, 256),
             credential_name: stored_opt(facts.credential_name, 80),
+            client_id: stored_opt(facts.client_id, 64),
+            client_name: stored_opt(facts.client_name, 64),
+            client_version: stored_opt(facts.client_version, 32),
             token_id: stored_text(facts.token_id, 128),
             holder_id: stored_text(facts.holder_id, 256),
             method,
@@ -349,6 +399,7 @@ impl GroupAuditRow {
             error_kind: stored_opt(facts.diagnostics.error_kind.as_deref(), 64),
             run_id: stored_opt(facts.diagnostics.run_id.as_deref(), 128),
             exit_code: facts.diagnostics.exit_code,
+            task_id: stored_opt(facts.task_id, 128),
             sentence,
             reached: facts.reached,
         }
@@ -373,7 +424,7 @@ impl GroupAuditRow {
     /// A stable identity for one served row, used to collapse duplicate fanout copies only.
     fn fingerprint(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.role.as_str(),
             self.trace,
             self.caller_device_id,
@@ -395,6 +446,10 @@ impl GroupAuditRow {
                 .unwrap_or_default(),
             self.credential_name.as_deref().unwrap_or(""),
             self.duration_ms,
+            self.client_id.as_deref().unwrap_or(""),
+            self.client_name.as_deref().unwrap_or(""),
+            self.client_version.as_deref().unwrap_or(""),
+            self.task_id.as_deref().unwrap_or(""),
         )
     }
 
@@ -443,6 +498,19 @@ impl GroupAuditRow {
             && self.holder_id.len() <= 256
             && self.credential_id.len() <= 256
             && self.token_id.len() <= 128
+            && self
+                .client_id
+                .as_deref()
+                .is_none_or(crate::mcp::valid_client_id)
+            && self.client_name.as_deref().is_none_or(|name| {
+                name.chars().count() <= 64 && !name.chars().any(char::is_control)
+            })
+            && self.client_version.as_deref().is_none_or(|version| {
+                version.chars().count() <= 32 && !version.chars().any(char::is_control)
+            })
+            && self.task_id.as_deref().is_none_or(|id| {
+                id.len() <= 128 && !id.is_empty() && !id.chars().any(char::is_control)
+            })
             && self.tool.as_deref().is_none_or(|tool| tool.len() <= 128)
             && self.session_id.as_deref().is_none_or(|id| id.len() <= 128)
             && self.txn_id.as_deref().is_none_or(|id| id.len() <= 128)
@@ -739,12 +807,16 @@ mod tests {
             credential_kind: "page_grant",
             credential_id: "page:c:h",
             credential_name: None,
+            client_id: None,
+            client_name: None,
+            client_version: None,
             token_id: "",
             holder_id: "page:c:h",
             method: "tools/call",
             tool: Some("files.list"),
             session_id: None,
             txn_id: None,
+            task_id: None,
             epoch: 1,
             duration_ms: 42,
             status: 200,
@@ -919,12 +991,16 @@ mod tests {
             credential_kind: "fleet_token",
             credential_id: "77",
             credential_name: None,
+            client_id: None,
+            client_name: None,
+            client_version: None,
             token_id: "77",
             holder_id: &format!("token:77:{caller}"),
             method: "tools/call",
             tool: Some(tool),
             session_id: None,
             txn_id: None,
+            task_id: None,
             epoch: 3,
             duration_ms: 10,
             status: 200,
@@ -1039,6 +1115,134 @@ mod tests {
         markup.sentence = "ok\n<script>alert(1)</script>".to_owned();
         assert!(!markup.validate_peer_row(&peer, &group));
     }
+
+    #[test]
+    fn old_rows_deserialize_and_absent_client_and_task_fields_stay_omitted() {
+        // A row exactly as a build without A1 serialized it: no client_* and no task_id members.
+        let old = json!({
+            "v": 1,
+            "scope": "group",
+            "role": "target",
+            "kind": "call",
+            "ts_ms": 1_700_000_000_000u64,
+            "trace": "ef".repeat(16),
+            "group_id": "33".repeat(32),
+            "caller": format!("group:{}", "11".repeat(32)),
+            "caller_device_id": "11".repeat(32),
+            "target_device_id": "22".repeat(32),
+            "device_id": "22".repeat(32),
+            "door": "fleet",
+            "credential_kind": "fleet_token",
+            "credential_id": "77",
+            "credential_name": "work",
+            "token_id": "77",
+            "holder_id": "token:77:11",
+            "method": "tools/call",
+            "tool": "files.list",
+            "session_id": null,
+            "txn_id": null,
+            "epoch": 3,
+            "duration_ms": 10,
+            "status": 200,
+            "outcome": "ok",
+            "refusal": null,
+            "error_kind": null,
+            "run_id": null,
+            "exit_code": null,
+            "sentence": "ran files.list",
+            "reached": true
+        });
+        let row: GroupAuditRow =
+            serde_json::from_value(old).expect("an older row still deserializes");
+        assert!(row.client_id.is_none());
+        assert!(row.client_name.is_none());
+        assert!(row.client_version.is_none());
+        assert!(row.task_id.is_none());
+
+        // Absent attribution serializes exactly as before: no new member is written.
+        let plain = paired(
+            RowRole::Target,
+            &"ef".repeat(16),
+            &"11".repeat(32),
+            &"22".repeat(32),
+            1_000,
+            "files.list",
+        );
+        let value = serde_json::to_value(&plain).expect("a row serializes");
+        for field in ["client_id", "client_name", "client_version", "task_id"] {
+            assert!(
+                value.get(field).is_none(),
+                "{field} is omitted when absent: {value}"
+            );
+        }
+
+        // A row carrying the new fields round-trips them and passes peer validation when bounded.
+        let mut carrying = plain.clone();
+        carrying.client_id = Some("dsh-local".to_owned());
+        carrying.client_name = Some("DeepSeek Harness".to_owned());
+        carrying.client_version = Some("0.4.0".to_owned());
+        carrying.task_id = Some("task-0123456789abcdef-boot-1".to_owned());
+        let value = serde_json::to_value(&carrying).expect("a row serializes");
+        assert_eq!(value["client_id"], "dsh-local");
+        assert_eq!(value["client_name"], "DeepSeek Harness");
+        assert_eq!(value["client_version"], "0.4.0");
+        assert_eq!(value["task_id"], "task-0123456789abcdef-boot-1");
+        let back: GroupAuditRow = serde_json::from_value(value).expect("a new row deserializes");
+        assert_eq!(back, carrying);
+        let peer = "22".repeat(32);
+        let group = "33".repeat(32);
+        assert!(carrying.validate_peer_row(&peer, &group));
+
+        // Bounded peer validation still drops malformed/oversized client or task facts.
+        let mut bad_id = carrying.clone();
+        bad_id.client_id = Some("bad id".to_owned());
+        assert!(!bad_id.validate_peer_row(&peer, &group));
+        let mut bad_name = carrying.clone();
+        bad_name.client_name = Some("n\n".to_owned());
+        assert!(!bad_name.validate_peer_row(&peer, &group));
+        let mut bad_task = carrying.clone();
+        bad_task.task_id = Some("t\n".to_owned());
+        assert!(!bad_task.validate_peer_row(&peer, &group));
+    }
+
+    #[test]
+    fn diagnostics_read_the_run_envelope_from_json_content_as_well_as_structured_content() {
+        // Accepted envelope: text content only, no structuredContent.
+        let accepted = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": {
+                "isError": false,
+                "content": [{"type": "text", "text": "{\"id\":\"run-acc\",\"state\":\"accepted\",\"accepted\":true}"}]
+            }
+        });
+        let diagnostics = diagnostics_from_response(Some("runs.exec"), &accepted);
+        assert_eq!(diagnostics.run_id.as_deref(), Some("run-acc"));
+        assert_eq!(diagnostics.exit_code, None);
+
+        // Completed envelope: text content with the ExecResult (id + exit_code).
+        let completed = json!({
+            "jsonrpc": "2.0", "id": 2,
+            "result": {
+                "isError": false,
+                "content": [{"type": "text", "text": "{\"id\":\"run-done\",\"exit_code\":0,\"timed_out\":false}"}]
+            }
+        });
+        let diagnostics = diagnostics_from_response(Some("runs.exec"), &completed);
+        assert_eq!(diagnostics.run_id.as_deref(), Some("run-done"));
+        assert_eq!(diagnostics.exit_code, Some(0));
+
+        // Another tool's `id` is never a run id (terminal.create's id is a session id).
+        let other = json!({
+            "jsonrpc": "2.0", "id": 3,
+            "result": {
+                "isError": false,
+                "content": [{"type": "text", "text": "{\"id\":\"term-1\",\"kind\":\"pty\"}"}]
+            }
+        });
+        let diagnostics = diagnostics_from_response(Some("terminal.create"), &other);
+        assert!(diagnostics.run_id.is_none());
+    }
+
     #[test]
     fn diagnostics_distinguish_exit_timeout_cap_and_success() {
         let success = json!({
@@ -1140,12 +1344,16 @@ mod tests {
                     credential_kind: "fleet_token",
                     credential_id: "77",
                     credential_name: Some("work"),
+                    client_id: None,
+                    client_name: None,
+                    client_version: None,
                     token_id: "77",
                     holder_id: "token:77:caller",
                     method: "tools/call",
                     tool: Some("runs.exec"),
                     session_id: None,
                     txn_id: None,
+                    task_id: None,
                     epoch: 1,
                     duration_ms: 10,
                     status: 200,

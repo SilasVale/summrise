@@ -19,7 +19,7 @@ use crate::task::{
 };
 
 /// The manual entry, rendered into the guide beside the tool list.
-pub const GUIDE: &str = "The task capability is the AI client's unit of work. task.begin {title, plan?, key?} opens one with a one-line title (1..=200 characters), an optional ordered plan of 1..=12 steps (each a {title} object of 1..=80 characters; bare strings are accepted on input) and an optional idempotency key scoped to this holder: repeating begin with the same key and the same title/plan returns the same task (even after task.update changed it, and without re-binding a finished task). A begun task becomes this connection's current task, so following calls may omit the task id; task.begin takes no _meta.summrise.task. task.update {task_id, title?, plan?} changes a running task you hold (at least one field; plan: [] clears the plan); task.end {task_id, outcome, reason?} closes it as completed or aborted and answers the receipt; task.status {task_id} reads state, plan, current step, sessions and counters; task.list {limit?} lists your own tasks newest first. A bare AI call with no task context and no legacy transaction context gets an ad-hoc auto task, titled from the tool and its scrubbed arguments. Only the effective holder may act on a task (a paused task refuses AI changes with task_paused; a handed-over task refuses its former owner with task_handed_over); ended tasks stay readable by their holder while retained, then answer task_unknown.";
+pub const GUIDE: &str = "The task capability is the AI client's unit of work. task.begin {title, plan?, key?} opens one with a one-line title (1..=200 characters), an optional ordered plan of 1..=12 steps (each a {title} object of 1..=80 characters; bare strings are accepted on input) and an optional idempotency key scoped to this holder: repeating begin with the same key and the same title/plan returns the same task (even after task.update changed it, and without re-binding a finished task). A begun task becomes this connection's current task, so following calls may omit the task id; task.begin takes no _meta.summrise.task. task.update {task_id, title?, plan?} changes a running task you hold (at least one field; plan: [] clears the plan); task.end {task_id, outcome, reason?} closes it as completed or aborted and answers the receipt; task.status {task_id} reads state, plan, current step, sessions and counters; task.list {limit?} lists your own tasks newest first. On the AI doors (`/mcp`, `/mcp/all`) any non-ambient call with no running task is refused `task_required` before any side effect: call task.begin first; those doors create no ad-hoc auto task. Ambient session-free reads need no task but still need the client identity headers, and every tools/call on an AI door must send X-Summrise-Client-Id and X-Summrise-Client-Name (missing identity is `client_identity_required`). Only the effective holder may act on a task (a paused task refuses AI changes with task_paused; a handed-over task refuses its former owner with task_handed_over); ended tasks stay readable by their holder while retained, then answer task_unknown.";
 
 /// This capability's declaration: the one place its tools and their schemas are written down.
 pub const CAPABILITY: Capability = Capability {
@@ -29,31 +29,31 @@ pub const CAPABILITY: Capability = Capability {
         ToolDef {
             name: "task.begin",
             destructive: false,
-            description: "Begin a task: the unit of work this connection's calls belong to. title is one line, 1..=200 characters; plan is an optional ordered list of 1..=12 steps, each {title} (1..=80 characters, bare strings accepted); key is an optional idempotency key scoped to this holder — repeating begin with the same key and the same title/plan returns the same task (its current record, without re-binding a finished task). Answers {task_id, state, started_at_ms, plan} and makes a running task the connection's current task, so later calls may omit _meta.summrise.task. task.begin takes no _meta.summrise.task.",
+            description: "Use when you start a unit of work on the device: begin a task before any non-ambient call.\n\ntitle is required and is one line, 1..=200 characters (missing or invalid is -32602 task_title_invalid); plan is an optional ordered list of 1..=12 steps, each {title} (1..=80 characters, bare strings accepted); key is an optional idempotency key scoped to this holder — repeating begin with the same key and the same title/plan returns the same task (its current record, without re-binding a finished task). Answers the work badge {task_id, title, state, started_at_ms, plan, origin, client?, idle_timeout_ms, idle_expires_at_ms, next} and makes a running task the connection's current task, so later calls may omit _meta.summrise.task. task.begin takes no _meta.summrise.task.",
             schema: Some(begin_schema),
         },
         ToolDef {
             name: "task.update",
             destructive: false,
-            description: "Update a running task you hold: title and/or plan (at least one). plan: [] clears the plan; current_step resets to null when its step is gone. Answers {task_id, state, title, plan, current_step}.",
+            description: "Use when a running task's title or plan changes: update it (title and/or plan, at least one).\n\n plan: [] clears the plan; current_step resets to null when its step is gone. Answers {task_id, state, title, plan, current_step}.",
             schema: Some(update_schema),
         },
         ToolDef {
             name: "task.end",
             destructive: false,
-            description: "End a task you hold: outcome completed or aborted, with an optional reason (1..=200 characters). Keeps its terminal sessions and runs, and refuses later calls with task_ended. Answers the receipt {task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms, reason?}.",
+            description: "Use when the work is done or abandoned: end the task with the required outcome completed or aborted.\n\nAn optional reason (1..=200 characters). Keeps its terminal sessions and runs, and refuses later calls with task_ended. Answers the receipt {task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms, reason?}.",
             schema: Some(end_schema),
         },
         ToolDef {
             name: "task.status",
             destructive: false,
-            description: "Read a task you hold: state, title, plan, current_step, sessions, call counters and timing. Ended tasks stay readable while retained; an unknown or evicted id answers task_unknown.",
+            description: "Use when you need the state, plan, current step, sessions, counters or timing of one task, including after reconnect.\n\nRead it by task_id. Ended tasks stay readable while retained; an unknown or evicted id answers task_unknown.",
             schema: Some(status_schema),
         },
         ToolDef {
             name: "task.list",
             destructive: false,
-            description: "List your own tasks, newest first, at most limit (default 20, max 64): summaries {task_id, title, state, origin, paused, plan_steps, current_step, started_at_ms, ended_at_ms?, client?}.",
+            description: "Use when you need to recover your tasks after reconnect or context loss.\n\nList your own tasks newest first, at most limit (default 20, max 64): summaries {task_id, title, state, origin, paused, plan_steps, current_step, started_at_ms, ended_at_ms?, client?}.",
             schema: Some(list_schema),
         },
     ],
@@ -309,7 +309,8 @@ mod tests {
             "task.status",
             "task.list",
             "_meta.summrise.task",
-            "auto task",
+            "task_required",
+            "client_identity_required",
             "task_unknown",
         ] {
             assert!(GUIDE.contains(fact), "the guide names {fact:?}: {GUIDE}");

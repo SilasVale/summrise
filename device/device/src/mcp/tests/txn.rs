@@ -2,6 +2,16 @@ use super::super::*;
 use super::fixture::*;
 use super::helpers::*;
 
+/// Assert no task exists on the device, through the real `/mcp` door's `task.list`.
+async fn assert_no_tasks(device: &Device) {
+    let mut lister = Client::authorized(device).with_manual_task();
+    lister.initialize().await;
+    let listed = lister.call_raw("task.list", json!({})).await;
+    assert_eq!(listed["result"]["isError"], false, "{listed}");
+    let answer: Value = serde_json::from_str(text_of(&listed)).expect("task.list answer");
+    assert_eq!(answer["tasks"], json!([]), "no task exists: {answer}");
+}
+
 #[tokio::test]
 async fn a_goal_round_trips_and_clears_through_the_goal_tool() {
     let (server, _config, _dir) = console_server("mcp-goal-tool");
@@ -306,39 +316,64 @@ async fn a_strict_no_argument_plugin_advertises_and_accepts_a_client_session_tra
         && line["txn"] == begun["txn"]));
 }
 #[tokio::test]
-async fn a_machine_call_without_a_transaction_runs_under_an_auto_task() {
-    // D4 C / D6: a bare AI call with no task context and no legacy transaction no longer answers
-    // the old `txn_required`; it gets an ad-hoc auto task (origin auto), titled from the call.
+async fn a_machine_call_without_a_task_is_refused_on_the_ai_door_and_the_legacy_bridge_still_auto_tasks(
+) {
+    // A7 hard contract: on the `/mcp` AI door a bare work call with no task is refused
+    // `task_required` before any side effect; no ad-hoc auto task is created. The retained raw
+    // legacy bridge (`Caller::Owner` in-process, never an HTTP AI door) keeps the old auto-task
+    // path, so the legacy code stays exercised.
     let device = start("mcp-gate-required").await;
-    let mut client = Client::authorized(&device);
+    let mut client = Client::authorized(&device).with_manual_task();
     client.initialize().await;
 
-    let ran = client
+    let refused = client
         .call_raw("files.write", json!({ "path": "x", "content": "y" }))
         .await;
-    assert_eq!(ran["result"]["isError"], false, "{ran}");
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let data = &refused["result"]["structuredContent"];
+    assert_eq!(data["code"], "task_required", "{data}");
+    assert_eq!(data["next"]["tool"], "task.begin", "{data}");
+    assert_eq!(data["next"]["arguments"]["title"], "...", "{data}");
     assert!(
-        device.config.files_root.join("x").exists(),
-        "the bare AI call ran under its auto task"
+        !device.config.files_root.join("x").exists(),
+        "a call refused task_required ran no side effect"
     );
-
     let lines = audit_lines(&device);
+    let begin = audit_half(&lines, "files.write", "begin");
+    assert_eq!(begin["decision"], "deny", "{begin}");
+    let end = lines
+        .iter()
+        .find(|line| line["event"] == "end" && line["id"] == begin["id"])
+        .expect("the call has an end line");
+    assert_eq!(end["error_kind"], "task_required", "{end}");
+    assert_no_tasks(&device).await;
+
+    // The legacy raw bridge still auto-tasks a bare work call.
+    let (server, config, _dir) = console_server("mcp-gate-required-raw");
+    let ran = legacy_call(
+        &server,
+        "files.write",
+        json!({ "path": "raw.txt", "content": "y" }),
+    )
+    .await;
+    assert_eq!(ran["result"]["isError"], false, "{ran}");
+    let lines = audit_lines_of(&config);
     let begin = audit_half(&lines, "files.write", "begin");
     assert_eq!(begin["decision"], "allow", "{begin}");
     let task_id = begin["task_id"]
         .as_str()
-        .expect("the auto task is on the audit row");
+        .expect("the legacy raw bridge auto task is on the audit row");
     assert!(task_id.starts_with("task-"), "{begin}");
     assert!(
         begin["txn"]
             .as_str()
             .is_some_and(|txn| txn.starts_with("txn-")),
-        "the call rides its auto task's transaction: {begin}"
+        "the legacy call rides its auto task's transaction: {begin}"
     );
     let end = lines
         .iter()
         .find(|line| line["event"] == "end" && line["id"] == begin["id"])
-        .expect("the call has an end line");
+        .expect("the legacy call has an end line");
     assert_eq!(end["ok"], true, "{end}");
     assert_eq!(end["task_id"], json!(task_id), "{end}");
 }
@@ -348,6 +383,15 @@ async fn a_bootstrap_call_is_audited_with_no_transaction() {
     let mut client = Client::authorized(&device);
     client.initialize().await;
 
+    // A7: `terminal.create` is work, so the AI door requires a running task first.
+    let begun = client
+        .call_raw("task.begin", json!({ "title": "bootstrap session" }))
+        .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task_id = serde_json::from_str::<Value>(text_of(&begun)).expect("begin answer")["task_id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
     let created = client
         .call_raw("terminal.create", json!({ "kind": "pty" }))
         .await;
@@ -356,23 +400,22 @@ async fn a_bootstrap_call_is_audited_with_no_transaction() {
     let lines = audit_lines(&device);
     let begin = audit_half(&lines, "terminal.create", "begin");
     assert_eq!(begin["decision"], "allow", "{begin}");
-    // A bare AI `terminal.create` now runs under an auto task, so it mints and carries that
-    // task's transaction (bootstrap still says why the policy admitted the call).
+    // Under the explicit task the call rides that task's transaction (bootstrap still says why
+    // the policy admitted the call).
     assert!(
         begin["txn"]
             .as_str()
             .is_some_and(|txn| txn.starts_with("txn-")),
-        "the auto task's transaction is on the row: {begin}"
+        "the task's transaction is on the row: {begin}"
     );
     assert_eq!(
         begin["bootstrap"], true,
         "the row says the call is the bootstrap kind: {begin}"
     );
-    assert!(
-        begin["task_id"]
-            .as_str()
-            .is_some_and(|task| task.starts_with("task-")),
-        "the auto task is attributed: {begin}"
+    assert_eq!(
+        begin["task_id"],
+        json!(task_id),
+        "the explicit task is attributed: {begin}"
     );
     let end = lines
         .iter()
@@ -391,14 +434,12 @@ async fn an_exempt_read_is_audited_with_no_transaction() {
 
     let lines = audit_lines(&device);
     let begin = audit_half(&lines, "terminal.list", "begin");
-    // The exempt read is a bare AI call: it gets an ad-hoc auto task and is admitted through
-    // that task's transaction, so it counts on the task (D7) while staying exempt from needing
-    // a legacy working transaction (`bootstrap` is still absent).
+    // A6: `terminal.list` is a session-free ambient read, so a bare AI call creates no auto task
+    // and rides no transaction (`bootstrap` is still absent); it stays exempt from needing a
+    // legacy working transaction.
     assert!(
-        begin["txn"]
-            .as_str()
-            .is_some_and(|txn| txn.starts_with("txn-")),
-        "the auto task's transaction is on the row: {begin}"
+        begin.get("txn").is_none() || begin["txn"].is_null(),
+        "an ambient read carries no transaction: {begin}"
     );
     assert_eq!(begin["decision"], "allow", "{begin}");
     assert!(
@@ -406,10 +447,8 @@ async fn an_exempt_read_is_audited_with_no_transaction() {
         "a read is exempt, not the call that makes a transaction possible: {begin}"
     );
     assert!(
-        begin["task_id"]
-            .as_str()
-            .is_some_and(|task| task.starts_with("task-")),
-        "the auto task is attributed: {begin}"
+        begin.get("task_id").is_none(),
+        "an ambient read leaves no auto task: {begin}"
     );
 }
 #[tokio::test]
@@ -656,25 +695,42 @@ async fn a_client_cannot_ride_a_device_scope_transaction() {
     );
 }
 #[tokio::test]
-async fn a_session_less_call_without_any_transaction_runs_under_an_auto_task() {
-    // D4 C / D6 replaced the old `txn_required` answer for a bare AI call: it now runs under an
-    // ad-hoc auto task with its own transaction (see `mcp::tests::task` for the full binding).
+async fn a_session_less_call_without_a_task_is_refused_on_the_ai_door() {
+    // A7: a session-less work call is no exception: on `/mcp` it needs a running task and is
+    // refused `task_required` before any side effect (no ad-hoc auto task).
     let device = start("mcp-gate-device-required").await;
-    let mut client = Client::authorized(&device);
+    let mut client = Client::authorized(&device).with_manual_task();
     client.initialize().await;
 
+    let refused = client
+        .call_raw("memory.append", json!({ "text": "no transaction" }))
+        .await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert_eq!(
+        refused["result"]["structuredContent"]["code"], "task_required",
+        "{refused}"
+    );
+    assert_no_tasks(&device).await;
+
+    let begun = client
+        .call_raw("task.begin", json!({ "title": "device work" }))
+        .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task_id = serde_json::from_str::<Value>(text_of(&begun)).expect("begin answer")["task_id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
     let ran = client
         .call_raw("memory.append", json!({ "text": "no transaction" }))
         .await;
     assert_eq!(ran["result"]["isError"], false, "{ran}");
     let lines = audit_lines(&device);
-    let begin = audit_half(&lines, "memory.append", "begin");
-    assert!(
-        begin["task_id"]
-            .as_str()
-            .is_some_and(|task| task.starts_with("task-")),
-        "the ad-hoc auto task is attributed: {begin}"
-    );
+    let begin = lines
+        .iter()
+        .rev()
+        .find(|line| line["tool"] == "memory.append" && line["event"] == "begin")
+        .expect("the admitted memory.append begin row");
+    assert_eq!(begin["task_id"], json!(task_id), "{begin}");
 }
 /// **BEGINNING ON AN UNKNOWN SESSION SAYS A RESTART RESETS SESSIONS.**
 ///
@@ -718,16 +774,16 @@ async fn beginning_on_an_unknown_session_carries_the_restart_hint() {
 }
 #[tokio::test]
 async fn a_call_under_an_unknown_transaction_is_refused() {
-    let device = start("mcp-gate-unknown").await;
-    let mut client = Client::authorized(&device);
-    client.initialize().await;
-
-    let refused = client
-        .call_raw(
-            "files.write",
-            json!({ "path": "unknown.txt", "content": "x", "txn": "txn-999" }),
-        )
-        .await;
+    // The `txn` argument is legacy internal machinery; the retained raw bridge still refuses an
+    // unknown record (`txn_unknown`) and audited the id. AI doors refuse the legacy txn tools and
+    // do not rely on this argument (they need a task).
+    let (server, config, _dir) = console_server("mcp-gate-unknown");
+    let refused = legacy_call(
+        &server,
+        "files.write",
+        json!({ "path": "unknown.txt", "content": "x", "txn": "txn-999" }),
+    )
+    .await;
 
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     let sentence = text_of(&refused);
@@ -744,10 +800,10 @@ async fn a_call_under_an_unknown_transaction_is_refused() {
         "the refusal names the fix after a restart: {sentence}"
     );
     assert!(
-        !device.config.files_root.join("unknown.txt").exists(),
+        !config.files_root.join("unknown.txt").exists(),
         "a call refused for its transaction did not run"
     );
-    let lines = audit_lines(&device);
+    let lines = audit_lines_of(&config);
     let end = audit_half(&lines, "files.write", "end");
     assert_eq!(end["error_kind"], "txn_unknown", "{end}");
     assert_eq!(

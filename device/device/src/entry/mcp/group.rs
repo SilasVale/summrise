@@ -203,20 +203,40 @@ impl GroupMcpHookImpl {
         let Some(token) = call.fleet_token.as_deref() else {
             return Err(self.refuse(None, 400, "invalid_request", None, &call).await);
         };
-        let body = match serde_json::to_vec(&call.request) {
+        // The local `/mcp/all` gateway could not pass HTTP headers through the group op, so it
+        // stamped the accepted client hint into the forwarded request. Lift it into the
+        // reconstructed request's `X-Summrise-Client-*` headers and strip it from the body, so the
+        // aggregate handler parses it exactly like a direct HTTP door and a raw client cannot
+        // smuggle the member into the target request.
+        let hint = crate::mcp::ClientHint::from_request(&call.request);
+        let mut request_body = call.request.clone();
+        crate::mcp::ClientHint::strip(&mut request_body);
+        let body = match serde_json::to_vec(&request_body) {
             Ok(body) => body,
             Err(_) => {
                 return Err(self.refuse(None, 400, "invalid_request", None, &call).await);
             }
         };
-        let request = match Request::builder()
+        let mut builder = Request::builder()
             .method("POST")
             .uri("/mcp/all")
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "application/json")
-            .header(header::AUTHORIZATION, format!("Bearer {token}"))
-            .body(Body::from(body))
-        {
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        if let Some(hint) = &hint {
+            for (name, value) in [
+                ("x-summrise-client-id", hint.id.as_deref()),
+                ("x-summrise-client-name", hint.name.as_deref()),
+                ("x-summrise-client-version", hint.version.as_deref()),
+            ] {
+                if let Some(value) = value {
+                    if let Ok(header_value) = axum::http::HeaderValue::from_str(value) {
+                        builder = builder.header(name, header_value);
+                    }
+                }
+            }
+        }
+        let request = match builder.body(Body::from(body)) {
             Ok(request) => request,
             Err(_) => {
                 return Err(self.refuse(None, 400, "invalid_request", None, &call).await);

@@ -24,7 +24,7 @@ test("inline spans keep document order and line numbers count every occurrence",
 });
 
 test("routes, identifiers and MCP tool names are skipped, not mistaken for paths", () => {
-  for (const token of ["/panel", "#home", "terminal", "tools/list", "prefers-reduced-motion"]) {
+  for (const token of ["/panel", "#home", "terminal", "tools/list", "tools/call", "prefers-reduced-motion"]) {
     assert.equal(classifySpan("AGENTS.md", token).kind, "skip", token);
   }
 });

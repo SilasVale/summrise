@@ -16,6 +16,9 @@ use serde_json::{json, Value};
 /// decisions are tool-level results from the approval policy gate, not a `CallFailure` variant.
 pub(crate) enum CallFailure {
     Arguments(String),
+    /// A protocol `-32602` argument error that also carries structured facts (e.g.
+    /// `{"code": "task_title_invalid"}`) in the JSON-RPC error's `data`.
+    ArgumentsNamed(String, Value),
     Refused(String),
     /// A refusal that also names structured facts in the result's `structuredContent`.
     RefusedNamed(String, Value),
@@ -27,7 +30,9 @@ impl CallFailure {
     /// The JSON-RPC code an authorization or protocol error carries.
     pub(super) fn code(&self) -> i32 {
         match self {
-            CallFailure::Arguments(_) => ErrorCode::INVALID_PARAMS.0,
+            CallFailure::Arguments(_) | CallFailure::ArgumentsNamed(..) => {
+                ErrorCode::INVALID_PARAMS.0
+            }
             CallFailure::Internal(_) => ErrorCode::INTERNAL_ERROR.0,
             CallFailure::Denied(_) => -32001,
             CallFailure::Refused(_) | CallFailure::RefusedNamed(..) => ErrorCode::INTERNAL_ERROR.0,
@@ -37,6 +42,7 @@ impl CallFailure {
     pub(super) fn message(&self) -> &str {
         match self {
             CallFailure::Arguments(message)
+            | CallFailure::ArgumentsNamed(message, _)
             | CallFailure::Refused(message)
             | CallFailure::RefusedNamed(message, _)
             | CallFailure::Internal(message)
@@ -48,6 +54,9 @@ impl CallFailure {
     pub(super) fn into_mcp_error(self) -> McpError {
         match self {
             CallFailure::Arguments(message) => McpError::invalid_params(message, None),
+            CallFailure::ArgumentsNamed(message, data) => {
+                McpError::invalid_params(message, Some(data))
+            }
             CallFailure::Internal(message) => McpError::internal_error(message, None),
             CallFailure::Denied(message) => McpError::new(ErrorCode(-32001), message, None),
             CallFailure::Refused(message) | CallFailure::RefusedNamed(message, _) => {
@@ -68,6 +77,16 @@ pub(super) fn jsonrpc_error(id: Value, code: i32, message: &str) -> Value {
         "jsonrpc": "2.0",
         "id": id,
         "error": { "code": code, "message": message },
+    })
+}
+
+/// A JSON-RPC 2.0 error answer with structured `error.data` (a stable refusal code beside the
+/// protocol `-32602`, e.g. `task_title_invalid`).
+pub(super) fn jsonrpc_error_data(id: Value, code: i32, message: &str, data: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message, "data": data },
     })
 }
 

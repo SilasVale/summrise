@@ -17,11 +17,10 @@ use serde_json::{json, Value};
 use summrise_core::task::{device_prefix, TaskId};
 
 use crate::group::fence;
+use crate::mcp::ClientHint;
 
-use super::audit::{
-    diagnostics_from_response, token_display_name, CallDiagnostics, GroupAuditRow, RowFacts,
-    RowRole,
-};
+use super::audit::{diagnostics_from_response, token_display_name, CallDiagnostics};
+use super::caller_audit::CallerAudit;
 use super::exec::DirectTarget;
 use super::fleet_methods::LocalAnswer;
 use super::frame::{
@@ -93,92 +92,6 @@ fn fleet_may_have_run(method: &str, error: &DirectError) -> bool {
             error.code.as_str(),
             "timeout" | "target_timeout" | "internal_error" | "bad_gateway"
         )
-}
-
-/// The caller's audit identity for one attempt.
-struct CallerAudit<'a> {
-    trace: &'a str,
-    group_id: &'a str,
-    caller_device_id: &'a str,
-    target_device_id: &'a str,
-    door: &'a str,
-    credential_kind: &'a str,
-    credential_id: &'a str,
-    credential_name: Option<String>,
-    token_id: &'a str,
-    holder_id: &'a str,
-    method: &'a str,
-    tool: Option<&'a str>,
-    epoch: u64,
-}
-
-impl CallerAudit<'_> {
-    #[allow(clippy::too_many_arguments)]
-    async fn write(
-        &self,
-        backend: &dyn DirectBackend,
-        outcome: &str,
-        refusal: Option<&str>,
-        status: u16,
-        reached: bool,
-        duration_ms: u64,
-        session_id: Option<&str>,
-        txn_id: Option<&str>,
-    ) {
-        self.write_diag(
-            backend,
-            outcome,
-            refusal,
-            status,
-            reached,
-            duration_ms,
-            session_id,
-            txn_id,
-            &CallDiagnostics::default(),
-        )
-        .await;
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn write_diag(
-        &self,
-        backend: &dyn DirectBackend,
-        outcome: &str,
-        refusal: Option<&str>,
-        status: u16,
-        reached: bool,
-        duration_ms: u64,
-        session_id: Option<&str>,
-        txn_id: Option<&str>,
-        diagnostics: &CallDiagnostics,
-    ) {
-        let row = GroupAuditRow::new(RowFacts {
-            role: RowRole::Caller,
-            ts_ms: backend.now_ms(),
-            trace: self.trace,
-            group_id: self.group_id,
-            caller_device_id: self.caller_device_id,
-            target_device_id: self.target_device_id,
-            door: self.door,
-            credential_kind: self.credential_kind,
-            credential_id: self.credential_id,
-            credential_name: self.credential_name.as_deref(),
-            token_id: self.token_id,
-            holder_id: self.holder_id,
-            method: self.method,
-            tool: self.tool,
-            session_id,
-            txn_id,
-            epoch: self.epoch,
-            duration_ms,
-            status,
-            outcome,
-            refusal,
-            diagnostics: diagnostics.clone(),
-            reached,
-        });
-        backend.audit().append(&row).await;
-    }
 }
 
 fn elapsed_ms(started: Instant) -> u64 {
@@ -740,6 +653,9 @@ pub async fn call_page(
                 credential_kind: "page_grant",
                 credential_id: $hook,
                 credential_name: None,
+                client_id: None,
+                client_name: None,
+                client_version: None,
                 token_id: "",
                 holder_id: $holder,
                 method: $method,
@@ -771,6 +687,9 @@ pub async fn call_page(
                 credential_kind: "page_grant",
                 credential_id: $hook,
                 credential_name: None,
+                client_id: None,
+                client_name: None,
+                client_version: None,
                 token_id: "",
                 holder_id: $holder,
                 method: $method,
@@ -1364,6 +1283,10 @@ pub async fn call_fleet(
 /// [`call_fleet`] with the gateway's boot-scoped Access state, so the observed `/mcp/all`
 /// `initialize.clientInfo` (display attribution only) and last activity reach
 /// `GET /api/local/clients`. Production passes `Some`; tests without an HTTP route pass `None`.
+///
+/// `client` is the optional `X-Summrise-Client-*` attribution the `/mcp/all` gateway captured
+/// from the HTTP headers (display only; never authorization). An empty hint keeps today's rows
+/// and target frame byte-for-byte.
 #[allow(clippy::result_large_err)]
 pub(crate) async fn call_fleet_observed(
     backend: Arc<dyn DirectBackend>,
@@ -1371,6 +1294,21 @@ pub(crate) async fn call_fleet_observed(
     token: &str,
     request: &Value,
     access: Option<&crate::operator::access::AccessState>,
+) -> Result<Value, CallError> {
+    let no_client = ClientHint::default();
+    call_fleet_with_client(backend, target_hook, token, request, access, &no_client).await
+}
+
+/// [`call_fleet_observed`] carrying the optional `X-Summrise-Client-*` attribution the local
+/// `/mcp/all` gateway captured (display only; an empty hint keeps today's rows and frame).
+#[allow(clippy::result_large_err)]
+pub(crate) async fn call_fleet_with_client(
+    backend: Arc<dyn DirectBackend>,
+    target_hook: Option<Arc<DirectTarget>>,
+    token: &str,
+    request: &Value,
+    access: Option<&crate::operator::access::AccessState>,
+    client: &ClientHint,
 ) -> Result<Value, CallError> {
     let started = Instant::now();
     let trace = crate::entry::mcp::forward::mint_trace();
@@ -1405,6 +1343,9 @@ pub(crate) async fn call_fleet_observed(
                 credential_kind: "fleet_token",
                 credential_id: $token_id,
                 credential_name: token_display_name(&view.snapshot.tokens, $token_id),
+                client_id: client.id.clone(),
+                client_name: client.name.clone(),
+                client_version: client.version.clone(),
                 token_id: $token_id,
                 holder_id: $holder,
                 method: $method,
@@ -1436,6 +1377,9 @@ pub(crate) async fn call_fleet_observed(
                 credential_kind: "fleet_token",
                 credential_id: $token_id,
                 credential_name: token_display_name(&view.snapshot.tokens, $token_id),
+                client_id: client.id.clone(),
+                client_name: client.name.clone(),
+                client_version: client.version.clone(),
                 token_id: $token_id,
                 holder_id: $holder,
                 method: $method,
@@ -1555,6 +1499,8 @@ pub(crate) async fn call_fleet_observed(
         .find(|record| record.token_hash == hash)
         .expect("the token was matched above");
     let token_id = record.id.clone();
+    // The row's holder identity stays the legacy `token:<record>:<caller>`; a client id scopes
+    // the target's *task-resolution* holder (see `mcp/call.rs`), never the credential identity.
     let holder_id = format!("token:{token_id}:{self_id}");
     let scope_devices: Vec<String> = record
         .device_ids
@@ -1632,6 +1578,9 @@ pub(crate) async fn call_fleet_observed(
     // else the explicit-device-or-single-device default.
     let mut forwarded = request.clone();
     let taken = take_device_argument(&mut forwarded);
+    // The gateway is the only party that may stamp client attribution into the forwarded
+    // request: strip any client-supplied copy first, then stamp the header-derived hint.
+    client.stamp(&mut forwarded);
     let target = match resolve_call_target(
         tool.as_deref(),
         taken,
@@ -2265,6 +2214,18 @@ pub(crate) async fn fleet_mcp_observed(
     request: &Value,
     access: Option<&crate::operator::access::AccessState>,
 ) -> Response {
+    let no_client = ClientHint::default();
+    fleet_mcp_observed_with_client(token, request, access, &no_client).await
+}
+
+/// [`fleet_mcp_observed`] carrying the `X-Summrise-Client-*` attribution the local `/mcp/all`
+/// gateway parsed from the HTTP headers (display only; absent headers keep today's answer).
+pub(crate) async fn fleet_mcp_observed_with_client(
+    token: &str,
+    request: &Value,
+    access: Option<&crate::operator::access::AccessState>,
+    client: &ClientHint,
+) -> Response {
     let Some(backend) = super::installed_backend() else {
         let error = DirectError::retry(
             "group_unavailable",
@@ -2274,7 +2235,7 @@ pub(crate) async fn fleet_mcp_observed(
         return fleet_mcp_failure_response(&error, "", request, "", false);
     };
     let target = super::installed_target();
-    match call_fleet_observed(backend, target, token, request, access).await {
+    match call_fleet_with_client(backend, target, token, request, access, client).await {
         Ok(value) => json_ok(value),
         Err(failure) => {
             if failure.mcp_readable {

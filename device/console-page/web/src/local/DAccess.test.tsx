@@ -219,7 +219,7 @@ describe("DAccess: endpoints and Chinese D chrome", () => {
     await waitFor(() => expect(document.querySelectorAll("[data-lf-access-pending]").length).toBe(2));
     expect(document.querySelector("[data-lf-access-pending][data-lf-access-pending-tool='terminal.write']")).toBeTruthy();
     // Page-only controls are labelled; the AI cannot approve.
-    expect(text).toContain("只有目标机器本机页面能确认");
+    expect(text).toContain("本页没有逐次审批入口");
     expect(text).toContain("AI 不能自行批准");
   });
 });

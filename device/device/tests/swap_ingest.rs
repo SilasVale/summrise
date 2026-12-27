@@ -5,6 +5,7 @@
 //! touched: the app records `staged` at start from the request, then `applied` when the supervisor's
 //! result appears, and the request staying on disk does not flip the document back to `staged`.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -137,13 +138,26 @@ impl Running {
             .unwrap_or_else(|error| panic!("the panel answer is JSON ({error}): {body}"))
     }
 
-    /// The real MCP door, using the install token exactly as a product client does.
+    /// The real MCP door, using the install token exactly as a product client does and the
+    /// v2.2.16 AI hard-contract identity headers every `/mcp` tools/call must carry.
     async fn connect(&self) -> RunningService<RoleClient, ()> {
-        let config = StreamableHttpClientTransportConfig::with_uri(format!(
+        let mut custom_headers = HashMap::new();
+        for (name, value) in [
+            ("x-summrise-client-id", "swap-ingest"),
+            ("x-summrise-client-name", "Swap ingest wire"),
+            ("x-summrise-client-version", "0.1.0"),
+        ] {
+            custom_headers.insert(
+                reqwest::header::HeaderName::from_static(name),
+                reqwest::header::HeaderValue::from_static(value),
+            );
+        }
+        let mut config = StreamableHttpClientTransportConfig::with_uri(format!(
             "http://127.0.0.1:{}/mcp",
             self.port
         ))
         .auth_header(token_hex());
+        config.custom_headers = custom_headers;
         ().serve(StreamableHttpClientTransport::from_config(config))
             .await
             .unwrap_or_else(|error| panic!("the MCP client handshakes: {error}"))

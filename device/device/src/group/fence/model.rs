@@ -81,7 +81,10 @@ pub struct GroupPolicy {
 impl Default for GroupPolicy {
     fn default() -> Self {
         Self {
-            allow_member_destructive: true,
+            // Opt-in: a member's page may not run destructive tools on another machine unless
+            // a group admin turns this on explicitly. The page bridge is a read-only
+            // observation window by default; fleet tokens keep their own per-token consent.
+            allow_member_destructive: false,
             invite_ttl_ms: 600_000,
         }
     }
@@ -1313,7 +1316,10 @@ mod tests {
 
     #[test]
     fn default_policy_is_valid() {
-        GroupPolicy::default().validate().expect("default policy");
+        let policy = GroupPolicy::default();
+        policy.validate().expect("default policy");
+        // A page holder's remote destructive call is opt-in per group, never the default.
+        assert!(!policy.allow_member_destructive);
         assert!(GroupPolicy {
             allow_member_destructive: true,
             invite_ttl_ms: 1

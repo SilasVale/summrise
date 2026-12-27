@@ -406,6 +406,11 @@ async function mount(scenario: Scenario): Promise<{ server: ReturnType<typeof ma
   act(() => {
     eventsSource()!.emit("snapshot", { lines: [], running: [] });
   });
+  // Since 2026-12-27 the 2.2.14 desktop workbench is mounted by the 展开实时画面 overlay on the
+  // home page; these cases drive it through that overlay.
+  await waitFor(() => expect(document.querySelector("[data-lf-home-live]")).toBeTruthy(), { timeout: 4_000 });
+  fireEvent.click(document.querySelector("[data-lf-home-live]")!);
+  await waitFor(() => expect(document.querySelector("[data-lf-overlay]")).toBeTruthy(), { timeout: 4_000 });
   return { server, now };
 }
 
@@ -480,7 +485,7 @@ describe("the 2.2.14 desktop workbench", () => {
 
     // Global chrome: the topbar says idle, no task crumb, no green live state.
     expect(attrOf("[data-lf-live-chip]", "data-lf-live-tone")).toBe("idle");
-    expect(textOf("[data-lf-live-chip]")).toContain("空闲 · 无任务运行中");
+    expect(textOf("[data-lf-live-chip]")).toContain("AI 空闲");
     expect(document.querySelector("[data-lf-task-chip]")).toBeNull();
     expect(attrOf("[data-lf-stage]", "data-lf-stage-mode")).toBe("idle");
     expect(attrOf("[data-lf-ops]", "data-lf-ops-state")).toBe("idle");
@@ -555,12 +560,15 @@ describe("the 2.2.14 desktop workbench", () => {
     // Topbar global status and the one rail destination.
     await waitFor(() => expect(textOf("[data-lf-live-chip]")).toContain("4 个任务运行中"), { timeout: 4_000 });
     expect(attrOf("[data-lf-live-chip]", "data-lf-live-tone")).toBe("operating");
+    // 2026-12-27 shell: two rail destinations (工作台 / 设置) and the task title on the home thread
+    // under the overlay; the overlay itself carries no second rail or topbar.
     expect(document.querySelectorAll("[data-lf-rail] [aria-current='page']").length).toBe(1);
-    expect(attrOf("[data-lf-rail] [aria-current='page']", "data-lf-rail-btn")).toBe("workbench");
+    expect(attrOf("[data-lf-rail] [aria-current='page']", "data-lf-rail-btn")).toBe("home");
     expect(document.querySelectorAll("[aria-current='page']").length).toBe(1);
     const railText = textOf("[data-lf-rail]");
-    for (const label of ["AI 工作台", "本机", "接入与策略"]) expect(railText).toContain(label);
-    expect(textOf("[data-lf-topbar]")).toContain("修复 checkout 布局");
+    for (const label of ["工作台", "设置"]) expect(railText).toContain(label);
+    expect(textOf("[data-lf-thread-title]")).toContain("修复 checkout 布局");
+    expect(document.querySelector("[data-lf-overlay] [data-lf-topbar]")).toBeNull();
 
     await feedMainTail(RUN_TAIL_LIVE, false, now);
     await waitFor(() => expect(textOf("[data-lf-run-tail]")).toContain("等待跳转 /checkout/success"), { timeout: 4_000 });
@@ -678,13 +686,16 @@ describe("the 2.2.14 desktop workbench", () => {
     expect(textOf("[data-lf-stagebar]")).not.toContain("固定 ·");
     assertNoOperatorWrites(server);
 
-    // The topbar task picker switches client-side and pins the picked task (no server write).
-    fireEvent.click(document.querySelector("[data-lf-task-picker]")!);
-    await waitFor(() => expect(document.querySelector("[data-lf-task-menu]")).toBeTruthy(), { timeout: 4_000 });
-    fireEvent.click(document.querySelector('[data-lf-task-pick="task-demo"]')!);
+    // Picking a recent task on the home thread pins it client-side (no server write); reopening 展开实时画面
+    // shows the stage fixed on the picked task.
+    fireEvent.click(document.querySelector("[data-lf-overlay-close]")!);
+    await waitFor(() => expect(document.querySelector("[data-lf-overlay]")).toBeNull(), { timeout: 4_000 });
+    fireEvent.click(document.querySelector('[data-lf-recent-task="task-demo"]')!);
+    await waitFor(() => expect(attrOf("[data-lf-thread]", "data-lf-thread-task")).toBe("task-demo"), { timeout: 4_000 });
+    await waitFor(() => expect(document.querySelector("[data-lf-home-live]")).toBeTruthy(), { timeout: 4_000 });
+    fireEvent.click(document.querySelector("[data-lf-home-live]")!);
     await waitFor(() => expect(attrOf("[data-lf-ops]", "data-lf-ops-task")).toBe("task-demo"), { timeout: 4_000 });
     expect(attrOf("[data-lf-follow]", "aria-checked")).toBe("false");
-    expect(textOf("[data-lf-task-chip]")).toContain("修复 checkout 布局");
     expect(textOf("[data-lf-stagebar]")).toContain("固定 · 修复 checkout 布局");
 
     // The follow switch resumes following; no task state is written.

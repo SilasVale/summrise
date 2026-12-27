@@ -35,6 +35,7 @@
 //! `tests/local_mcp.rs`; this file pins the local scope signal, the directly served page and the
 //! closed hub surface.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -194,10 +195,23 @@ impl LocalDevice {
     }
 
     /// Connect rmcp's streamable-HTTP client with the install token as its bearer (the local
-    /// owner door's own credential; no assertion or browser cookie exists locally).
+    /// owner door's own credential; no assertion or browser cookie exists locally) and the
+    /// v2.2.16 AI hard-contract identity headers every `/mcp` tools/call must carry.
     async fn connect(&self) -> RunningService<RoleClient, ()> {
-        let config = StreamableHttpClientTransportConfig::with_uri(self.url("/mcp"))
+        let mut custom_headers = HashMap::new();
+        for (name, value) in [
+            ("x-summrise-client-id", "local-entry-scope"),
+            ("x-summrise-client-name", "Local entry scope"),
+            ("x-summrise-client-version", "0.1.0"),
+        ] {
+            custom_headers.insert(
+                reqwest::header::HeaderName::from_static(name),
+                reqwest::header::HeaderValue::from_static(value),
+            );
+        }
+        let mut config = StreamableHttpClientTransportConfig::with_uri(self.url("/mcp"))
             .auth_header(token_hex());
+        config.custom_headers = custom_headers;
         ().serve(StreamableHttpClientTransport::from_config(config))
             .await
             .unwrap_or_else(|error| {
