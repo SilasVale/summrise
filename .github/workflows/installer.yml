@@ -537,8 +537,13 @@ jobs:
           if (-not (Get-Command signtool -ErrorAction SilentlyContinue)) { throw 'signtool.exe not found under Windows Kits or PATH' }
           $root = 'device/installer/signing/summrise-internal-root.cer'
           if (-not (Test-Path -LiteralPath $root -PathType Leaf)) { throw "the E2a root certificate is missing: $root" }
-          Import-Certificate -FilePath $root -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
-          Import-Certificate -FilePath $root -CertStoreLocation 'Cert:\CurrentUser\TrustedPublisher' | Out-Null
+          # `Import-Certificate` into the CurrentUser Root store can wait for a confirmation window
+          # that a CI runner never answers (measured 2026-12-27: the step stayed silent for 5+
+          # minutes); certutil adds the same certificate to the same user stores without a window.
+          & certutil.exe -addstore -user Root $root | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "certutil could not add the E2a root to the CurrentUser Root store (exit $LASTEXITCODE)" }
+          & certutil.exe -addstore -user TrustedPublisher $root | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "certutil could not add the E2a root to the CurrentUser TrustedPublisher store (exit $LASTEXITCODE)" }
           Write-Host "E2a root SHA256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $root).Hash)"
           $files = @(
             'device/target/release/summrise-launch.exe',
