@@ -24,6 +24,7 @@
 
 #![cfg(unix)]
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -139,9 +140,23 @@ impl Device {
         panic!("the device did not become healthy within {START_TIMEOUT:?} ({last})");
     }
 
+    /// rmcp's own client with the install token and the v2.2.16 AI hard-contract identity headers
+    /// a product client sends on every request; the forward wire drives the real `/mcp` door.
     async fn connect(&self) -> RunningService<RoleClient, ()> {
-        let config = StreamableHttpClientTransportConfig::with_uri(self.url("/mcp"))
+        let mut custom_headers = HashMap::new();
+        for (name, value) in [
+            ("x-summrise-client-id", "forward-wire"),
+            ("x-summrise-client-name", "Forward wire test"),
+            ("x-summrise-client-version", "0.1.0"),
+        ] {
+            custom_headers.insert(
+                reqwest::header::HeaderName::from_static(name),
+                reqwest::header::HeaderValue::from_static(value),
+            );
+        }
+        let mut config = StreamableHttpClientTransportConfig::with_uri(self.url("/mcp"))
             .auth_header(token_hex());
+        config.custom_headers = custom_headers;
         ().serve(StreamableHttpClientTransport::from_config(config))
             .await
             .unwrap_or_else(|error| panic!("the MCP handshake fails: {error}"))
