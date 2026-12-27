@@ -5,28 +5,17 @@ removed the old public-console, hub-entry, 2.1.0 and autonomous-loop records fro
 they remain in **git history** only. When a sentence in an old commit or an external note disagrees
 with these documents, these documents win.
 
-> **2026-12-27 current state (v2.2.15).** `v2.2.15` is the published hardening release and live
-> canary pointer: source `main` `515e8bfa118dd753785aff6ceac35a5e7a20def5`, tag `v2.2.15`, release `498685274`, source CI
-> `51978029598` (attempt 1, all five jobs success, 16:50:20–17:12:22Z, run completed 17:12:23Z), installer `51980755738` (attempt 1, both jobs success, Linux hub/broker/relay 17:12:52–17:18:09Z and Windows installer 17:18:11–17:42:23Z, run completed 17:42:23Z, 22 assets in the draft release bundle); pointer
-> `48730d3a814941aa5f06be563e7850f910a2f78bf08fb172e3bf83e8c561eafe` (605 bytes; previous `a2eb67618c251d40bee779290eac30db09c22d99450f264cd3f0f2375ae674b3`; rollback
-> **`2.2.14`**, with 2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained; `verify-release`
-> **67 PASS / 0 FAIL, VERDICT=PASS**). It ships on the 2.2.14 read-only desktop workbench: break-glass stop/resume
-> outside the workbench (desktop tray/menu + `scripts/operator-stop`), approval honesty
-> (`approval_ui=0`; an Ask fails fast with `approval_unavailable` when only non-approval viewers
-> are connected; a legacy approval-capable viewer keeps the flow), operator-only plugin mutations
-> (AI profile 38 core + 19 full = 57 advertised + 7 operator-only/internal; page catalogue 64;
-> unsandboxed install warning), the F3 upgrade-probe fix (probe skips `chrome-profile`; the rollout
-> no longer pre-stops the browser), a pinned page-test TZ, Windows real-browser smoke, the hub
-> rollback drill and the current/history docs split. No MCP protocol-version, group-state,
-> data-layout or token-format migration; no new dependency or DSH restart; older tokens keep their
-> signed snapshots. Hub on 2.2.15 `role: node`, group `Local` 3/3; 9VH/84T on 2.2.15 with
-> `<install>\data` preserved and `previous=2.2.14`. Acceptance remains **accepted
-> canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20); the
-> [2026-12-27 addendum](design/2026-12-27-acceptance-addendum.md) records the re-scoped `R-3`/B1
-> entry (`R3_STATUS`: PARTIAL), the hub rollback drill (`ROLLBACK_STATUS`: PASS)
-> and the open OWNER items, and is not a new sign-off. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.15-hardening/`; the 2.2.14 release
-> record is [history/2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md);
-> 2.2.13 and earlier records remain in [history/README.md](history/README.md).
+> **2026-12-27 current state (v2.2.16).** `v2.2.16` is the published single release and live
+> canary pointer: source `main` `ea62f4e7395986f9e2d8ea249b4a38b80ff4c8d7`, tag `v2.2.16`, release `499538954`, source CI
+> `52103830780`, installer `52106622237`, 22 assets, E2a internal-trust signed (not public
+> trust; E2b OWNER/open); pointer `a4bcd60005148b670412f901983bbb5fcfa3dc4b4e9893a150096d99cf56fd1c` (previous `48730d3a814941aa5f06be563e7850f910a2f78bf08fb172e3bf83e8c561eafe`; rollback
+> **`2.2.15`**, with 2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained). Attributed tasks and the hard AI-client
+> contract; one-task/settings/overlay page; page access invite code/QR; device rollback;
+> retirement/isolation first pass. Hub on 2.2.16 `role: node`, group `Local` 3/3; 9VH/84T on
+> 2.2.16 with `<install>\data` preserved and `previous=2.2.15`; cleanup 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; page 200 and panel 2.2.16; receiver stopped and probe token revoked.
+> R-3 2.2.16 rerun **PARTIAL**; the 2026-12-27 addendum records the re-scoped R-3/rollback/E2a
+> evidence without rewriting the signed 2026-12-20 verdict (`R-3` NOT RUN, accepted canary,
+> PARTIAL / WAIVED). Evidence: `/home/zss/lf-evidence/2.2.16-release/`; the 2.2.15/2.2.14 records are in docs/history/.
 
 ## Start here — current truth
 

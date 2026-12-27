@@ -10,65 +10,22 @@
 > and hostless group rules remain. The navigation shape is amended by
 > [design/2026-12-21-navigation-redesign.md](design/2026-12-21-navigation-redesign.md).
 >
-> **2026-12-27 v2.2.15 hardening update — break-glass, approval honesty, operator-only plugin
-> mutations (current; the 2.2.14 read-only workbench stands).** The workbench still renders no
-> pause/resume, approve/reject, takeover/handback, end, cancel or retry control and no CUA.
-> **Break-glass** lives outside the workbench: the desktop tray and application menu **Stop AI
-> Work** / **Resume AI Work** and `scripts/operator-stop` act on the local operator API
-> (`POST /api/local/operator/stop` pauses all AI work, cancels in-flight calls and pending
-> approvals and audits the existing `operator.paused` row with reason `operator_stop`; resume is
-> `POST /api/local/operator/pause` with `scope:"all", paused:false`); no system-wide hotkey.
-> **Approval honesty (A2):** the page declares `approval_ui=0` on its `/events` viewer; when only
-> non-approval viewers are connected, an Ask (`ask_tools`, `browser_actions=ask|inherit` or an
-> authorization Ask) fails fast with `approval_unavailable` / cause `no_approval_surface` instead
-> of parking for the bounded wait, with no pending row; a legacy approval-capable `/events` viewer
-> keeps the pending/allow/deny flow, and the Access page warns that such a policy cannot be
-> decided in this UI. **Plugin mutations are operator-only (A3):** `plugins.add`,
-> `plugins.remove` and `plugins.restart` are not in any AI profile and are refused on AI doors
-> (`-32602`); the AI full profile keeps `plugins.list`/`inspect`/`logs` and the AI surface is
-> 38 core + 19 full = 57 advertised + 7 operator-only/internal (`txn.*`, `browser.cast`,
-> `plugins.add/remove/restart`) in the 64-tool registry; the page keeps install/remove/restart.
-> Installing a plugin runs unsandboxed code as the device user (SYSTEM when the service is
-> SYSTEM); install only trusted code, and never from an AI client. Statements below that say a
-> policy listing `ask_tools` "parks until timeout", or that plugin management tools are in the
-> full AI profile, are the 2.2.14-and-earlier record; the Task/API model they describe remains at
-> the backend level.
->
-> **2026-12-26 v2.2.14 update — read-only desktop AI workbench (shipped; amends the page and
-> workbench paragraphs below).** The operator-directed desktop redesign removed every human-control
-> entry from the AI workbench: no pause/resume, approve/reject, takeover/handback, end, cancel or
-> retry, and no screen/mouse/keyboard input (no CUA). The operator observes, switches the view
-> (follow/pin, window tabs, Dock, 窗口总览, local tools) and reads failure/disconnect/idle states;
-> the AI executes automatically. The backend Task API, approval policy, pause, takeover/handover
-> and end routes remain for compatibility and rollback, and the automated default (`ask_tools`
-> empty, browser actions allow) is the supported configuration; a policy that still lists
-> `ask_tools` fails fast with `approval_unavailable` when only the read-only workbench is
-> connected (2.2.15 A2; a legacy approval-capable `/events` viewer keeps the pending/allow/deny
-> flow). The old draggable-window AI-ops workbench is replaced by the A/B/C desktop design:
-> see [design/2026-12-26-desktop-workbench.md](design/2026-12-26-desktop-workbench.md) and the
-> operator-approved boards plus 10/10 review under
-> `/mnt/build/lanes24/lf-evidence/2.2.14-mockup/v2/`. Statements below describing approval cards,
-> pause, takeover/handover, end dialogs, Mission Control or a draggable window stage are the
-> 2.2.13-and-earlier page record; the Task/API model they describe remains at the backend level.
->
-> **2026-12-21 navigation redesign; page design completed in v2.2.8 (2026-12-22).** The page has
-> four labelled rail destinations — **AI 工作台**, **本机**, **群组** (only while joined) and
-> **接入与策略** — with 本机, 群组 and 接入与策略 rendered as inline pages in the main shell, not
-> page-like overlays. The brand and machine selector stay in the topbar; the old `…` menu, Fleet
-> sheet, Access sheet and Tools/Machine auxiliary sheet are gone. 本机 · 工具 lists the real tool
-> catalogue with search and counts, installs/inspects/reads logs for plugins, and searches, adds,
-> edits and deletes long-term memory through the real `memory.*` tools; 本机 · 机器 shows service/
-> update/host/group status, update checks and restart, real host facts with data directory and
-> page address, network & reachability, recent operations with a bounded log, protected processes
-> and confirmed kill; 群组 · 总览/机器/活动 are read-only pages over the real group reads (invite
-> link only from the raw code + hints; audit rows only from the real `/api/group/audit` call
-> feed); 接入与策略 is the full page-mode Access surface with status strip, copy-all endpoints,
-> header refresh and real install-token section; the local-tools drawer has its own chrome, focus
-> trap and handed-over behaviour. The approved IA, route table, page scope and implementation
-> deviations (editable memory, remote read-only notice, real-data-only machine cards, the audit
-> source limit for 群组/接入 activity) are in
-> [design/2026-12-21-navigation-redesign.md](design/2026-12-21-navigation-redesign.md); release
-> state remains in `docs/RELEASE.md` and the status doc, not here.
+> **2026-12-27 v2.2.16 update — attribution/trust, one-task page, page access, device rollback.**
+> The local page is now one-task/one-thread with settings (AI 接入, 更新与回滚,
+> 设备与群组, 高级) and the existing read-only workbench behind 展开实时画面; access invites
+> are scoped, short-lived and revocable (text primary, QR optional; manual MCP fallback).
+> AI doors require client headers and a running task for work calls (hard contract:
+> **enforced (headers + task required; live A7 checks and the R-3 DSH run)**); audit rows attribute client and task/run/session ids. E2a is
+> **internal-trust signing only** (E2b public trust is OWNER/open; SmartScreen may still
+> warn without the root). Device rollback (`POST /api/local/update/rollback`) is intended to
+> restore the previous retained version; **in the shipped 2.2.16 the page action fails (known
+> defect: launcher --apply accepts only the release key while the 2.2.15 sidecar is
+> launcher-key signed)**; the launcher `--install-version ... --restart` path works on 9VH;
+> roll-forward re-runs the verified Setup. The 2.2.15
+> A1/A2/A3/D1-D4 rules stand: no approval control on the page, `approval_ui=0`, Ask fails
+> fast, stop/resume outside the workbench, no CUA, operator-only plugin mutations. R-3
+> 2.2.16 rerun: **PARTIAL**; the 2026-12-20 sign-off is unchanged (accepted canary,
+> PARTIAL / WAIVED); see [docs/RELEASE.md](RELEASE.md) and the 2026-12-27 addendum.
 
 Prior release updates and prior-state records (2.2.13 and earlier) are kept in
 [docs/history/README.md](history/README.md); the 2026-12-21 navigation redesign and the

@@ -1,5 +1,14 @@
 # External pilot kit (B2)
 
+> **2026-12-27 update — v2.2.16 is the current canary.** Attribution/trust + one-task
+> page + page access + device rollback; E2a is **internal trust only** (E2b public trust
+> OWNER/open; SmartScreen may still warn without the root); rollback target 2.2.15; the
+> device rollback runbook (`POST /api/local/update/rollback`, roll-forward by verified Setup) is
+> in the 2.2.16 evidence root; R-3 2.2.16 rerun status **PARTIAL** (the signed 2026-12-20
+> R-3 row stays NOT RUN). See [RELEASE.md](RELEASE.md), the 2026-12-27 addendum and
+> `/home/zss/lf-evidence/2.2.16-release/`.
+
+
 **Status:** prepared for the OWNER item **B4 (external pilot and operator sign-off)** and refreshed
 for the **v2.2.16** single release ([iteration plan](design/2026-12-28-phase2-iteration-plan.md)).
 **The external pilot has not been run**: it needs a non-owner operator and a spare machine, which

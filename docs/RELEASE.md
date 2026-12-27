@@ -1,68 +1,36 @@
 # Release status
 
-> **2026-12-27 hardening release — v2.2.15 (current).** `v2.2.15` is the published release and
-> live canary pointer: source `main` `515e8bfa118dd753785aff6ceac35a5e7a20def5`, annotated tag `v2.2.15`, GitHub release
-> `498685274` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.15`, published
-> `2026-12-26T17:45:16Z (01:45:16 CST 2026-12-27)`, prerelease, 22 assets, unsigned R1/D2), source-SHA CI run `51978029598`
-> (attempt 1, all five jobs success, 16:50:20–17:12:22Z, run completed 17:12:23Z) and installer run `51980755738` (attempt 1, both jobs success, Linux hub/broker/relay 17:12:52–17:18:09Z and Windows installer 17:18:11–17:42:23Z, run completed 17:42:23Z, 22 assets in the draft release bundle). The mirror
-> `/installers/releases/v2.2.15/canary/` is installed and the pointer is `2.2.15` (`48730d3a814941aa5f06be563e7850f910a2f78bf08fb172e3bf83e8c561eafe`,
-> 605 bytes; previous `a2eb67618c251d40bee779290eac30db09c22d99450f264cd3f0f2375ae674b3`; rollback pointer/mirror
-> **`2.2.14`**, with 2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained; `verify-release`
-> **67 PASS / 0 FAIL, VERDICT=PASS**). **Hardening release — the 2.2.14 read-only desktop AI workbench stands; no
-> new workbench feature and no new page chrome.** Safety: **A1 break-glass** lives outside the
-> workbench — desktop tray and application-menu **Stop AI Work** / **Resume AI Work** and
-> `scripts/operator-stop` (`stop|resume|status --port`) call the local operator API
-> (`POST /api/local/operator/stop`; resume is `POST /api/local/operator/pause` with
-> `scope:"all",paused:false`); stop pauses all AI work, cancels in-flight calls and pending
-> approvals, audits the existing `operator.paused` row with reason `operator_stop` and returns
-> counts; the workbench gains no control and no system-wide hotkey is added. **A2 approval
-> honesty** — the 2.2.14+ page declares `approval_ui=0` on its single `/events` viewer and the Access
-> page warns on `ask_tools` / `browser_actions=ask`; when only non-approval viewers are connected
-> an Ask fails fast with `approval_unavailable` and cause `no_approval_surface` (no pending row,
-> no 60 s wait), while a legacy approval-capable `/events` viewer keeps the pending/allow/deny
-> flow. **A3 plugin mutation operator-only** — `plugins.add`, `plugins.remove` and
-> `plugins.restart` are out of the AI full profile and never advertised to AI (`-32602` on AI
-> doors); the AI profile is 38 core + 19 full = 57 advertised plus 7 operator-only/internal
-> (`txn.*`, `browser.cast`, `plugins.add/remove/restart`), the page/legacy 64-tool catalogue keeps
-> them and page install still works. Plugins run unsandboxed code as the device user (SYSTEM when
-> the service is SYSTEM); install only trusted code. **D4/F3 fixed** — the Setup upgrade probe
-> skips the live `chrome-profile` at the data root, so a rollout no longer pre-stops the browser
-> engine. **D1** page tests pin `TZ=UTC` in the test wrapper so `npm test` passes under a non-UTC
-> system TZ; **D2** a headless real browser loads the 9VH/84T local page and asserts the workbench
-> DOM and the absence of retired human-control hooks (84T PASS; 9VH PASS; DOM/markers/absence/screenshot
-> pass; see `D2_STATUS`); **D3** the hub rollback drill
-> (`PASS`) is recorded; **C1** split current truth from history; **C4** reused
-> `tools/release/` helpers; **B2/B3** pilot kit and acceptance addendum. **MCP protocol version
-> unchanged; the A3 counts above change the AI tool profile only — no group-state/schema,
-> data-layout or token-format migration, no new dependency and no DSH restart**; active fleet
-> tokens keep their signed snapshots (older tokens carrying plugin mutations show `extra_tools`
-> until re-minted). **Verification:** `cargo fmt --check`; workspace clippy (`-D warnings`); full
-> 18-crate device suite 4218 passed / 0 failed across the 18 workspace crates, summrise-device unit suite 2412 passed / 0 failed; `cargo xwin check` for Windows; desktop Electron suite
-> 249 passed / 0 failed (Electron shell suite); page `npm run typecheck`, `npm test` (`TZ` pinned in the test wrapper; also run
-> under a non-UTC system TZ and UTC) (208 files; 4897 passed, 2 expected fail (TZ=UTC and TZ=America/Los_Angeles runs)), `npm run build` and
-> `./scripts/build-web.sh --check`; real-browser `gate:local` (all 7 legs passed (local, ai, states, layout, access, remote, en)); live verification on
-> the hub and both Windows machines (LIVE_VERIFY PASS — hub 2.2.15 health/panel/page idle; A1 scripts/operator-stop stop/cancel/resume (calls_cancelled=1); A2 ask fast-fail; A3 38-tool core tools/list + plugins.add -32602; live C2 task + workbench; diagnostics; 9VH/84T state/page/C2, CP936 encoding, page-holder A1 stop/resume and live follow; D2 9VH PASS and 84T PASS; R-3/B1 separately PARTIAL); static gates `check-monolith-ratchet`,
-> `check-architecture`, `check-activity-contract`, `doc-gate-map`, `check-no-console`,
-> `check-brand-assets`, `check-hostless-copy`, `check-run-limits`, `scripts/check.sh --fast` and
-> `git diff --check` pass. **Rollout:** hub on 2.2.15 `role: node`, oracle forward target
-> `100.85.163.159:34337` → `100.85.163.159:36708`, group `Local` 3/3; 9VH upgraded
-> 2.2.14→2.2.15 (01:49:02–01:49:48 CST (Setup started 01:49:02; 2.2.15 observed 01:49:48; desktop restart + final verify 01:56:04)); 84T (01:57:57–01:58:34 CST (Setup started 01:57:57; 2.2.15 observed 01:58:34; desktop restart + final verify 01:59:17)); both preserve data/ACL,
-> relaunch the desktop (5 processes), serve the 2.2.15 page and keep `2.2.14` as
-> previous. **Post-release cleanup:** 9VH task-4c718d6e44c83388-d13ce3-1 and 84T task-fe209fc2c119e368-29b735-1, task-fe209fc2c119e368-29b735-3 paused+completed; running_after=[] and leaked=[] on both; no MCP target call after cleanup. The pre-2.2.15
-> hub backup is at `/var/backups/summrise-pre-2.2.15-20261226T174601Z`. **Docs closeout:** commit on main after the release; its CI run id/result is recorded in the evidence root (docs-ci-run.json, docs-ci-jobs.json, EVIDENCE.md). **Known limits:** the read-only
-> workbench carries its 2.2.14 limits (live strip at most three bounded client-side observe
-> streams; no task-level `failed` state or retry; remote non-main live tails not fetched; view-only
-> stage; landing: not deployed (OWNER; landing deploy is a separate manual dispatch; tree copy and landing gate are current; OG card is the earlier render)); `ask_tools` / `browser_actions=ask` cannot be decided in this
-> UI and now fail fast; plugin installation is operator-only and unsandboxed; releases remain
-> unsigned (R1/D2) and macOS is not a supported platform; the external pilot (B4) and the Phase 2
-> hardening items (A4/A5, C2, C5, D5, D6, E2–E4) remain open. **Acceptance:** the signed 2026-12-20
-> verdict stands — **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20; waivers in
-> the acceptance report) — and 2.2.15 is a hardening release, not a new `R-1`..`R-6` round. The
-> [2026-12-27 acceptance addendum](design/2026-12-27-acceptance-addendum.md) records the closeout
-> facts, the re-scoped `R-3`/B1 entry (`R3_STATUS`: PARTIAL; `R-3` was NOT RUN on 2026-12-20)
-> and the hub rollback drill (`ROLLBACK_STATUS`: PASS); it is not a new operator
-> sign-off. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.15-hardening/` (`EVIDENCE.md`, `CHECKLIST.md`, gate logs, live-verification
-> JSON and screenshots, `R-3-20261227/`, rollback log, `gate-full/`).
+> **2026-12-27 v2.2.16 single release (current).** `v2.2.16` is the published release and live
+> canary pointer: source `main` `ea62f4e7395986f9e2d8ea249b4a38b80ff4c8d7` (`ea62f4e7`), annotated tag
+> `v2.2.16`, GitHub release `499538954` (`https://github.com/SilasVale/summrise/releases/tag/v2.2.16`,
+> published `2026-12-27T12:45:03Z`, prerelease, 22 assets, E2a internal-trust signed — **not public
+> trust**), source-SHA CI run `52103830780` (attempt 1, all five jobs success) and installer run
+> `52106622237` (attempt 1, both jobs success; E2a sign + verify 7/7). Mirror `/installers/releases/v2.2.16/canary/`;
+> pointer `a4bcd60005148b670412f901983bbb5fcfa3dc4b4e9893a150096d99cf56fd1c` (605 bytes; previous `48730d3a814941aa5f06be563e7850f910a2f78bf08fb172e3bf83e8c561eafe`; rollback
+> **`2.2.15`**, with 2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained; `verify-release` **67 PASS / 0 FAIL, VERDICT=PASS**).
+> **Attribution & Trust + one-task page + page access + device rollback + retirement/isolation.**
+> R-3/hard contract: client headers (`X-Summrise-Client-Id/Name/Version`) and `task.begin` are
+> required before non-ambient AI work; audit rows carry client identity, `task_id`, `run_id`,
+> `session_id`, `txn_id`; client-scoped task binding; auto-task hygiene; hard contract: **enforced (headers + task required; live A7 checks and the R-3 DSH run)**.
+> E2a: internal-trust signed (E2a): 7 payload files signed and verified in CI; root 6b67429e... installed on 9VH/84T; internal trust only, E2b public trust OWNER/open (internal trust only; E2b public trust is OWNER/open; SmartScreen may still
+> warn without the root). Page: one-task home + settings (AI 接入/更新与回滚/设备与群组/高级) + 展开实时画面 read-only overlay (2.2.14 workbench, no human controls). Access: scoped, short-lived, revocable invite (code/QR; text primary) + AI client list + manual MCP fallback. Device rollback: FAIL (page action, known defect in 2.2.16): POST /api/local/update/rollback -> 502 rollback_failed "signature does not verify" (--apply release-key-only vs Setup/launcher-key 2.2.15 sidecar); launcher --install-version --restart diagnostic PASS on 9VH (84T NOT RUN);
+> hub rollback: PASS (2.2.16->2.2.15 1099 ms; 2.2.15->2.2.16 1079 ms; group 3/3; oracle 50305->50765->40589; 44.8 s). Legacy retirement: legacy public-console/hub-entry paths retired or deprecated with owners/dates; no login, operator token/cookie or public console origin; active surface = local page + MCP doors. Isolation: browser-profile isolation + operator-only plugin installation (unsandboxed code warning); no third-party marketplace; member_page_destructive=false on Local, fleet tokens keep per-token consent.
+> Rollout: hub on 2.2.16 `role: node`, oracle target `100.85.163.159:54051` -> `100.85.163.159:50305`,
+> group `Local` 3/3; 9VH: 2.2.15 -> 2.2.16, previous=2.2.15, Setup attempt 1 with live browser engine (F3), E2a root+payload 5/5, data 779/core 678/workspace 356 preserved, ACL/keys ok, desktop 5, native repair task; 84T: 2.2.15 -> 2.2.16, previous=2.2.15, Setup attempt 1 with live browser engine (F3), E2a root+payload 5/5, data 2333/core 2237/workspace 2205 preserved, ACL/keys ok, desktop 5, native repair task; previous=2.2.15. Backup:
+> `/var/backups/summrise-pre-2.2.16-20261227T124539Z`. Cleanup: 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; page 200 and panel 2.2.16; receiver stopped and probe token revoked. Live verify: LIVE_VERIFY PASS (exit 0): hub contract/A1/A2/A3/diagnostics/C2/cleanup; 9VH/84T page/C2/CP936/A4 denial/local A1/live follow; D2 both PASS. D2: 9VH PASS (56 product-browser calls, 20.26 s, 3 screenshots); 84T PASS (56 product-browser calls, 27.49 s, 3 screenshots).
+> R-3 2.2.16 rerun: **PARTIAL** (task-fe209fc2c119e368-8adb35-19); the signed 2026-12-20 R-3 row remains NOT RUN
+> and the 2026-12-27 acceptance addendum records the re-scoped status without changing that verdict.
+> **Known defects in the shipped 2.2.16 (not fixed in `ea62f4e7`):** device rollback page action fails (502 rollback_failed; --apply release-key-only vs Setup/launcher-key sidecar; launcher --install-version --restart path works on 9VH, 84T not rolled back); summrise-ops session user/proc list --owner drop the last character; policy fence revokes all existing fleet tokens (re-mint after policy); R-3 terminal write/read/close audit rows omit session_id.
+> Gates: device tests 19 crates: 4325 passed / 0 failed / 1 ignored (summrise-device 2521; summrise-ops 99); page typecheck; 213 files / 4929 passed, 2 expected fail; build; build-web.sh --check; desktop 251 passed / 0 failed; gate:local
+> 8/8 legs passed (local, home, states, layout, access, update, devices, en). Docs closeout `the docs closeout commit on main after the release (commit id recorded in EVIDENCE.md §13)` (CI `recorded in the evidence root (docs-ci-run.json, docs-ci-jobs.json, EVIDENCE.md §13)`). Evidence: `/home/zss/lf-evidence/2.2.16-release/`.
+
+> **Prior release records (2026-12-27 and earlier; historical, not current):** the 2.2.15
+> hardening record is in
+> [docs/history/2026-12-27-v2.2.15-release.md](history/2026-12-27-v2.2.15-release.md); the
+> 2.2.14 read-only desktop workbench record and earlier prior-state/release-history blocks are
+> in [docs/history/2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md),
+> [docs/history/2026-12-26-release-history.md](history/2026-12-26-release-history.md) and
+> [docs/history/2026-12-26-prior-state.md](history/2026-12-26-prior-state.md).
 
 > **Prior release records (2026-12-26 and earlier; historical, not current):** the 2.2.14 release
 > record is in
@@ -76,18 +44,21 @@
 
 | Stream | State |
 |---|---|
-| **2.2.15 hardening canary (current)** | Published 2026-12-27; source `main` `515e8bfa`, tag `v2.2.15`, release `498685274`, 22 assets, unsigned R1/D2; hub/9VH/84T on 2.2.15; group `Local` 3/3. Details in the block above. |
-| **2.2.14 (rollback)** | Retained pointer/mirror and assets; 2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained. Record: [2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md). |
+| **2.2.16 single release (current)** | Published 2026-12-27; source `main` `ea62f4e7`, tag `v2.2.16`, release `499538954`, 22 assets, E2a internal-trust signed; hub/9VH/84T on 2.2.16; group `Local` 3/3. Details in the block above. |
+| **2.2.15 hardening canary (rollback)** | Retained pointer/mirror and assets; record: [2026-12-27-v2.2.15-release.md](history/2026-12-27-v2.2.15-release.md). |
+| **2.2.14 (retained)** | Retained pointer/mirror and assets (2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained). Record: [2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md). |
 | **2.2.13 / 2.2.2 / 2.1.0 / 2.2.0 / 2.2.1** | Withdrawn and deleted, or historical; see the [history archive](history/2026-12-26-release-history.md) and git history. |
 
 **Acceptance (signed 2026-12-20; unchanged):** **accepted canary, PARTIAL / WAIVED** — not a full
 `R-1`..`R-6` PASS (`R-3` NOT RUN on 2026-12-20; waivers in
 `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`). The
-[2026-12-27 acceptance addendum](design/2026-12-27-acceptance-addendum.md) records the 2.2.15
-closeout facts, the re-scoped `R-3`/B1 entry (`R3_STATUS`: PARTIAL) and the hub rollback drill
-(`ROLLBACK_STATUS`: PASS); it is not a new operator sign-off and does not change the
-signed verdict. `R-1` visual/serial, `R-5` scale, `S5.2` pilot and the external pilot (B4) remain
-waived/pending; 2.2.15 is a hardening release, not a new `R-1`..`R-6` round.
+[2026-12-27 acceptance addendum](design/2026-12-27-v2.2.16-acceptance-addendum.md) records the
+2.2.16 closeout facts, the re-scoped `R-3` entry (`R3_STATUS`: PARTIAL), the E2a
+internal-trust wording and the hub/device rollback results; it is not a new operator
+sign-off and does not change the signed verdict. `R-1` visual/serial, `R-5` scale,
+`S5.2` pilot, B4 external pilot, E2b public trust, E1 landing and E3 macOS remain
+waived/pending/OWNER; the 2.2.15 hardening addendum (`docs/design/2026-12-27-acceptance-addendum.md`) remains the 2.2.15
+record.
 
 ## Release tooling and signing (current)
 
@@ -102,10 +73,14 @@ screenshots, reports and scripts; the 2.2.15 evidence package stays under the ev
 retired 2.1.0 Root finalizer lane and its history are recorded in the
 [history archive](history/2026-12-26-release-history.md).
 
-**Signing exception (operator decision D2; accepted for the 2.2.x canaries through 2.2.15):** the
-Actions repository has the Ed25519 release/launcher seeds but no Windows Authenticode certificate;
-installers and payloads are unsigned (R1/D2) and Windows may show "Unknown publisher". Each
-release record states the unsigned exception; the operator owns any change.
+**Signing status (2.2.16):** E2a internal-trust Authenticode signing is in place for the
+Windows payload and `SummriseSetup-2.2.16-canary.exe`; installer CI signs and verifies the
+chain to the committed internal root, and 9VH/84T import the root during the rollout.
+This is **internal trust only**, not public trust: E2b (SignPath Foundation or Azure
+Trusted Signing) is an OWNER decision and is not claimed; machines without the internal
+root and SmartScreen on ordinary machines may still show an unknown publisher. Earlier
+releases through 2.2.15 were unsigned (R1/D2 accepted exception); that historical fact is
+kept in the archive.
 
 ## Adding a new release (next closeout)
 

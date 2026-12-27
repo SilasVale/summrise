@@ -94,38 +94,18 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 ```
 
 **Where it stands (2026-12-27).** The **hostless cutover was executed** on 2026-12-20: vm2
-runs the hostless hub (`role: node`), group `Local` has 3/3 machines online (hub,
-`DESKTOP-84T3LIN`, `DESKTOP-9VH92BJ`), the own `/mcp/all` fleet door advertises the 57-tool AI
-surface per machine (38 core + 19 full; 7 operator-only/internal in the 64-tool registry) and the
-page-to-member hop `/api/group/mcp` works; rollback material remains under
-`/mnt/build/lanes24/lf-evidence/hostless-cutover-20261220/`. **2.2.15 is the published canary**
-(`v2.2.15`, source `main` `515e8bfa`, release `498685274`): the **hardening release** on
-the 2.2.14 read-only desktop workbench. It adds break-glass stop/resume outside the workbench
-(desktop tray/menu and `scripts/operator-stop`; no workbench control), approval honesty (the page
-declares `approval_ui=0`; an `ask_tools`/`browser_actions=ask` policy fails fast with
-`approval_unavailable` instead of parking, and a legacy approval-capable viewer keeps the flow),
-operator-only plugin mutations (`plugins.add`/`remove`/`restart` leave the AI profile; 38 core + 19
-full = 57 advertised + 7 operator-only/internal; the 64-tool page catalogue keeps them), the F3
-upgrade-probe fix (the probe skips the live `chrome-profile`; rollouts no longer pre-stop the
-browser), a pinned page-test TZ, a real headless-browser check on 9VH/84T, the hub rollback drill
-and the current/history docs split. It carries 2.2.14's workbench and every earlier page/data fix.
-No MCP protocol-version, group-state, data-layout or token-format migration; existing fleet tokens
-keep their signed snapshots and older tokens carrying plugin mutations show `extra_tools` until
-re-minted; no new dependency or DSH restart. vm2 runs 2.2.15 `role: node`, oracle target
-`100.85.163.159:34337` → `100.85.163.159:36708`, group 3/3; 9VH/84T run 2.2.15 with `<install>\data`
-preserved and `previous=2.2.14`; rollback is `2.2.14` (with
-2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained). Canary acceptance for `R-1`..`R-6` remains **accepted as
-canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20; waivers in
-`/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); the
-[2026-12-27 acceptance addendum](docs/design/2026-12-27-acceptance-addendum.md) records the
-re-scoped `R-3`/B1 entry (`R3_STATUS`: PARTIAL) and the hub rollback drill
-(`ROLLBACK_STATUS`: PASS) and is not a new sign-off. The pilot kit is
-[docs/PILOT.md](docs/PILOT.md); `tools/release/` holds the reusable release helpers. Earlier
-records (`docs/design/2026-12-19-final-ui-mcp-acceptance.md`,
-`docs/design/2026-12-20-next-step-plan.md`, `docs/design/2026-12-20-data-layout.md`) and the prior
-release blocks (2.2.14 and earlier) are kept as history in
-[docs/history/README.md](docs/history/README.md). See [Release](docs/RELEASE.md),
-[Operations](docs/OPERATIONS.md) and [Quick start](docs/QUICKSTART.md).
+(`100.85.163.159`) is a hostless `role: node`, group `Local` 3/3; evidence in
+`/home/zss/lf-evidence/2.2.16-release/`. **2.2.16 is the published canary** (`v2.2.16`, source `main` `ea62f4e7`,
+release `499538954`): the single release carrying R-3 attribution and the mandatory AI
+client hard contract, E2a internal-trust signing, the one-task/settings/overlay page, page
+access invite code/QR, device rollback and the first retirement/isolation pass. Hub on 2.2.16
+`role: node`, oracle target `100.85.163.159:54051` -> `100.85.163.159:50305`, group 3/3; 9VH/84T on
+2.2.16 with `<install>\data` preserved and `previous=2.2.15`; rollback **2.2.15** with
+2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained. E2a is **internal trust only** (E2b public trust is OWNER/open;
+SmartScreen may still warn). R-3 2.2.16 rerun: **PARTIAL**; the signed 2026-12-20
+acceptance stays **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20); the
+[2026-12-27 acceptance addendum](docs/design/2026-12-27-v2.2.16-acceptance-addendum.md) records the re-scoped
+R-3/rollback/E2a evidence and is not a new sign-off.
 
 ## Docs
 

@@ -6,24 +6,13 @@ long forms are [`CONNECT-MCP.md`](CONNECT-MCP.md) (client contract, Task API, to
 [`PLUGINS.md`](PLUGINS.md) (plugin contract). The product statement is [`PRODUCT.md`](PRODUCT.md);
 the final design is [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md).
 
-> **2026-12-27 update (current canary `v2.2.15`).** `v2.2.15` is the hardening release on the
-> 2.2.14 read-only desktop workbench: the AI runs automatically and the operator observes (main
-> stage, live strip, execution film, Dock, honest failure/disconnect/idle states); there is no
-> pause, approval, takeover, end or retry control in the workbench. **Break-glass** is outside the
-> workbench: tray/menu **Stop AI Work** / **Resume AI Work** or `scripts/operator-stop`
-> (`stop|resume|status --port`; the hub default is `:7737`; a device passes its
-> `<data>\device.port`). **A2:** the page declares `approval_ui=0`, so with only this page
-> connected an `ask_tools` / `browser_actions=ask` policy fails fast with `approval_unavailable`
-> instead of parking; a legacy approval-capable page keeps the pending/allow/deny flow. **A3:**
-> `plugins.add`/`remove`/`restart` are operator-only on the page (an AI call is refused with
-> `-32602`; the AI full profile keeps `plugins.list`/`inspect`/`logs`; the AI surface is 38 core +
-> 19 full = 57 advertised + 7 operator-only/internal). The MCP contract is unchanged (`ask_tools`
-> defaults to empty; a client-supplied plan still drives `task.begin` → calls → `task.end`); prior
-> updates are retained in [docs/history/2026-12-26-prior-state.md](history/2026-12-26-prior-state.md)
-> and the 2.2.14 release record in
-> [docs/history/2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md). See
-> `docs/design/2026-12-26-desktop-workbench.md`,
-> `docs/design/2026-12-27-acceptance-addendum.md` and `docs/RELEASE.md`.
+> **2026-12-27 update (current canary `v2.2.16`).** `v2.2.16` is the single release carrying
+> R-3 attribution and the mandatory AI-client contract (client headers + `task.begin` before
+> non-ambient work; hard contract: **enforced (headers + task required; live A7 checks and the R-3 DSH run)**), E2a internal-trust signing
+> (**internal trust only**; E2b public trust OWNER/open), the one-task/settings/overlay page,
+> page access invite code/QR and device rollback. Rollback target **2.2.15** (also retained:
+> 2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4); see [RELEASE.md](RELEASE.md) and the 2026-12-27 acceptance addendum.
+> E2a is not public trust; SmartScreen may still warn on machines without the root.
 
 ## 1. Install
 

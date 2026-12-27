@@ -4,56 +4,20 @@ The runbook index and the everyday commands: build it, test it, install it, upda
 machine, cut a release. Each heavier operation has its own document, listed at the end. This page
 was moved out of `README.md` so the README can stay a product front page.
 
-> **Current state — 2026-12-27 (v2.2.15 hardening canary released; hostless cutover live;
-> acceptance unchanged).** `v2.2.15` is the published release and live canary pointer (source
-> `515e8bfa118dd753785aff6ceac35a5e7a20def5`, tag `v2.2.15`, release `498685274`, source CI `51978029598`, installer
-> `51980755738`; pointer `48730d3a814941aa5f06be563e7850f910a2f78bf08fb172e3bf83e8c561eafe`, 605 bytes; rollback
-> **`2.2.14`**, with 2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS;
-> see `docs/RELEASE.md`). The hub (`vm2`) runs 2.2.15 as a hostless node: `/health` answers
-> `version: 2.2.15`, `role: node`; group `Local` 3/3 online; the static `summrise-hub` binary is
-> 2.2.15; oracle target `100.85.163.159:36708` (was `100.85.163.159:34337`). Own MCP path is
-> `http://127.0.0.1:7737/mcp/all` (standard `tools/list` needs no selector; `tools/call` passes
-> `arguments.device`), the page bridge `POST /api/group/mcp`, and each device's local `/mcp`. 9VH
-> (`C:\Program Files\Summrise`, data `C:\Program Files\Summrise\data`) and 84T
-> (`E:\Program Files\Summrise`, data `E:\Program Files\Summrise\data`) run 2.2.15; data/ACL
-> preserved and desktop relaunched; both serve the 2.2.15 page (`/api/panel` 2.2.15) with
-> `previous=2.2.14`. 84T's local broker is retired (moved to vm2); the vm2 broker 8443
-> + relay 8444 and the oracle STUN forwarder remain required (**S5.8 not met**), accepted as
-> residual. `console.saisi.online` is static release-artifacts only (`/installers/...`; `/` and
-> `/health` return 404). **2.2.15 is the hardening release on the 2.2.14 read-only desktop AI
-> workbench:** no new workbench feature and no new page chrome. **A1:** break-glass stop/resume
-> lives outside the workbench (tray/menu and `scripts/operator-stop`; see the break-glass section
-> below); the workbench still renders no pause/approval/takeover/end/cancel/retry control and no
-> CUA. **A2:** the page declares `approval_ui=0`; with only non-approval viewers an Ask fails fast
-> with `approval_unavailable` / `no_approval_surface` (no pending row, no 60 s wait), a legacy
-> approval-capable `/events` viewer keeps the pending/allow/deny flow, and Access warns on
-> `ask_tools`/`browser_actions=ask`. **A3:** `plugins.add`/`remove`/`restart` are operator/page-only
-> (not in any AI profile, refused `-32602` on AI doors); the AI profile is 38 core + 19 full = 57
-> advertised + 7 operator-only/internal; the page/legacy catalogue stays 64 and page install still
-> works; plugins run unsandboxed code as the device user — install only trusted code. **D4:** F3 is
-> fixed — the Setup upgrade probe skips the live `chrome-profile` at the data root, so the rollout
-> no longer pre-stops the browser engine (stopping it first remains safe). **D1:** page tests pin
-> `TZ=UTC` in the test wrapper; `npm test` passes under a non-UTC system TZ and under UTC with CI's
-> command unchanged. **D2:** a headless real browser loaded the 9VH/84T local page and asserted
-> the workbench DOM and the absence of retired human-control hooks (84T PASS; 9VH
-> PASS; DOM/markers/absence/screenshot pass). **D3:** the hub rollback drill
-> (2.2.15 → `2.2.14` → 2.2.15) is recorded (`ROLLBACK_STATUS`: PASS);
-> device rollback rehearsal remains an OWNER window. **C1:** current truth is split from history
-> in `docs/history/`; **C4:** `tools/release/` holds the current-state and evidence-retention
-> helpers. No MCP protocol-version, group-state, data-layout or token-format migration; no new
-> dependency or DSH restart; older fleet tokens keep their signed snapshots. Acceptance for
-> `R-1`..`R-6` was executed on 2026-12-20 and the operator signed off at 19:20 CST as **accepted
-> canary, PARTIAL / WAIVED, not a full PASS** (R-3 NOT RUN; S5.2 pilot and R-5 scale waived; R-1
-> visual/serial waived; topology and lossy rollback residuals accepted); the
-> [2026-12-27 addendum](design/2026-12-27-acceptance-addendum.md) records the 2.2.15 closeout facts
-> and the re-scoped `R-3`/B1 entry (`R3_STATUS`: PARTIAL) without changing the signed verdict;
-> 2.2.15 is a hardening release, not a new R-1..R-6 round. Rollout-created auto tasks were ended
-> after verification (9VH task-4c718d6e44c83388-d13ce3-1 and 84T task-fe209fc2c119e368-29b735-1, task-fe209fc2c119e368-29b735-3 paused+completed; running_after=[] and leaked=[] on both; no MCP target call after cleanup); the cleanup only targeted auto tasks started at/after the
-> rollout cutoff. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.15-hardening/` (`EVIDENCE.md`, gate logs, live verification,
-> `R-3-20261227/`, rollback log), `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`;
-> pre-2.2.15 hub backup at `/var/backups/summrise-pre-2.2.15-20261226T174601Z`. Prior release and prior-state records (2.2.14 and earlier)
-> are in [docs/history/README.md](history/README.md); the 2.2.14 release record is
-> [docs/history/2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md).
+> **Current state — 2026-12-27 (v2.2.16 released; hostless cutover live; acceptance unchanged).**
+> `v2.2.16` is the published release and live canary pointer (source `ea62f4e7395986f9e2d8ea249b4a38b80ff4c8d7`, tag
+> `v2.2.16`, release `499538954`, source CI `52103830780`, installer `52106622237`, 22
+> assets, E2a internal-trust signed; mirror `/installers/releases/v2.2.16/canary/`; pointer
+> `a4bcd60005148b670412f901983bbb5fcfa3dc4b4e9893a150096d99cf56fd1c`; rollback `2.2.15`; verify-release 67 PASS / 0 FAIL, VERDICT=PASS; see `docs/RELEASE.md`).
+> The hub (`vm2`) runs 2.2.16 as a hostless node: `/health` answers `version: 2.2.16`,
+> `role: node`; group `Local` 3/3 online; oracle target `100.85.163.159:50305` (was
+> `100.85.163.159:54051`). 9VH (`C:\Program Files\Summrise`) and 84T
+> (`E:\Program Files\Summrise`, data `E:\Program Files\Summrise\data`) run 2.2.16;
+> data/ACL preserved and desktop relaunched; both serve the 2.2.16 one-task page
+> (`/api/panel` 2.2.16) with `previous=2.2.15`; backup `/var/backups/summrise-pre-2.2.16-20261227T124539Z`. E2a is internal trust
+> only (root installed on 9VH/84T; E2b public trust OWNER/open). Cleanup: 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; page 200 and panel 2.2.16; receiver stopped and probe token revoked.
+> Docs closeout `the docs closeout commit on main after the release (commit id recorded in EVIDENCE.md §13)`; evidence: `/home/zss/lf-evidence/2.2.16-release/`; acceptance unchanged (accepted canary,
+> PARTIAL / WAIVED, signed 2026-12-20; R-3 2.2.16 rerun PARTIAL).
 
 **Data layout (W3; current on Windows; see [`design/2026-12-20-data-layout.md`](design/2026-12-20-data-layout.md)).**
 On Windows the durable data root is now **`<install>\data`** (default

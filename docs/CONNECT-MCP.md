@@ -1,27 +1,16 @@
 # Connecting an AI client
 
-> **2026-12-27 update (current canary `v2.2.15`; rollback `2.2.14`, with
-> 2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained).** `v2.2.15` is the hardening release on the 2.2.14 read-only
-> desktop AI workbench. **What changes for a client:** **A3** — `plugins.add`, `plugins.remove` and
-> `plugins.restart` are operator-only (not advertised to AI; AI doors refuse them with `-32602`);
-> the AI profile is **38 core + 19 full = 57 advertised + 7 operator-only/internal**
-> (`txn.begin/commit/abort`, `browser.cast`, `plugins.add/remove/restart`) in the 64-tool registry;
-> `plugins.list`/`inspect`/`logs` stay in full, and the page bridge/legacy doors keep all 64. A
-> page-minted fleet token's default scope is now 57 tools; older signed snapshots keep working and
-> show `extra_tools` / stale scope on Access until re-minted. **A2** — the 2.2.14+ page declares
-> `approval_ui=0` on `/events`; with only non-approval viewers an Ask (`ask_tools`,
-> `browser_actions=ask|inherit`, an authorization Ask) fails fast with `approval_unavailable` /
-> cause `no_approval_surface` (no pending row, no 60 s wait); a legacy approval-capable `/events`
-> viewer keeps the pending/allow/deny flow. The supported default keeps `ask_tools` empty with
-> browser actions allowed. **A1** — break-glass stop/resume is outside the workbench (desktop
-> tray/menu **Stop AI Work** / **Resume AI Work** and `scripts/operator-stop`;
-> `POST /api/local/operator/stop`, resume via `POST /api/local/operator/pause` with
-> `scope:"all",paused:false`; audit `operator.paused` reason `operator_stop`). **No MCP
-> protocol-version, group-state, data-layout or token-format migration; no new dependency or DSH
-> restart.** Hub on 2.2.15 `role: node`, group `Local` 3/3; 9VH/84T on 2.2.15 with
-> `<install>\data` preserved and `previous=2.2.14`. Evidence: `/mnt/build/lanes24/lf-evidence/2.2.15-hardening/`; page
-> design `docs/design/2026-12-26-desktop-workbench.md`; the 2.2.14 release record is in
-> [docs/history/2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md).
+> **2026-12-27 update (current canary `v2.2.16`; rollback `2.2.15`, with 2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
+> also retained).** `v2.2.16` is the attribution/trust + one-task-page release: AI doors require
+> `X-Summrise-Client-Id` and `X-Summrise-Client-Name` (optional `-Version`) and a running task
+> (`task.begin`, title required) before non-ambient work; audit rows carry client identity and
+> `task_id`/`run_id`/`session_id`/`txn_id`; hard contract: **enforced (headers + task required; live A7 checks and the R-3 DSH run)**. E2a signing is
+> **internal trust only** (E2b public trust OWNER/open; the internal root is installed on
+> 9VH/84T). The operator page is the one-task/settings/overlay page; page access generates
+> scoped, short-lived, revocable invites (text primary, QR optional; manual MCP fallback). Hub
+> and 9VH/84T on 2.2.16 (`previous=2.2.15`); rollback `2.2.15`; evidence `/home/zss/lf-evidence/2.2.16-release/`; acceptance
+> unchanged (accepted canary, PARTIAL / WAIVED; `R-3` 2.2.16 rerun PARTIAL; the signed
+> 2026-12-20 `R-3` row remains NOT RUN).
 
 > **Prior updates (2026-12-26 and earlier; historical):** the 2.2.14 release record is in
 > [docs/history/2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md); 2.2.13 and
