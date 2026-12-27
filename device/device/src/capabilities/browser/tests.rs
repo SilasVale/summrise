@@ -57,6 +57,38 @@ pub(crate) async fn launch_gate() -> tokio::sync::MutexGuard<'static, ()> {
     LAUNCH_GATE.lock().await
 }
 
+/// List the explicit executable a test found through `SUMMRISE_CHROME` for the whole test and
+/// restore the previous value on drop.
+///
+/// The product resolves only the explicit override or the managed pack; it never searches a
+/// system browser. A test that drives `browser.open` through the product door therefore hands the
+/// device the Chrome its own test-only search found, exactly as the Windows lifecycle fixture
+/// passes `SUMMRISE_CHROME` to the launcher. Callers hold [`launch_gate`] so two browser tests
+/// never mutate the process environment at the same time.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) struct ExplicitBrowser {
+    previous: Option<std::ffi::OsString>,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl ExplicitBrowser {
+    pub(crate) fn set(chrome: &Path) -> Self {
+        let previous = std::env::var_os("SUMMRISE_CHROME");
+        std::env::set_var("SUMMRISE_CHROME", chrome);
+        Self { previous }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl Drop for ExplicitBrowser {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(value) => std::env::set_var("SUMMRISE_CHROME", value),
+            None => std::env::remove_var("SUMMRISE_CHROME"),
+        }
+    }
+}
+
 mod registry_launch_mode_tests;
 
 #[cfg(target_os = "linux")]

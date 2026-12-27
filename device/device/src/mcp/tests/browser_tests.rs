@@ -135,10 +135,11 @@ fn browser_action_summaries_keep_selector_and_never_echo_typed_text() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn browser_click_and_type_round_trip_through_mcp() {
-    if browser::chrome_or_skip().is_none() {
+    let Some(chrome) = browser::chrome_or_skip() else {
         return;
-    }
+    };
     let _gate = browser::launch_gate().await;
+    let _explicit = browser::ExplicitBrowser::set(&chrome);
 
     let device = start("mcp-browser-actions").await;
     let mut client = Client::authorized(&device);
@@ -450,10 +451,11 @@ async fn browser_click_and_type_round_trip_through_mcp() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn browser_targets_are_owned_by_the_holder_and_other_holders_are_refused() {
-    if browser::chrome_or_skip().is_none() {
+    let Some(chrome) = browser::chrome_or_skip() else {
         return;
-    }
+    };
     let _gate = browser::launch_gate().await;
+    let _explicit = browser::ExplicitBrowser::set(&chrome);
     let (server, _config, _dir) = console_server("mcp-browser-actions-holders");
     let caller_a = "a".repeat(64);
     let caller_b = "b".repeat(64);
@@ -590,10 +592,11 @@ async fn browser_targets_are_owned_by_the_holder_and_other_holders_are_refused()
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn browser_tools_round_trip_through_mcp() {
-    if browser::chrome_or_skip().is_none() {
+    let Some(chrome) = browser::chrome_or_skip() else {
         return;
-    }
+    };
     let _gate = browser::launch_gate().await;
+    let _explicit = browser::ExplicitBrowser::set(&chrome);
 
     let device = start("mcp-browser-round-trip").await;
     let mut client = Client::authorized(&device);

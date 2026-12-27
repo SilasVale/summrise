@@ -311,7 +311,7 @@ async fn a_session_records_the_door_that_opened_it() {
         ("mesh", mesh, "mesh", None),
     ];
     for (door, caller, kind, token_id) in doors {
-        let created = call_as(&server, caller, "terminal.create", json!({ "kind": "pty" })).await;
+        let created = call_as(&server, caller, "terminal.create", pty_create()).await;
         assert_eq!(created["result"]["isError"], false, "{door}: {created}");
         let created: Value = serde_json::from_str(text_of(&created)).expect("create is JSON");
         let id = created["id"].as_str().expect("a session id").to_owned();
@@ -882,13 +882,11 @@ async fn a_stalled_pty_write_is_bounded_and_the_api_keeps_answering() {
 #[tokio::test]
 async fn a_call_naming_another_session_is_refused() {
     let (server, config, _dir) = console_server("mcp-gate-session-mismatch");
-    let first = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
-        ["id"]
+    let first = json_of(&legacy_call(&server, "terminal.create", pty_create()).await)["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
-    let second = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
-        ["id"]
+    let second = json_of(&legacy_call(&server, "terminal.create", pty_create()).await)["id"]
         .as_str()
         .expect("a session id")
         .to_owned();

@@ -124,7 +124,7 @@ async fn two_page_holders_are_separate_owners_and_foreign_access_is_session_not_
         Some("trace-page-b-1"),
     );
 
-    let created = call_as(&server, a, "terminal.create", json!({ "kind": "pty" })).await;
+    let created = call_as(&server, a, "terminal.create", pty_create()).await;
     assert_eq!(created["result"]["isError"], false, "{created}");
     let session = json_of(&created)["id"]
         .as_str()
@@ -280,7 +280,7 @@ async fn two_page_holders_are_separate_owners_and_foreign_access_is_session_not_
 
     // A different page-holder id on the same caller is a *different* holder: rotating the tab id
     // cannot reach the old session.
-    let second = call_as(&server, a, "terminal.create", json!({ "kind": "pty" })).await;
+    let second = call_as(&server, a, "terminal.create", pty_create()).await;
     let second_session = json_of(&second)["id"]
         .as_str()
         .expect("a session id")
@@ -344,7 +344,7 @@ async fn a_token_moved_to_another_caller_loses_its_sessions() {
         Some("trace-fleet-2"),
     );
 
-    let created = call_as(&server, one, "terminal.create", json!({ "kind": "pty" })).await;
+    let created = call_as(&server, one, "terminal.create", pty_create()).await;
     let session = json_of(&created)["id"]
         .as_str()
         .expect("a session id")
@@ -514,7 +514,7 @@ async fn a_foreign_poll_storm_is_rate_limited_with_bounded_audit_rows() {
     let holder = summrise_core::Holder::page(&caller, &page_holder);
     let cred = format!("page:{caller}:{page_holder}");
     let owner = page(&holder, &scopes, &cred, &caller, Some("trace-storm-owner"));
-    let created = call_as(&server, owner, "terminal.create", json!({ "kind": "pty" })).await;
+    let created = call_as(&server, owner, "terminal.create", pty_create()).await;
     let foreign_session = json_of(&created)["id"]
         .as_str()
         .expect("a session id")
@@ -535,13 +535,7 @@ async fn a_foreign_poll_storm_is_rate_limited_with_bounded_audit_rows() {
             "{refused}"
         );
     }
-    let own_session = call_as(
-        &server,
-        Caller::Owner,
-        "terminal.create",
-        json!({ "kind": "pty" }),
-    )
-    .await;
+    let own_session = call_as(&server, Caller::Owner, "terminal.create", pty_create()).await;
     let own_session = json_of(&own_session)["id"]
         .as_str()
         .expect("a session id")
@@ -754,13 +748,7 @@ async fn owner_close_and_diagnostic_reads_work_without_a_transaction() {
     let scopes = scopes();
 
     // Install owner: create → read/screen → write refused (needs txn) → close, all without a txn.
-    let created = call_as(
-        &server,
-        Caller::Owner,
-        "terminal.create",
-        json!({ "kind": "pty" }),
-    )
-    .await;
+    let created = call_as(&server, Caller::Owner, "terminal.create", pty_create()).await;
     let install_session = json_of(&created)["id"]
         .as_str()
         .expect("a session id")
@@ -811,13 +799,7 @@ async fn owner_close_and_diagnostic_reads_work_without_a_transaction() {
     let holder = summrise_core::Holder::page(&caller, &page_holder);
     let cred = format!("page:{caller}:{page_holder}");
     let page_caller = page(&holder, &scopes, &cred, &caller, Some("trace-diag-page"));
-    let created = call_as(
-        &server,
-        page_caller,
-        "terminal.create",
-        json!({ "kind": "pty" }),
-    )
-    .await;
+    let created = call_as(&server, page_caller, "terminal.create", pty_create()).await;
     let page_session = json_of(&created)["id"]
         .as_str()
         .expect("a session id")
@@ -896,7 +878,7 @@ async fn end_rows_carry_holder_caller_credential_session_duration_and_outcome() 
     let holder = summrise_core::Holder::page(&caller, &page_holder);
     let cred = format!("page:{caller}:{page_holder}");
     let owner = page(&holder, &scopes, &cred, &caller, Some("trace-audit-owner"));
-    let created = call_as(&server, owner, "terminal.create", json!({ "kind": "pty" })).await;
+    let created = call_as(&server, owner, "terminal.create", pty_create()).await;
     let session = json_of(&created)["id"]
         .as_str()
         .expect("a session id")
@@ -938,13 +920,7 @@ async fn end_rows_carry_holder_caller_credential_session_duration_and_outcome() 
     assert!(refused_sentence(&refused).contains("session_not_owned"));
 
     // A legacy install call (the direct /mcp door) is attributed to the install holder, local.
-    let install_session = call_as(
-        &server,
-        Caller::Owner,
-        "terminal.create",
-        json!({ "kind": "pty" }),
-    )
-    .await;
+    let install_session = call_as(&server, Caller::Owner, "terminal.create", pty_create()).await;
     let install_session = json_of(&install_session)["id"]
         .as_str()
         .expect("a session id")
@@ -1118,7 +1094,7 @@ async fn foreign_transactions_are_txn_not_author_and_refusals_name_the_next_acti
     let a = page(&holder_a, &scopes, &cred_a, &caller_a, Some("trace-txn-a"));
     let b = page(&holder_b, &scopes, &cred_b, &caller_b, Some("trace-txn-b"));
 
-    let created = call_as(&server, a, "terminal.create", json!({ "kind": "pty" })).await;
+    let created = call_as(&server, a, "terminal.create", pty_create()).await;
     let session = json_of(&created)["id"]
         .as_str()
         .expect("a session id")
@@ -1207,7 +1183,7 @@ async fn foreign_transactions_are_txn_not_author_and_refusals_name_the_next_acti
     );
 
     // A mismatched session transaction names the rule and the fix (same holder, two sessions).
-    let second = call_as(&server, a, "terminal.create", json!({ "kind": "pty" })).await;
+    let second = call_as(&server, a, "terminal.create", pty_create()).await;
     let second_session = json_of(&second)["id"]
         .as_str()
         .expect("a session id")

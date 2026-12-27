@@ -334,7 +334,7 @@ mod tests {
             app,
             2,
             "terminal.create",
-            json!({ "kind": "pty" }),
+            crate::test_support::pty_create(),
             Some(task),
         )
         .await;
@@ -401,7 +401,10 @@ mod tests {
         let terminal = terminal_registry();
         let session = terminal::SessionId::parse(&session_id).expect("session id parses");
         terminal
-            .write(&session, b"echo hello-observe\n")
+            .write(
+                &session,
+                &crate::test_support::pty_command_line("echo hello-observe"),
+            )
             .await
             .expect("write lands");
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1172,7 +1175,10 @@ mod tests {
         let terminal = terminal_registry();
         let session = terminal::SessionId::parse(&session_id).expect("session id parses");
         terminal
-            .write(&session, b"echo mid-lease-marker\n")
+            .write(
+                &session,
+                &crate::test_support::pty_command_line("echo mid-lease-marker"),
+            )
             .await
             .expect("write lands");
 

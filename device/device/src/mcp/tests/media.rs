@@ -800,10 +800,11 @@ async fn terminal_read_caps_default_output_and_next_hint_continues() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn browser_eval_caps_default_value_and_explicit_max_bytes_retrieves_more() {
-    if browser::chrome_or_skip().is_none() {
+    let Some(chrome) = browser::chrome_or_skip() else {
         return;
-    }
+    };
     let _gate = browser::launch_gate().await;
+    let _explicit = browser::ExplicitBrowser::set(&chrome);
     let device = start("mcp-media-eval").await;
     let mut client = Client::authorized(&device);
     client.initialize().await;
@@ -938,10 +939,11 @@ context.putImageData(pixels, 0, 0);
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn browser_screenshot_over_the_default_cap_scales_and_full_retrieves_the_original() {
-    if browser::chrome_or_skip().is_none() {
+    let Some(chrome) = browser::chrome_or_skip() else {
         return;
-    }
+    };
     let _gate = browser::launch_gate().await;
+    let _explicit = browser::ExplicitBrowser::set(&chrome);
     let device = start("mcp-media-screenshot").await;
     let mut client = Client::authorized(&device);
     client.initialize().await;
@@ -1321,8 +1323,9 @@ async fn panel_door_keeps_legacy_media_answers_while_ai_doors_are_shaped() {
     );
 
     // 4. Real Chrome: the page's screenshot is the legacy JSON text block (no image block).
-    if browser::chrome_or_skip().is_some() {
+    if let Some(chrome) = browser::chrome_or_skip() {
         let _gate = browser::launch_gate().await;
+        let _explicit = browser::ExplicitBrowser::set(&chrome);
         let opened = panel_call(
             &device,
             json!({

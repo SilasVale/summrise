@@ -1070,7 +1070,7 @@ async fn a_console_token_call_records_its_token_id_on_the_allow_line() {
         arrival: Arrival::Mesh,
         trace: None,
     };
-    let created = call_as(&server, caller, "terminal.create", json!({ "kind": "pty" })).await;
+    let created = call_as(&server, caller, "terminal.create", pty_create()).await;
     let session = json_of(&created)["id"]
         .as_str()
         .expect("a session id")

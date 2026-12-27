@@ -6008,7 +6008,7 @@ async fn target_rows_carry_client_task_run_and_session_ids_and_scope_tasks_per_c
         &peer,
         &token,
         20,
-        tool_call(20, "terminal.create", json!({ "kind": "pty" })),
+        tool_call(20, "terminal.create", crate::test_support::pty_create()),
         Some(&hint_x),
     )
     .await;

@@ -12,6 +12,28 @@ use tokio::net::TcpListener;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+/// The shell a test PTY starts when the test expects the session to run on every platform:
+/// `cmd.exe` on Windows, where `terminal.create` without a shell is refused by design, and the
+/// Unix default `bash` elsewhere.
+pub(crate) fn pty_shell() -> &'static str {
+    if cfg!(windows) {
+        "cmd.exe"
+    } else {
+        "bash"
+    }
+}
+
+/// A `terminal.create` request a test expects to start, naming the platform's shell.
+pub(crate) fn pty_create() -> serde_json::Value {
+    serde_json::json!({ "kind": "pty", "shell": pty_shell() })
+}
+
+/// A command line for a test PTY that must actually run: a Windows console runs a line only when
+/// it receives the Return key (CRLF), while a Unix pty takes a bare LF.
+pub(crate) fn pty_command_line(command: &str) -> Vec<u8> {
+    format!("{command}{}", if cfg!(windows) { "\r\n" } else { "\n" }).into_bytes()
+}
+
 /// A local release server: the signed document and its artifact on one origin.
 pub(crate) struct ReleaseServer {
     pub(crate) document_url: String,

@@ -93,13 +93,7 @@ async fn c_binding_flow_attributes_sessions_plan_steps_and_refuses_after_end() {
     assert_eq!(status["idle_timeout_ms"], 300_000);
 
     // 2. A session created inside the task is task-owned and attaches on create.
-    let created = call_meta(
-        &mut client,
-        "terminal.create",
-        json!({ "kind": "pty" }),
-        None,
-    )
-    .await;
+    let created = call_meta(&mut client, "terminal.create", pty_create(), None).await;
     assert_eq!(created["result"]["isError"], false, "{created}");
     let created = answer_json(&created);
     let session = created["id"]
@@ -1896,7 +1890,7 @@ async fn handed_over_task_sessions_are_operable_by_the_new_holder_and_close_path
     let created = raw_call(
         &server,
         "terminal.create",
-        json!({ "kind": "pty" }),
+        pty_create(),
         None,
         Caller::Owner,
     )
@@ -1953,7 +1947,7 @@ async fn handed_over_task_sessions_are_operable_by_the_new_holder_and_close_path
     let created2 = raw_call(
         &server,
         "terminal.create",
-        json!({ "kind": "pty" }),
+        pty_create(),
         meta.clone(),
         Caller::Panel,
     )
@@ -2517,14 +2511,7 @@ async fn full_auto_task_rotates_on_next_session_while_explicit_task_refuses_with
     let caller = || console_caller(&holder_id, &scopes);
 
     // 1. A bare fleet-token call begins the automatic task and attaches its created session.
-    let first = raw_call(
-        &server,
-        "terminal.create",
-        json!({ "kind": "pty" }),
-        None,
-        caller(),
-    )
-    .await;
+    let first = raw_call(&server, "terminal.create", pty_create(), None, caller()).await;
     assert_eq!(first["result"]["isError"], false, "{first}");
     let old = server
         .txns()
@@ -2600,14 +2587,7 @@ async fn full_auto_task_rotates_on_next_session_while_explicit_task_refuses_with
     );
 
     // 2. The next bare session-creating call retires the full task and continues in a fresh one.
-    let second = raw_call(
-        &server,
-        "terminal.create",
-        json!({ "kind": "pty" }),
-        None,
-        caller(),
-    )
-    .await;
+    let second = raw_call(&server, "terminal.create", pty_create(), None, caller()).await;
     assert_eq!(second["result"]["isError"], false, "{second}");
     let second_answer: Value =
         serde_json::from_str(text_of(&second)).expect("the second terminal.create answer");
@@ -2747,7 +2727,7 @@ async fn full_auto_task_rotates_on_next_session_while_explicit_task_refuses_with
     let refused = raw_call(
         &server,
         "terminal.create",
-        json!({ "kind": "pty" }),
+        pty_create(),
         Some(json!({ "task": explicit_id.as_str() })),
         Caller::Owner,
     )

@@ -124,7 +124,7 @@ pub(crate) use registry::CastObservation;
 pub use registry::TargetOwner;
 pub use registry::{BrowserRegistry, TargetError, TargetScope};
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use tests::{chrome_or_skip, launch_gate};
+pub(crate) use tests::{chrome_or_skip, launch_gate, ExplicitBrowser};
 #[cfg(test)]
 pub use tools::call;
 #[cfg(test)]

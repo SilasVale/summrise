@@ -3847,7 +3847,7 @@ pub(crate) mod tests {
             .post(format!("{}/api/terminal/create", server.base_url))
             .header("content-type", "application/json")
             .header("sec-fetch-site", "cross-site")
-            .body(json!({ "kind": "pty" }).to_string())
+            .body(crate::test_support::pty_create().to_string())
             .send()
             .await
             .expect("the device answers");
@@ -3858,7 +3858,7 @@ pub(crate) mod tests {
             .post(format!("{}/api/terminal/create", server.base_url))
             .header("sec-fetch-site", "same-origin")
             .header("content-type", "application/json")
-            .body(json!({ "kind": "pty" }).to_string())
+            .body(crate::test_support::pty_create().to_string())
             .send()
             .await
             .expect("the device answers");
@@ -4020,7 +4020,7 @@ pub(crate) mod tests {
             .post(format!("{}/api/terminal/create", server.base_url))
             .header("x-summrise-panel", &token)
             .header("content-type", "application/json")
-            .body(json!({ "kind": "pty" }).to_string())
+            .body(crate::test_support::pty_create().to_string())
             .send()
             .await
             .expect("the device answers");
@@ -4142,7 +4142,7 @@ pub(crate) mod tests {
             .post(format!("{}/api/terminal/create", server.base_url))
             .header("x-summrise-panel", &token)
             .header("content-type", "application/json")
-            .body(json!({ "kind": "pty" }).to_string())
+            .body(crate::test_support::pty_create().to_string())
             .send()
             .await
             .expect("the device answers");
@@ -4328,7 +4328,7 @@ pub(crate) mod tests {
             .post(format!("{}/api/terminal/create", server.base_url))
             .header("x-summrise-panel", &token)
             .header("content-type", "application/json")
-            .body(json!({ "kind": "pty" }).to_string())
+            .body(crate::test_support::pty_create().to_string())
             .send()
             .await
             .expect("the device answers");
@@ -4564,7 +4564,7 @@ pub(crate) mod tests {
             .post(format!("{}/api/terminal/create", server.base_url))
             .header(PANEL_TOKEN_HEADER, &token)
             .header(header::CONTENT_TYPE, "application/json")
-            .body(json!({"kind":"pty"}).to_string())
+            .body(crate::test_support::pty_create().to_string())
             .send()
             .await
             .expect("temporary PTY create");

@@ -1,6 +1,8 @@
 use super::super::*;
 use super::fixture::*;
 
+pub(crate) use crate::test_support::pty_create;
+
 pub(super) async fn message_json(response: reqwest::Response) -> Value {
     let body = response.text().await.expect("the SSE body is readable");
     let data = body

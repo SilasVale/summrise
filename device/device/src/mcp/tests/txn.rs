@@ -15,7 +15,7 @@ async fn assert_no_tasks(device: &Device) {
 #[tokio::test]
 async fn a_goal_round_trips_and_clears_through_the_goal_tool() {
     let (server, _config, _dir) = console_server("mcp-goal-tool");
-    let created = tools_call(&server, "terminal.create", json!({ "kind": "pty" })).await;
+    let created = tools_call(&server, "terminal.create", pty_create()).await;
     assert_eq!(created["result"]["isError"], false, "{created}");
     let created: Value = serde_json::from_str(text_of(&created)).expect("create is JSON");
     let id = created["id"].as_str().expect("a session id").to_owned();
@@ -266,7 +266,7 @@ async fn a_strict_no_argument_plugin_advertises_and_accepts_a_client_session_tra
         })
     };
     let created = server
-        .handle(&call("terminal.create", json!({"kind": "pty"})), caller)
+        .handle(&call("terminal.create", pty_create()), caller)
         .await;
     assert_eq!(created["result"]["isError"], false, "{created}");
     let created: Value = serde_json::from_str(text_of(&created)).unwrap();
@@ -392,9 +392,7 @@ async fn a_bootstrap_call_is_audited_with_no_transaction() {
         .as_str()
         .expect("task id")
         .to_owned();
-    let created = client
-        .call_raw("terminal.create", json!({ "kind": "pty" }))
-        .await;
+    let created = client.call_raw("terminal.create", pty_create()).await;
     assert_eq!(created["result"]["isError"], false, "{created}");
 
     let lines = audit_lines(&device);
@@ -454,7 +452,7 @@ async fn an_exempt_read_is_audited_with_no_transaction() {
 #[tokio::test]
 async fn a_call_on_the_transactions_session_inherits_it() {
     let (server, config, _dir) = console_server("mcp-gate-inherit");
-    let created = legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await;
+    let created = legacy_call(&server, "terminal.create", pty_create()).await;
     let id = json_of(&created)["id"]
         .as_str()
         .expect("a session id")
@@ -600,7 +598,7 @@ async fn a_clients_session_bound_txn_rides_a_tool_that_names_no_session() {
         trace: None,
     };
 
-    let created = call_as(&server, caller, "terminal.create", json!({ "kind": "pty" })).await;
+    let created = call_as(&server, caller, "terminal.create", pty_create()).await;
     assert_eq!(created["result"]["isError"], false, "{created}");
     let session = json_of(&created)["id"]
         .as_str()
@@ -880,8 +878,7 @@ async fn a_txn_argument_that_is_not_an_id_is_refused() {
 #[tokio::test]
 async fn a_session_scoped_call_cannot_use_a_device_scope_transaction() {
     let (server, config, _dir) = console_server("mcp-gate-scope-session");
-    let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
-        ["id"]
+    let id = json_of(&legacy_call(&server, "terminal.create", pty_create()).await)["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
@@ -914,8 +911,7 @@ async fn a_session_scoped_call_cannot_use_a_device_scope_transaction() {
 #[tokio::test]
 async fn a_device_scope_call_cannot_use_a_session_transaction() {
     let (server, config, _dir) = console_server("mcp-gate-scope-machine");
-    let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
-        ["id"]
+    let id = json_of(&legacy_call(&server, "terminal.create", pty_create()).await)["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
@@ -944,8 +940,7 @@ async fn a_device_scope_call_cannot_use_a_session_transaction() {
 #[tokio::test]
 async fn a_second_begin_on_the_same_session_is_refused() {
     let (server, config, _dir) = console_server("mcp-gate-second-begin");
-    let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
-        ["id"]
+    let id = json_of(&legacy_call(&server, "terminal.create", pty_create()).await)["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
@@ -999,8 +994,7 @@ async fn a_second_begin_on_the_same_session_is_refused() {
 #[tokio::test]
 async fn a_call_under_an_ended_transaction_is_refused() {
     let (server, config, _dir) = console_server("mcp-gate-ended");
-    let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
-        ["id"]
+    let id = json_of(&legacy_call(&server, "terminal.create", pty_create()).await)["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
@@ -1040,13 +1034,11 @@ async fn a_call_under_an_ended_transaction_is_refused() {
 #[tokio::test]
 async fn the_receipt_puts_declaration_beside_observation() {
     let (server, _config, _dir) = console_server("mcp-gate-receipt");
-    let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
-        ["id"]
+    let id = json_of(&legacy_call(&server, "terminal.create", pty_create()).await)["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
-    let other = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
-        ["id"]
+    let other = json_of(&legacy_call(&server, "terminal.create", pty_create()).await)["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
@@ -1180,7 +1172,7 @@ async fn an_old_shaped_token_begins_works_and_commits() {
         arrival: Arrival::Mesh,
         trace: None,
     };
-    let created = call_as(&server, caller, "terminal.create", json!({ "kind": "pty" })).await;
+    let created = call_as(&server, caller, "terminal.create", pty_create()).await;
     assert_eq!(created["result"]["isError"], false, "{created}");
     let session = json_of(&created)["id"]
         .as_str()
@@ -1234,7 +1226,7 @@ async fn a_token_narrowed_to_one_tool_begins_a_transaction_and_nothing_else() {
         arrival: Arrival::Mesh,
         trace: None,
     };
-    let created = call_as(&server, caller, "terminal.create", json!({ "kind": "pty" })).await;
+    let created = call_as(&server, caller, "terminal.create", pty_create()).await;
     let session = json_of(&created)["id"]
         .as_str()
         .expect("a session id")
@@ -1344,7 +1336,7 @@ async fn every_door_begins_a_transaction_from_a_credential_that_predates_it() {
     for (door, caller) in doors {
         // A `Required` machine call needs the credential to cover it too: `terminal.create`
         // opens the session a client's transaction is begun inside.
-        let created = call_as(&server, caller, "terminal.create", json!({ "kind": "pty" })).await;
+        let created = call_as(&server, caller, "terminal.create", pty_create()).await;
         assert_eq!(created["result"]["isError"], false, "{door}: {created}");
         let session = json_of(&created)["id"]
             .as_str()
@@ -1380,8 +1372,7 @@ async fn every_door_begins_a_transaction_from_a_credential_that_predates_it() {
 #[tokio::test]
 async fn an_abort_reverts_nothing_and_records_its_reason() {
     let (server, config, _dir) = console_server("mcp-gate-abort");
-    let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
-        ["id"]
+    let id = json_of(&legacy_call(&server, "terminal.create", pty_create()).await)["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
@@ -1434,8 +1425,7 @@ async fn an_abort_reverts_nothing_and_records_its_reason() {
 #[tokio::test]
 async fn a_begin_with_a_goal_writes_the_session_goal_and_snapshots_it() {
     let (server, _config, _dir) = console_server("mcp-gate-begin-goal");
-    let id = json_of(&legacy_call(&server, "terminal.create", json!({ "kind": "pty" })).await)
-        ["id"]
+    let id = json_of(&legacy_call(&server, "terminal.create", pty_create()).await)["id"]
         .as_str()
         .expect("a session id")
         .to_owned();
@@ -1528,13 +1518,7 @@ async fn a_close_aborts_the_transaction_and_preserves_its_start_goal() {
     server
         .terminal
         .attach_txn_cleanup(Arc::clone(&server.txns), Arc::clone(&server.audit));
-    let created = call_as(
-        &server,
-        Caller::Owner,
-        "terminal.create",
-        json!({ "kind": "pty" }),
-    )
-    .await;
+    let created = call_as(&server, Caller::Owner, "terminal.create", pty_create()).await;
     let id = json_of(&created)["id"]
         .as_str()
         .expect("a session id")
@@ -1594,13 +1578,7 @@ async fn a_goal_refused_for_the_wrong_writer_is_a_typed_decline() {
         arrival: Arrival::Mesh,
         trace: None,
     };
-    let created = call_as(
-        &server,
-        creator,
-        "terminal.create",
-        json!({ "kind": "pty" }),
-    )
-    .await;
+    let created = call_as(&server, creator, "terminal.create", pty_create()).await;
     let id = json_of(&created)["id"]
         .as_str()
         .expect("a session id")
