@@ -50,6 +50,13 @@ import { OfflineNotice } from "./OfflineNotice";
 import { Modal } from "./Modal";
 import { ErrorLine } from "./ui/ErrorLine";
 import {
+  readTerminalShell,
+  TERMINAL_SHELL_MISSING_SENTENCE,
+  terminalShellRequired,
+  withTerminalShell,
+  type TerminalShell
+} from "./terminalShell";
+import {
   connectArguments,
   documentIsVisible,
   endedSentence,
@@ -765,6 +772,8 @@ export function TerminalWorkspace({
   const probing = useRef(new Map<string, number>());
   const diagnosing = useRef(new Set<string>());
   const grantRef = useRef(grant);
+  /** The configured-shell decision for this device, read once from `host.facts` before the first pty. */
+  const terminalShellRef = useRef<{ deviceId: string; state: TerminalShell } | null>(null);
   const grantRefusedRef = useRef(onGrantRefused);
   const newSessionHandledRef = useRef(onNewSessionHandled);
   const activeRef = useRef<string | null>(null);
@@ -794,6 +803,17 @@ export function TerminalWorkspace({
       delete next[key];
       return next;
     });
+  }, []);
+
+  /** The shell this device says it has configured; `host.facts` is read at most once per device. */
+  const resolveTerminalShell = useCallback(async (): Promise<TerminalShell> => {
+    const current = grantRef.current;
+    if (terminalShellRef.current?.deviceId === current.deviceId) {
+      return terminalShellRef.current.state;
+    }
+    const state = await readTerminalShell((name, args) => callTool(current, name, args));
+    terminalShellRef.current = { deviceId: current.deviceId, state };
+    return state;
   }, []);
 
   useEffect(() => { grantRef.current = grant; }, [grant]);
@@ -1823,8 +1843,21 @@ export function TerminalWorkspace({
    * session id sits beside it.
    */
   const openWith = async (args: Record<string, unknown>, title: string | null): Promise<string | null> => {
+    // A Windows device picks no shell implicitly. The page reads the operator-configured shell from
+    // `host.facts.terminal_shell` and passes it as `shell`; when the device reports neither a shell
+    // nor a usable default, the existing error state names the env var to set instead of asking
+    // the device for a session it will refuse.
+    let prepared = args;
+    if (args.kind === "pty") {
+      const shell = await resolveTerminalShell();
+      if (shell.kind === "missing") {
+        setStatus({ text: TERMINAL_SHELL_MISSING_SENTENCE });
+        return TERMINAL_SHELL_MISSING_SENTENCE;
+      }
+      prepared = withTerminalShell(args, shell);
+    }
     try {
-      const { session, kind, startedAtMs } = await openTerminalSession(grantRef.current, args);
+      const { session, kind, startedAtMs } = await openTerminalSession(grantRef.current, prepared);
       setTabs((previous) =>
         // The list poll and the create answer can meet on the same session: the page may already
         // have attached it while the create was in flight. A duplicate key would draw two tabs for
@@ -1859,10 +1892,14 @@ export function TerminalWorkspace({
       return null;
     } catch (cause) {
       const sentence = message(cause);
-      setStatus({
-        text: "Could not open the session. Check the connection details, then try again.",
-        detail: sentence
-      });
+      setStatus(
+        terminalShellRequired(cause)
+          ? { text: TERMINAL_SHELL_MISSING_SENTENCE, detail: sentence }
+          : {
+              text: "Could not open the session. Check the connection details, then try again.",
+              detail: sentence
+            }
+      );
       return sentence;
     }
   };

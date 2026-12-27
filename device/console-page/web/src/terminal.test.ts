@@ -40,6 +40,15 @@ let actionFetch: Mock<FetchLike>;
 function handshake(_input: RequestInfo | URL, init?: RequestInit): Response | null {
   const body = JSON.parse(String(init?.body)) as { request?: { params?: { name?: string } } };
   const name = body?.request?.params?.name;
+  if (name === "host.facts") {
+    return answer({
+      text: JSON.stringify({
+        result: {
+          content: [{ type: "text", text: JSON.stringify({ os: { name: "Linux" }, terminal_shell: null }) }]
+        }
+      })
+    });
+  }
   if (name === "terminal.create") {
     return answer({
       text: JSON.stringify({ result: { content: [{ type: "text", text: JSON.stringify({ id: "page-work-session" }) }] } })

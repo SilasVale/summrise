@@ -29,11 +29,11 @@
 //! # What is here, and what stayed
 //!
 //! The earlier Electron `main.ts` was the **native host**: it created windows, owned the tray, wired `ipcMain`, opened CDP,
-//! spawns `schtasks`, reads `config.yaml` and makes HTTP requests. Every question those surfaces ASK is
-//! answered here. The classification was made before a line of Rust was written, and it is the six
-//! groups below — the first four are the ones the boundary manifest named ("token/auth, the loopback
-//! control server, agent lifecycle, window policy") and the last two are the ones it did not, recorded
-//! here because a list that is merely believed is how a decision stays behind:
+//! read `config.yaml` and made HTTP requests. Every question those surfaces ASK is answered here. The
+//! classification was made before a line of Rust was written, and it is the six groups below — the
+//! first four are the ones the boundary manifest named ("token/auth, the loopback control server,
+//! agent lifecycle, window policy") and the last two are the ones it did not, recorded here because a
+//! list that is merely believed is how a decision stays behind:
 //!
 //! | group | what it decides |
 //! |---|---|
@@ -41,7 +41,7 @@
 //! | [`menu`] | the native application menu — every label, every accelerator and every command id |
 //! | [`sessions`] | the browser-session reuse/eviction plan, the window id, the CDP endpoint, the embedded and DSH views' doors, placement threshold, zoom clamp and recovery URL |
 //! | [`control`] | the loopback control server's request parse, route table, preflight rule and CORS headers |
-//! | [`lifecycle`] | the `schtasks` argument lists and the auto-launch plan, the watchdog gate, the retry backoff, the tripwire's allow-list and the CDP self-check |
+//! | [`lifecycle`] | the retry backoff, the tripwire's allow-list and the CDP self-check (the dead scheduled-task/auto-launch/watchdog decisions were removed in v2.2.16) |
 //! | [`tray`] | the `/api/status` parse with its keep-last rule, and the formatters the tooltip is built from |
 //!
 //! # THE HOST STAYS TYPESCRIPT, AND `CDP :9333` IS WHY THE LINE IS WHERE IT IS
@@ -66,10 +66,9 @@
 //! The url-policy crate keeps the agent's and the DSH's ports in `thread_local!`s because the TypeScript
 //! did. This crate keeps NOTHING of its own: every function is a pure function of its arguments, and the
 //! only state it reads is the url-policy crate's port bindings (`agent_base`, `dsh_base`, `is_dsh_url`),
-//! which is where the shell sets them. The session table, the tray's facts and the watchdog's counters
-//! are the HOST's state — it is the only thing that can observe them — and they cross this boundary as
-//! arguments and as JSON. That is what makes the ported cases ordinary `#[test]`s with no guard struct
-//! and no ordering hazard.
+//! which is where the shell sets them. The session table and the tray's facts are the HOST's state — it
+//! is the only thing that can observe them — and they cross this boundary as arguments and as JSON.
+//! That is what makes the ported cases ordinary `#[test]`s with no guard struct and no ordering hazard.
 
 pub mod boot;
 pub mod control;

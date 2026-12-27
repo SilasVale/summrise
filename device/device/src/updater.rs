@@ -38,6 +38,8 @@ pub use error::UpdateError;
 /// The install root helpers, re-exported at their old `updater::` paths.
 pub(crate) use install::{install_root, install_root_of};
 
+#[allow(unused_imports)]
+// retained as the refusing fetcher; the product path no longer builds one
 pub use browser_pack_fetch::BrowserPackFetcher;
 
 pub use check::{check_update, CheckOutcome};

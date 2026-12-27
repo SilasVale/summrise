@@ -1,69 +1,54 @@
-//! The bounded HTTP fetcher for the pinned browser pack.
-
-use reqwest::{Client, Url};
+//! The browser-pack fetcher is **retired**: the runtime has no third-party pack download.
+//!
+//! The managed Chromium pack is bundled by the release installer (`BROWSER_SOURCE` on Windows;
+//! `scripts/install-browser-pack.sh` on Unix) and verified from `<install>/browser/current`.
+//! This type remains as a refusing compatibility surface (the product path now calls
+//! [`crate::update::verify_browser_pack_audited`]); it holds no HTTP client and every `fetch` call
+//! refuses without touching the network.
 
 use crate::update;
 
-use super::http::{build_pack_client, get_body};
-use super::{UpdateConfig, UpdateError};
+use super::UpdateConfig;
 
-/// The one bounded HTTP fetcher for the pinned browser pack.
-///
-/// Staging and the post-swap re-check share this type, so both use the same timeouts and the same
-/// cap while the body is read. It is only built when `deliver_browser_pack` is enabled: explicit-key
-/// and mock update paths never reach the pack host.
-#[derive(Clone)]
-pub struct BrowserPackFetcher {
-    client: Client,
-}
+/// A refusing stand-in for the retired pack downloader. It has no network transport.
+#[derive(Clone, Copy, Debug, Default)]
+#[allow(dead_code)] // the retiring fetcher: refused everywhere, built nowhere on the product path
+pub struct BrowserPackFetcher;
 
+#[allow(dead_code)] // retained so old callers/tests can observe the refusal
 impl BrowserPackFetcher {
-    /// Build a fetcher from the update's transport bounds.
-    pub fn new(cfg: &UpdateConfig) -> Result<Self, UpdateError> {
-        Ok(Self {
-            client: build_pack_client(cfg)?,
-        })
+    /// Compatibility constructor; no client is built and no network is reachable.
+    pub fn new(_cfg: &UpdateConfig) -> Result<Self, super::UpdateError> {
+        Ok(Self)
     }
 
-    /// A test-only seam: no request is made until [`Self::fetch`] is called.
-    #[cfg(test)]
-    pub(crate) fn from_client(client: Client) -> Self {
-        Self { client }
-    }
-
-    /// Download the pinned zip, bounded by its pinned size.
+    /// Refuse. The runtime never downloads the managed browser pack.
     pub async fn fetch(&self, pin: update::BrowserPackPin) -> Result<Vec<u8>, String> {
-        let url =
-            Url::parse(&pin.url).map_err(|error| format!("invalid pinned pack URL: {error}"))?;
-        get_body(
-            &self.client,
-            &url,
-            pin.zip_bytes,
-            UpdateError::BrowserPackTooLarge,
-        )
-        .await
-        .map_err(|error| error.to_string())
+        Err(format!(
+            "runtime browser-pack downloads are disabled; the release installer bundles {} at <install>/browser/current and the pack must be present and verified",
+            pin.exe
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::update;
-
     use super::BrowserPackFetcher;
+    use crate::updater::UpdateConfig;
 
-    /// The pinned pack's registry redirects to a CDN host; the digest gate makes that safe.
+    /// The retired fetcher refuses immediately and names the installer as the source; it never
+    /// builds a URL or contacts a host. The production start path no longer calls it at all.
     #[tokio::test]
-    async fn browser_pack_fetcher_refuses_an_invalid_pinned_url() {
-        let fetcher = BrowserPackFetcher::from_client(reqwest::Client::new());
-        let pin = update::BrowserPackPin {
-            url: "not a url".to_owned(),
-            ..Default::default()
-        };
+    async fn the_browser_pack_fetcher_refuses_without_contacting_a_host() {
+        let fetcher = BrowserPackFetcher::new(&UpdateConfig::default())
+            .expect("the refusing fetcher constructs without a client");
         let error = fetcher
-            .fetch(pin)
+            .fetch(crate::update::BrowserPackPin::default())
             .await
-            .expect_err("an invalid pinned URL must be refused");
-        assert!(error.contains("invalid pinned pack URL"), "{error}");
+            .expect_err("the runtime must never download the browser pack");
+        assert!(
+            error.contains("downloads are disabled") && error.contains("browser/current"),
+            "the refusal names the installer source: {error}"
+        );
     }
 }

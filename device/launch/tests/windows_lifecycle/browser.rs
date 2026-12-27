@@ -2,26 +2,20 @@
 
 use super::*;
 
-/// The Chrome the app will launch, or a panic naming every path that was searched.
+/// The Chrome the fixture hands the launcher as `SUMMRISE_CHROME`, or a panic naming every path
+/// that was searched.
 ///
-/// The app discovers Chrome itself (`SUMMRISE_CHROME`, then the conventional Windows paths), so this
-/// checks the same list before the first browser call: a missing browser is a failed lane with the
-/// search in its message, never a skip. The environment variable is read, not set — the launcher
-/// started earlier inherited it, so setting it here could disagree with the process under test.
+/// The product launches only its managed pack or an explicitly configured executable, so the
+/// launcher started by the fixture already received `resolved_chrome()` as `SUMMRISE_CHROME`; this
+/// resolves the same value for the lane's assertions. A missing browser is a failed lane with the
+/// search in its message, never a skip.
 fn require_chrome() -> PathBuf {
-    let configured = std::env::var_os("SUMMRISE_CHROME").map(PathBuf::from);
-    if let Some(path) = configured.as_ref().filter(|path| path.is_file()) {
-        return path.clone();
+    if let Some(path) = resolved_chrome() {
+        return path;
     }
-    for candidate in WIN_CHROME_CANDIDATES {
-        let path = PathBuf::from(candidate);
-        if path.is_file() {
-            return path;
-        }
-    }
-    let configured = configured.as_ref().map_or_else(
+    let configured = std::env::var_os("SUMMRISE_CHROME").map_or_else(
         || "SUMMRISE_CHROME is not set".to_owned(),
-        |path| format!("SUMMRISE_CHROME={}", path.display()),
+        |path| format!("SUMMRISE_CHROME={}", PathBuf::from(path).display()),
     );
     let looked = WIN_CHROME_CANDIDATES
         .iter()
@@ -29,8 +23,8 @@ fn require_chrome() -> PathBuf {
         .collect::<Vec<_>>()
         .join("\n");
     panic!(
-        "the Windows lifecycle needs a real Chrome for its browser section, and the app \
-         discovers it from the same list: {configured} names no file. Looked at:\n{looked}\n\
+        "the Windows lifecycle needs a real Chrome for its browser section, and the fixture \
+         hands the launcher the same resolved path: {configured} names no file. Looked at:\n{looked}\n\
          The runner installs Chrome at {}; set SUMMRISE_CHROME for another executable. \
          This lane does not skip.",
         WIN_CHROME_CANDIDATES[0]

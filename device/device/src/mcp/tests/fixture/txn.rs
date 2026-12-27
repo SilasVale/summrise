@@ -143,7 +143,9 @@ pub(crate) async fn fixture_session_txn_for(
         .create(
             holder.clone(),
             None,
-            terminal::CreateTarget::Pty { shell: None },
+            terminal::CreateTarget::Pty {
+                shell: Some(if cfg!(windows) { "cmd.exe" } else { "bash" }),
+            },
             24,
             80,
         )

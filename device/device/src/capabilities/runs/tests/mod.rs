@@ -38,3 +38,4 @@ fn argv(command: &str, args: &[&str]) -> ExecRequest {
 mod cancel;
 mod history_reads;
 mod remaining;
+mod windows_tree;

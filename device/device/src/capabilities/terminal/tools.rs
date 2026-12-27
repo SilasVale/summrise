@@ -64,7 +64,9 @@ pub(crate) async fn call_traced(
         "terminal.create" => {
             let arguments: PtyCreateArgs = parse(arguments, tool)?;
             let (kind, target) = create_target(&arguments, tool)?;
-            let label = target.label();
+            let label = target
+                .label()
+                .map_err(|error| goal_or_refused(tool, error))?;
             let id = terminal
                 .create_in_task(
                     holder.clone(),

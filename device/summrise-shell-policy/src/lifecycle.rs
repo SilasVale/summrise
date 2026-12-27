@@ -1,135 +1,10 @@
-//! THE AGENT'S LIFECYCLE AND THE SHELL'S SELF-PROTECTION — the `schtasks` contract, the watchdog, the
-//! retry backoff, the main-window tripwire and the CDP self-check.
+//! THE SHELL'S SELF-PROTECTION — the retry backoff, the main-window tripwire and the CDP self-check.
 //!
-//! `main.ts` states the architecture this file serves: the agent's lifecycle is RUST and owned by the
-//! `SummriseAgent` scheduled task; the shell "only probes/triggers". Triggering means `schtasks`, and a
-//! `schtasks` command line is a FORMAT with a documented trap in it (the `/tr` value re-parsed as a
-//! command line, needing its own inner quotes), so it belongs on this side of the boundary where a test
-//! can pin it. The `spawn` is the host's.
-
-/// The per-user scheduled task the Settings page's auto-launch toggle manages.
-///
-/// **THE NAME IS SHARED WITH THE CLI** (`agent/summrise-agent-npm/src/summrise.ts` registers the same
-/// task) and nothing compares the two literals; the comment in `main.ts` is the only record. It is a
-/// constant here so at least one side of that pair has a single owner.
-pub const AUTOSTART_TASK: &str = "SummriseDesktop";
-/// The task that starts the agent — "the ONLY sanctioned spawn path", because a `spawn()` of
-/// `summrise-agent.exe` from JS was the d1 Chrome-OOM root cause (a bind-failed child wedged on
-/// "Press Enter to exit" forever).
-pub const AGENT_TASK: &str = "SummriseAgent";
-/// The hard bound on a `schtasks` invocation. The SYNC `execSync` variant could hang the main process on
-/// a wedged `schtasks` (observed: the electron process died when `setAutoLaunch` ran it inline).
-pub const SCHTASKS_TIMEOUT_MS: f64 = 15_000.0;
-
-/// `schtasks /query /tn <task>` — "does the task exist?".
-pub fn schtasks_query_args(task: &str) -> Vec<String> {
-    vec!["/query".into(), "/tn".into(), task.into()]
-}
-
-/// `schtasks /run /tn <task>` — the sanctioned start.
-pub fn schtasks_run_args(task: &str) -> Vec<String> {
-    vec!["/run".into(), "/tn".into(), task.into()]
-}
-
-/// `schtasks /end /tn <task>` — stop a RUNNING task before deleting it, because "a RUNNING task's
-/// process tree is terminated on delete" and the current electron instance must survive.
-pub fn schtasks_end_args(task: &str) -> Vec<String> {
-    vec!["/end".into(), "/tn".into(), task.into()]
-}
-
-/// `schtasks /delete /tn <task> /f`.
-pub fn schtasks_delete_args(task: &str) -> Vec<String> {
-    vec!["/delete".into(), "/tn".into(), task.into(), "/f".into()]
-}
-
-/// `schtasks /create …` — the LOGON-ONLY task the auto-launch toggle writes.
-///
-/// THE `/tr` VALUE IS THE TRAP AND IT IS WHY THIS IS A FUNCTION. `schtasks` re-parses the `/tr` VALUE as
-/// a command line, so it needs its OWN inner quotes around the script path: the spawn array keeps the
-/// outer argument intact and the embedded `\"` sequences survive to `schtasks`. The original carries
-/// them as `\\"` inside a TypeScript template literal, which is the same two characters.
-///
-/// AND THE SHAPE IS A KNOWN DOWNGRADE, recorded where the downgrade happens rather than rediscovered:
-/// `schtasks /create` has no way to express a repetition interval, so what this writes is a LOGON-ONLY
-/// task, while the CLI registers TWO triggers (AtLogOn plus a guarded 5-minute pulse). "Toggling
-/// auto-launch OFF deletes the hardened task, and toggling it ON again replaces it with one that cannot
-/// recover a wedged shell." `summrise update` heals it. The `/ru Administrator` is there because under
-/// SYSTEM a spawn-array `schtasks /create` without `/ru` fails with "no mapping between account names
-/// and security IDs": the interactive user is not resolvable from the service session.
-pub fn schtasks_create_args(task: &str, script: &str) -> Vec<String> {
-    vec![
-        "/create".into(),
-        "/tn".into(),
-        task.into(),
-        "/tr".into(),
-        format!(r#"powershell -NoProfile -ExecutionPolicy Bypass -File \"{script}\""#),
-        "/sc".into(),
-        "onlogon".into(),
-        "/ru".into(),
-        "Administrator".into(),
-        "/f".into(),
-    ]
-}
-
-/// What the auto-launch toggle should DO, given what the caller asked for and what exists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AutoLaunchPlan {
-    /// `enabled` and the task is absent: write it.
-    Create,
-    /// `!enabled` and the task exists: end it, then delete it.
-    Remove,
-    /// Already in the requested state: touch nothing, and do NOT report a failure.
-    Nothing,
-}
-
-impl AutoLaunchPlan {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Create => "create",
-            Self::Remove => "remove",
-            Self::Nothing => "nothing",
-        }
-    }
-}
-
-/// `autoLaunchTaskSet`'s branch. The idempotence is the decision: asking for the state you are already
-/// in is a SUCCESS, not a no-op to be apologised for.
-pub fn auto_launch_plan(enabled: bool, exists: bool) -> AutoLaunchPlan {
-    if enabled && !exists {
-        AutoLaunchPlan::Create
-    } else if !enabled && exists {
-        AutoLaunchPlan::Remove
-    } else {
-        AutoLaunchPlan::Nothing
-    }
-}
-
-/// THE SELF-HEAL WATCHDOG'S GATE: `misses >= 5 && Date.now() - lastAutoStartAt > 5 minutes`.
-///
-/// Both halves are decisions with a measurement behind them. Five consecutive failed probes is "~60 s of
-/// silence — comfortably past an update swap's ~10 s stop/restart window, so no race with the sanctioned
-/// updater"; and "at most once per 5 minutes" is the bound on how often the shell will run the only
-/// sanctioned spawn path itself. `lastAutoStartAt` starts at 0, so the first crossing always fires.
-pub const AUTO_START_AFTER_MISSES: f64 = 5.0;
-/// The minimum gap between two watchdog-started agents.
-pub const AUTO_START_MIN_GAP_MS: f64 = 5.0 * 60.0 * 1000.0;
-
-/// The watchdog's predicate.
-pub fn watchdog_should_start(misses: f64, last_start_at: f64, now: f64) -> bool {
-    misses >= AUTO_START_AFTER_MISSES && now - last_start_at > AUTO_START_MIN_GAP_MS
-}
-
-/// The one line the watchdog leaves behind. It is a format rather than a concatenation at the call site
-/// because it is the ONLY evidence that the shell started the agent by itself, and `error` is the host's
-/// `schtasks` message, reported verbatim.
-pub fn watchdog_log(ok: bool, error: Option<&str>) -> String {
-    let outcome = if ok {
-        "ok".to_string()
-    } else {
-        format!("failed: {}", error.unwrap_or(""))
-    };
-    format!("[summrise] agent watchdog: schtasks /run {AGENT_TASK} \u{2192} {outcome}")
-}
+//! The former agent-lifecycle half lived here too: scheduled-task argument builders, the
+//! auto-launch plan, the task names and the watchdog gate. They were dead legacy code with no
+//! caller in the desktop host, and v2.2.16 removed the runtime's scheduled-task and script-host
+//! dependencies. The removal is intentional: do not reintroduce a task-scheduler or script-host
+//! command shape here.
 
 /// The first retry delay, and the value the backoff resets to after a successful probe.
 pub const RETRY_START_MS: f64 = 2_000.0;
@@ -170,7 +45,7 @@ pub fn is_wait_page(url: &str) -> bool {
 ///
 /// **NOT `=== 200`, AND REQUIRING 200 WAS A SELF-CAUGHT REGRESSION**: `/api/status` is token-gated, so a
 /// HEALTHY agent answers 401 to the shell's credential-less probe; requiring 200 "made a live agent look
-/// dead and sent the watchdog into a restart loop". ANY HTTP response proves the accept loop is alive —
+/// dead and sent the auto-restart into a loop". ANY HTTP response proves the accept loop is alive —
 /// which is the exact thing the raw TCP probe could not see, since a wedged-but-listening agent holds
 /// the port.
 pub fn status_is_alive(status_code: Option<f64>) -> bool {

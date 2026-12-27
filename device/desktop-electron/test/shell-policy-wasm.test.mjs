@@ -1,7 +1,7 @@
 // THE SHELL POLICY'S WASM, LOADED IN NODE — the artifact `main.js` requires, executed by a suite.
 //
 // WHAT THIS FILE IS FOR, AND WHAT IT DELIBERATELY IS NOT. It is NOT a second copy of the policy's cases:
-// those are `device/summrise-shell-policy/src/tests.rs` (55 `#[test]` functions), and a JavaScript copy
+// those are `device/summrise-shell-policy/src/tests.rs` (52 `#[test]` functions), and a JavaScript copy
 // would be a second oracle for one decision — which is how two oracles come to disagree. What NOTHING
 // else in this repository can check is that the COMMITTED BYTES load and answer: the shell's main process
 // imports electron and no suite here can start it, so a missing export, a stale `.wasm` or a glue/module
@@ -9,7 +9,7 @@
 //
 // SO IT PINS FIVE THINGS, and the second and fifth are the ones a real regression would trip:
 //
-//   1. THE SURFACE — the 57 names `main.ts` imports, exactly. A renamed or dropped export is a
+//   1. THE SURFACE — the 49 names the host imports, exactly. A renamed or dropped export is a
 //      `TypeError` in a shell nobody runs on this box.
 //   2. **THE TWO MODULES MUST NOT OVERLAP, AND THAT IS THE LANDING'S OWN HARD-WON CONSTRAINT.**
 //      wasm-bindgen exports every `#[wasm_bindgen]` item in the whole crate GRAPH, and the first build of
@@ -20,7 +20,7 @@
 //      the DSH door admits the wrong origin and the main-window tripwire snaps the panel back. Silent,
 //      device-only. The assertion at the bottom of this file is what stops that dependency coming back.
 //   3. THE ONE CALL SITE PER DECISION — a smoke over the values the SHELL asks about (the browser-open
-//      plan, the control router, the watchdog, the tooltip), not a corpus.
+//      plan, the control router, the retry/tripwire decisions, the tooltip), not a corpus.
 //   4. THE BOUNDARY CASES a wasm parameter gets WRONG. Several of these channels are renderer-reachable
 //      (`browser-session:open`, `embedded-browser:zoom`, `embedded-dsh:go`, `embedded-browser:place`) and
 //      two are NETWORK-reachable (`req.url`, `req.headers.origin`). url-policy's first build TRAPPED with
@@ -34,17 +34,16 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const policy = require("../src/summrise_shell_policy.js");
 
-/** The 57 names the glue exports — sorted, and the WHOLE surface rather than only the ones `main.ts`
+/** The 49 names the glue exports — sorted, and the WHOLE surface rather than only the ones the host
  *  names at a call site. TWO OF THEM HAVE NO CALLER IN `main.ts`: `fmtUptime` and `fmtClock` are reached
  *  from inside the module (by `refreshTrayHealth`) and are exported anyway, because their boundaries are
  *  pinned by the Rust cases and executing the SHIPPED bytes over them is worth more than a list one line
- *  shorter. The other fifty-five are named in `main.ts`'s import block. */
+ *  shorter. The other forty-seven are named in the host's import blocks. */
 const EXPORTS = [
   "agentHostLabel",
   "appMenuJson",
   "aumidReport",
   "authorization",
-  "autoLaunchPlan",
   "browserId",
   "cdpEndpoint",
   "cdpSelfCheckOk",
@@ -76,11 +75,6 @@ const EXPORTS = [
   "refreshTrayHealth",
   "resolveAgentPort",
   "resolveDshPort",
-  "schtasksCreateArgs",
-  "schtasksDeleteArgs",
-  "schtasksEndArgs",
-  "schtasksQueryArgs",
-  "schtasksRunArgs",
   "shellConstants",
   "shouldRetryLoad",
   "shownUrl",
@@ -93,8 +87,6 @@ const EXPORTS = [
   "tripwireLog",
   "usesAppUserModelId",
   "viewVisible",
-  "watchdogLog",
-  "watchdogShouldStart",
   "windowIconName",
   "zoomFactor",
 ];
@@ -169,19 +161,20 @@ test("the decisions the shell asks about answer from the committed bytes", () =>
   const K = JSON.parse(policy.shellConstants());
   assert.equal(K.CDP_PORT, 9333, "the product contract agent/tests/mcp_autoselect_integration.rs binds");
   assert.equal(K.CTRL_PORT, 9444);
-  assert.equal(K.AUTOSTART_TASK, "SummriseDesktop");
-  assert.equal(K.AGENT_TASK, "SummriseAgent");
   for (const key of [
     "CDP_PORT", "CTRL_PORT", "MAX_BROWSER_WINDOWS", "MIN_SLOT_PX", "RETRY_START_MS", "RETRY_CAP_MS",
-    "TRIPWIRE_BACKOFF_MS", "AUTO_START_AFTER_MISSES", "AUTO_START_MIN_GAP_MS", "TRAY_POLL_MS",
+    "TRIPWIRE_BACKOFF_MS", "TRAY_POLL_MS",
     "AGENT_PROBE_BOOT_MS", "AGENT_PROBE_TRAY_MS", "AGENT_PROBE_DEFAULT_MS", "STATUS_FETCH_MS",
     "HARNESS_FETCH_MS", "CDP_CHECK_MS", "MENU_FLUSH_MS", "CONTROL_PROBE_MS",
-    "AUTOSTART_TASK", "AGENT_TASK", "SCHTASKS_TIMEOUT_MS", "CDP_UA_MARKER", "LOG_URL_UNITS",
+    "CDP_UA_MARKER", "LOG_URL_UNITS",
     "CDP_UA_UNITS", "CORS_ALLOW_METHODS", "CORS_ALLOW_HEADERS", "CORS_VARY",
     "FORBIDDEN_ORIGIN", "NOT_FOUND", "FORBIDDEN_FRAME_ERROR", "ABOUT_BLANK",
     "DESKTOP_AUMID", "AUMID_SET_FAILED", "AUMID_NON_WINDOWS",
   ]) {
     assert.notEqual(K[key], undefined, `shellConstants() must carry ${key} — main.ts destructures it`);
+  }
+  for (const removed of ["AUTOSTART_TASK", "AGENT_TASK", "SCHTASKS_TIMEOUT_MS", "AUTO_START_AFTER_MISSES", "AUTO_START_MIN_GAP_MS"]) {
+    assert.equal(K[removed], undefined, `shellConstants() must not carry the removed ${removed}`);
   }
 
   // ── the browser sessions and the two views ─────────────────────────────────────────────────────────
@@ -226,13 +219,6 @@ test("the decisions the shell asks about answer from the committed bytes", () =>
   assert.equal(policy.corsAllowOrigin(undefined), "*");
 
   // ── the lifecycle, the tripwire and the CDP self-check ─────────────────────────────────────────────
-  assert.deepEqual(policy.schtasksRunArgs("SummriseAgent"), ["/run", "/tn", "SummriseAgent"]);
-  assert.ok(
-    policy.schtasksCreateArgs("SummriseDesktop", "C:\\s\\start-desktop.ps1")[4].includes('\\"C:\\s\\start-desktop.ps1\\"'),
-    "the /tr value keeps its OWN inner quotes — schtasks re-parses it as a command line",
-  );
-  assert.equal(policy.watchdogShouldStart(4, 0, 1_700_000_000_000), false);
-  assert.equal(policy.watchdogShouldStart(5, 0, 1_700_000_000_000), true);
   assert.equal(policy.nextRetryMs(16_000), 30_000);
   assert.equal(policy.shouldRetryLoad(true, -3), false, "ERR_ABORTED must not retry");
   assert.equal(policy.shouldRetryLoad(true, -105), true);
@@ -245,6 +231,11 @@ test("the decisions the shell asks about answer from the committed bytes", () =>
   assert.equal(policy.cdpUserAgentOurs("summrise-desktop-electron"), true);
   assert.equal(policy.cdpSelfCheckOwnsPort('{"User-Agent":"x summrise-desktop-electron"}'), true);
   assert.equal(policy.cdpUserAgent("{}"), "");
+  // The dead scheduled-task/auto-launch/watchdog surface was removed with v2.2.16; nothing may
+  // quietly bring an export back under a new name.
+  for (const name of ["autoLaunchPlan", "schtasksCreateArgs", "schtasksRunArgs", "watchdogShouldStart", "watchdogLog"]) {
+    assert.equal(policy[name], undefined, `${name} must not be exported`);
+  }
 
   // ── one poll's whole decision ──────────────────────────────────────────────────────────────────────
   const AT = 1_767_225_600_000;

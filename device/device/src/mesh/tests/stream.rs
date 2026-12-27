@@ -112,7 +112,15 @@ async fn stream_setup(
     let session = target
         .server
         .terminal_registry()
-        .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+        .create(
+            holder(),
+            None,
+            CreateTarget::Pty {
+                shell: Some(if cfg!(windows) { "cmd.exe" } else { "bash" }),
+            },
+            24,
+            80,
+        )
         .await
         .expect("a local shell on the target");
     let mut dialer = dialer(&dialer_device);
@@ -813,7 +821,15 @@ async fn stream_open_refusals_are_the_unary_res_shape_and_one_deny_pair_each() {
         .target
         .server
         .terminal_registry()
-        .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+        .create(
+            holder(),
+            None,
+            CreateTarget::Pty {
+                shell: Some(if cfg!(windows) { "cmd.exe" } else { "bash" }),
+            },
+            24,
+            80,
+        )
         .await
         .expect("a local shell on the target");
     pair.target
@@ -952,7 +968,15 @@ async fn a_stream_open_with_a_route_for_another_device_is_refused() {
         .target
         .server
         .terminal_registry()
-        .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+        .create(
+            holder(),
+            None,
+            CreateTarget::Pty {
+                shell: Some(if cfg!(windows) { "cmd.exe" } else { "bash" }),
+            },
+            24,
+            80,
+        )
         .await
         .expect("a local shell on the target");
     pair.target
@@ -1067,7 +1091,15 @@ async fn a_principal_bound_to_the_open_is_admitted_and_produces_the_stream() {
         .target
         .server
         .terminal_registry()
-        .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+        .create(
+            holder(),
+            None,
+            CreateTarget::Pty {
+                shell: Some(if cfg!(windows) { "cmd.exe" } else { "bash" }),
+            },
+            24,
+            80,
+        )
         .await
         .expect("a local shell on the target");
     pair.target

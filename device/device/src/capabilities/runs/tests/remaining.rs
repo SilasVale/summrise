@@ -1436,7 +1436,7 @@ mod non_blocking_accept {
             let guard = slot.lock().expect("child slot lock");
             guard
                 .as_ref()
-                .map(|(pid, _)| *pid)
+                .map(|(pid, _, _)| *pid)
                 .expect("a live child is stored")
         };
         let proc = PathBuf::from(format!("/proc/{pid}"));
@@ -2007,7 +2007,7 @@ mod non_blocking_accept {
             let guard = slot.lock().expect("child slot lock");
             guard
                 .as_ref()
-                .map(|(pid, _)| *pid)
+                .map(|(pid, _, _)| *pid)
                 .expect("a live child is stored")
         };
 
@@ -2075,7 +2075,7 @@ mod non_blocking_accept {
             let guard = slot.lock().expect("child slot lock");
             guard
                 .as_ref()
-                .map(|(pid, _)| *pid)
+                .map(|(pid, _, _)| *pid)
                 .expect("a live child is stored")
         };
         let proc = PathBuf::from(format!("/proc/{pid}"));

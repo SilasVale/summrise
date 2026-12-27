@@ -20,6 +20,9 @@ mod helper_role;
 #[path = "../../src/helper_runtime.rs"]
 mod helper_runtime;
 #[cfg(all(windows, test))]
+#[path = "../../src/layout.rs"]
+mod layout;
+#[cfg(all(windows, test))]
 #[path = "../../src/logging.rs"]
 mod logging;
 #[cfg(all(windows, test))]
@@ -1409,96 +1412,144 @@ mod fixture {
         });
         run_nsis_suite(exe, root, results, "fixed-green-with-caller-failure", cases)
     }
-    fn command_shim(args: &[String]) -> Result {
-        let root = fs::canonicalize(args.first().ok_or("private root")?)?;
-        inputs(&root)?;
-        let state: serde_json::Value =
-            serde_json::from_slice(&fs::read(root.join("processes.json"))?)?;
-        let command = args[1..].join(" ");
-        if command.contains("sc.exe query") {
-            // Only the STOPPED-verification pipeline fails in the one fixed-green caller case.
-            // The initial direct query remains a registered-service success, so the real
-            // unchanged thirty-attempt branch, rather than a seed or absent-service branch,
-            // establishes the earlier caller failure.
-            if command.contains("findstr") && command.contains("STOPPED") {
-                let status = state["stop_verification_query_status"]
-                    .as_i64()
-                    .unwrap_or(0);
-                if status != 0 {
-                    std::process::exit(status as i32);
-                }
-            }
-            if state["service"] == false {
-                std::process::exit(1060);
-            }
-            println!("STATE : 1 STOPPED");
-            return Ok(());
-        }
-        let logical = [
+    fn ops_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        args.iter()
+            .position(|token| token == flag)
+            .and_then(|index| args.get(index + 1))
+            .map(String::as_str)
+    }
+    fn tracked_process(name: &str) -> Option<&'static str> {
+        [
             "summrise-helper.exe",
             "SummriseDesktop.exe",
             "summrise-device.exe",
             "summrise-launch.exe",
         ]
         .into_iter()
-        .find(|name| command.contains(name));
-        if command.contains("sc.exe stop") {
-            let record = &state["processes"]["summrise-launch.exe"];
-            if !record.is_null() {
-                if let Some(handle) = owned_handle(record, &root)? {
-                    // SAFETY: `handle` comes from `owned_handle`, which returns a handle only after image + creation-time identity verification, and it is still open here.
-                    check(
-                        unsafe { TerminateProcess(handle, 0) } != 0,
-                        "stop retained private service",
-                    )?;
-                    // SAFETY: the same identity-verified owned `handle`, waited on then closed exactly once; this branch returns right after.
-                    unsafe {
-                        WaitForSingleObject(handle, 500);
-                        CloseHandle(handle);
-                    }
-                }
-            }
-            return Ok(());
-        }
-        let Some(logical) = logical else {
-            return Err("unknown fixture command; refused".into());
+        .find(|candidate| candidate.eq_ignore_ascii_case(name))
+    }
+    /// Whether the fixture's retained identity is still running. `owned_handle` returns None once
+    /// the process has exited (and verifies the image + creation time while it is alive), so the
+    /// same identity rule the old tasklist rows used decides the ops wait.
+    fn tracked_alive(state: &serde_json::Value, name: &str, root: &Path) -> Result<bool> {
+        let Some(logical) = tracked_process(name) else {
+            return Ok(false);
         };
-        if command.contains("tasklist") && state["failure"] == "query" {
-            std::process::exit(5);
-        }
         let record = &state["processes"][logical];
         if record.is_null() {
-            if command.contains("tasklist") && command.contains("findstr") {
-                std::process::exit(1);
+            return Ok(false);
+        }
+        match owned_handle(record, root)? {
+            Some(handle) => {
+                // SAFETY: `handle` is the identity-verified owned handle from `owned_handle`; it is
+                // still open and is closed exactly once here before returning.
+                unsafe {
+                    CloseHandle(handle);
+                }
+                Ok(true)
             }
+            None => Ok(false),
+        }
+    }
+    /// Terminate the fixture's retained identity. Returns false when it is already gone.
+    fn terminate_tracked(record: &serde_json::Value, root: &Path) -> Result<bool> {
+        if record.is_null() {
+            return Ok(false);
+        }
+        let Some(handle) = owned_handle(record, root)? else {
+            return Ok(false);
+        };
+        // SAFETY: `handle` is the identity-verified owned handle from `owned_handle`, still open
+        // here; it is waited on and closed exactly once below.
+        check(
+            unsafe { TerminateProcess(handle, 0) } != 0,
+            "terminate retained private process",
+        )?;
+        // SAFETY: `handle` is the same owned handle just terminated above and still open; it is
+        // closed once here after the wait.
+        unsafe {
+            WaitForSingleObject(handle, 500);
+            CloseHandle(handle);
+        }
+        Ok(true)
+    }
+    fn command_shim(args: &[String]) -> Result {
+        let root = fs::canonicalize(args.first().ok_or("private root")?)?;
+        inputs(&root)?;
+        let state: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("processes.json"))?)?;
+        // `runtime-stop.nsh` and the fixture's command shims pass the ops executable path plus its
+        // argv: `fixture-control.exe --command <root> "$INSTDIR\summrise-ops.exe" <ops argv...>`.
+        // Only the runner's command shapes are simulated; the shared NSIS function stays unchanged.
+        let ops_args = args.get(1..).ok_or("empty fixture command")?;
+        let runner = ops_args.first().map(String::as_str).unwrap_or("");
+        if !runner.to_ascii_lowercase().ends_with("summrise-ops.exe") {
+            return Err(format!("unknown fixture command; refused: {}", ops_args.join(" ")).into());
+        }
+        let command = ops_args.join(" ");
+        let service = state["service"] == true;
+        let failure = state["failure"].as_str().unwrap_or("none");
+        if command.contains(" service stop ") {
+            // `service stop`: exit 3 when absent; otherwise terminate the retained launcher (what
+            // the old sc.exe stop did) and report STOPPED.
+            if !service {
+                std::process::exit(3);
+            }
+            terminate_tracked(&state["processes"]["summrise-launch.exe"], &root)?;
+            println!(r#"{{"name":"FixtureService","ok":true,"state":"stopped"}}"#);
             return Ok(());
         }
-        if let Some(handle) = owned_handle(record, &root)? {
-            if command.contains("taskkill") {
-                if state["failure"] != "refuse" || logical != "summrise-helper.exe" {
-                    // SAFETY: `handle` is from `owned_handle` (identity-verified before return) and still open; on the success path it is waited on below and closed at the end of this block.
-                    check(
-                        unsafe { TerminateProcess(handle, 0) } != 0,
-                        "terminate retained private process",
-                    )?;
-                    // SAFETY: `handle` is the same owned handle just terminated above and still open; it is closed once by the `CloseHandle` at the end of this block.
-                    unsafe {
-                        WaitForSingleObject(handle, 500);
-                    }
-                }
-            } else if command.contains("tasklist") {
-                println!(
-                    "\"{logical}\",\"{}\",\"Console\",\"0\",\"1 K\"",
-                    record["pid"]
-                );
+        if command.contains(" service wait ") && command.contains("--state stopped") {
+            // The STOPPED proof. The one fixed-green caller-failure case makes this wait fail while
+            // the stop itself succeeded; `failure=query` leaves it succeeding (only the old
+            // tasklist/findstr queries failed there).
+            if !service {
+                std::process::exit(3);
             }
-            // SAFETY: `handle` is the owned handle from `owned_handle`, closed exactly once here at the end of its scope and never used afterward.
-            unsafe {
-                CloseHandle(handle);
+            let status = state["stop_verification_query_status"]
+                .as_i64()
+                .unwrap_or(0);
+            if status != 0 {
+                std::process::exit(status as i32);
             }
-        } else if command.contains("tasklist") && command.contains("findstr") {
-            std::process::exit(1);
+            println!(r#"{{"attempts":1,"name":"FixtureService","ok":true,"state":"stopped"}}"#);
+            return Ok(());
         }
-        Ok(())
+        let Some(name) = ops_flag(ops_args, "--name") else {
+            return Err(format!("ops command has no --name; refused: {command}").into());
+        };
+        if command.contains(" proc wait ") {
+            // `failure=query` models a process-enumeration failure (non-zero); a still-running
+            // retained identity makes the wait fail closed with the runner's timeout code (4).
+            if failure == "query" {
+                std::process::exit(5);
+            }
+            if tracked_alive(&state, name, &root)? {
+                std::process::exit(4);
+            }
+            println!(r#"{{"attempts":1,"gone":true,"name":"{name}","ok":true}}"#);
+            return Ok(());
+        }
+        if command.contains(" proc kill ") {
+            let Some(logical) = tracked_process(name) else {
+                // A stale retired tray (`summrise-shell.exe`) is not one of the retained identities;
+                // like the runner's `no_match`, it is a tolerated non-zero exit.
+                std::process::exit(4);
+            };
+            let record = &state["processes"][logical];
+            if record.is_null() {
+                std::process::exit(4);
+            }
+            if failure == "refuse" && logical == "summrise-helper.exe" {
+                // The one caller-failure case: the helper kill is refused, so the process stays.
+                std::process::exit(4);
+            }
+            if !terminate_tracked(record, &root)? {
+                std::process::exit(4);
+            }
+            println!(r#"{{"killed":[{}],"ok":true}}"#, record["pid"]);
+            return Ok(());
+        }
+        Err(format!("unknown ops command; refused: {command}").into())
     }
 }

@@ -149,7 +149,8 @@ impl From<Kind> for SessionKind {
 /// pseudo-terminal and hand it an SSH host.
 #[derive(Clone, Copy, Debug)]
 pub enum CreateTarget<'a> {
-    /// A local shell on a new pseudo-terminal; `None` runs the platform default.
+    /// A local shell on a new pseudo-terminal; `None` runs the platform default, which on Windows
+    /// must be configured with [`TERMINAL_SHELL_ENV`].
     Pty {
         /// The program to run, or `None` for [`default_shell`].
         shell: Option<&'a str>,
@@ -261,13 +262,16 @@ impl CreateTarget<'_> {
 
     /// The label `list` reports as the session's shell: the program, `user@host:port`, or the port
     /// path a serial line is attached to.
-    pub fn label(&self) -> String {
+    ///
+    /// A Windows `pty` with no caller shell and no configured shell cannot be labelled because the
+    /// create is refused; the same [`PtyError::TerminalShellRequired`] comes back here.
+    pub fn label(&self) -> Result<String, PtyError> {
         match self {
             CreateTarget::Pty { shell } => resolve_shell(*shell),
             CreateTarget::Ssh(target) => {
-                format!("{}@{}:{}", target.user, target.host, target.port)
+                Ok(format!("{}@{}:{}", target.user, target.host, target.port))
             }
-            CreateTarget::Serial(target) => target.port.to_owned(),
+            CreateTarget::Serial(target) => Ok(target.port.to_owned()),
         }
     }
 }
@@ -408,6 +412,9 @@ pub enum PtyError {
     },
     /// portable-pty refused an operation (open, spawn, resize, reader clone).
     Backend(String),
+    /// A Windows `pty` create named no `shell` and the operator configured no
+    /// [`TERMINAL_SHELL_ENV`]. The product discovers no Windows shell implicitly.
+    TerminalShellRequired,
     /// The SSH backend refused the connection or an operation on it.
     Ssh(ssh::SshError),
     /// A serial port could not be opened or configured. `message` is the backend's report, which on
@@ -525,6 +532,12 @@ impl fmt::Display for PtyError {
                 "session {id}: a previous write is still blocked on this shell; this one was not attempted"
             ),
             PtyError::Backend(message) => write!(f, "{message}"),
+            PtyError::TerminalShellRequired => write!(
+                f,
+                "terminal_shell_required: this Windows device has no terminal shell configured; \
+                 pass `shell` to terminal.create (a program path, for example `cmd.exe` or \
+                 `powershell.exe`) or set {TERMINAL_SHELL_ENV} on the device"
+            ),
             PtyError::Ssh(error) => write!(f, "{error}"),
             PtyError::Serial { port, message } => {
                 write!(f, "serial port {port} could not be opened: {message}")

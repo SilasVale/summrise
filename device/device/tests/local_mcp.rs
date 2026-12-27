@@ -309,6 +309,18 @@ fn event_rows(data: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// The rows other than the boot's managed-browser-pack verification event.
+///
+/// Every service start records one `browser_pack.delivery` row (`serve/startup.rs`), so a plain
+/// boot writes `events.jsonl` even before any MCP call. The audit assertions below count only the
+/// call rows; a refused call must still write no `begin`/`end` row.
+fn audit_rows(data: &Path) -> Vec<Value> {
+    event_rows(data)
+        .into_iter()
+        .filter(|row| row["event"] != "browser_pack.delivery")
+        .collect()
+}
+
 /// The local data directory's files, relative to it and sorted.
 fn relative_files(root: &Path) -> Vec<String> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -484,7 +496,7 @@ async fn the_local_page_mcp_door_answers_raw_json_rpc_without_a_token() {
 
     // initialize/ping/tools/list write no audit; the one owner call wrote one loopback begin/end
     // pair, and nothing wrote an entry ingress row.
-    let rows = event_rows(&data);
+    let rows = audit_rows(&data);
     assert_eq!(
         rows.len(),
         2,
@@ -594,7 +606,7 @@ async fn the_local_page_mcp_door_runs_device_scope_work_as_the_owner() {
     );
 
     // Each call wrote one loopback begin/end pair; no ingress row and no other audit row.
-    let rows = event_rows(&data);
+    let rows = audit_rows(&data);
     assert_eq!(
         rows.len(),
         6,
@@ -895,13 +907,14 @@ async fn the_local_page_mcp_door_refuses_cross_origin_foreign_host_and_non_post(
     assert_eq!(status, 403, "POST /api/group/mcp with a foreign Origin");
     assert_eq!(json_of(&bytes), json!({ "error": "origin_not_allowed" }));
 
-    // No refusal reached a capability or wrote an audit row: no events.jsonl appeared, no file
-    // outside the one local boot's own allowlist exists, and no control/token/session/audit store
-    // was created.
+    // No refusal reached a capability or wrote an audit row: events.jsonl holds at most the
+    // boot's own browser-pack verification row, no file outside the one local boot's own allowlist
+    // exists, and no control/token/session/audit store was created.
     let files = relative_files(&data);
     assert!(
-        !data.join("events.jsonl").exists(),
-        "a refused call never writes an audit row (data files: {files:?})"
+        audit_rows(&data).is_empty(),
+        "a refused call never writes an audit row: {:?}",
+        event_rows(&data)
     );
     for file in &files {
         assert!(
@@ -935,7 +948,8 @@ async fn the_local_page_mcp_door_refuses_cross_origin_foreign_host_and_non_post(
         "no refusal reached files.write: {workspace_files:?} (all: {files:?})"
     );
     assert!(
-        event_rows(&data).is_empty(),
-        "events.jsonl does not exist, so no audit row exists"
+        audit_rows(&data).is_empty(),
+        "the refused call wrote no audit row: {:?}",
+        event_rows(&data)
     );
 }

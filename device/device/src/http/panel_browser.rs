@@ -1325,7 +1325,7 @@ mod tests {
         let cases = [
             (
                 browser::BrowserError::ChromeNotFound,
-                "no Chrome, Chromium or Edge was found; install one or set SUMMRISE_CHROME to its executable",
+                "the managed browser pack is missing: no browser executable under <install>/browser/current. The release installer bundles it, so reinstall Summrise; for development, set SUMMRISE_CHROME to an explicit executable",
             ),
             (
                 browser::BrowserError::Spawn {

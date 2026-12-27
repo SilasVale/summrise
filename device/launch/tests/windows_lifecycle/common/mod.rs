@@ -125,11 +125,28 @@ pub(crate) const BROWSER_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a stopped browser's processes get to exit before the lane calls them leftovers.
 pub(crate) const BROWSER_STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// The Windows Chrome executables the app discovers, in the capability's order, after
-/// `SUMMRISE_CHROME`. The lane checks the same list so its failure names every path it searched.
+/// The conventional Windows Chrome installs this lane is willing to test the browser capability
+/// with. The product itself no longer discovers system browsers: the fixture resolves one of these
+/// (or `SUMMRISE_CHROME`) and hands it to the launcher explicitly, and the browser lane panics with
+/// this list when none exists so a browserless runner fails by name rather than skipping.
 pub(crate) const WIN_CHROME_CANDIDATES: &[&str] = &[
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
 ];
+
+/// The executable the fixture gives the launcher as `SUMMRISE_CHROME` for the browser lane:
+/// `SUMMRISE_CHROME` when it names a file, else the first conventional Windows install present.
+/// `None` leaves the variable unset; the browser lane then fails by name with the searched list.
+pub(crate) fn resolved_chrome() -> Option<PathBuf> {
+    if let Some(configured) = std::env::var_os("SUMMRISE_CHROME").map(PathBuf::from) {
+        if configured.is_file() {
+            return Some(configured);
+        }
+    }
+    WIN_CHROME_CANDIDATES
+        .iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_file())
+}
 
 pub(crate) static NEXT: AtomicU32 = AtomicU32::new(0);

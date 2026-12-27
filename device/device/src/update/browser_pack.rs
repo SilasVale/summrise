@@ -1,9 +1,13 @@
-//! The managed browser pack: the pinned headless shell the device downloads and installs.
+//! The managed browser pack: the pinned headless shell the installer bundles under
+//! `<install>/browser/current`.
 //!
-//! The pin is a version, a URL and two digests (the zip's and the executable's); the state says
-//! whether the installed tree matches it, and the delivery event records what happened for the
-//! audit. The install is staged under a temporary name and renamed into place, so a failed
-//! download or extraction keeps the old tree.
+//! The runtime **never downloads the pack**. The pin is a version and two digests (the zip's for
+//! the build-time/offline installer, the executable's for the runtime); the state says whether the
+//! installed tree matches it, and the delivery event records what the check found for the audit.
+//! The installer (Windows `BROWSER_SOURCE`, Unix `install-browser-pack.sh`) puts the pack in place;
+//! startup and the update check only verify it and report `Missing` with an actionable reason, so a
+//! browser call can refuse with that reason. The offline [`install_verified_browser_pack`] helper
+//! remains for a locally supplied, digest-checked archive; nothing on the network path calls it.
 
 use std::fmt;
 use std::fs;
@@ -17,10 +21,9 @@ use super::helpers::{now_ms, sha256_hex};
 /// `--stage`'s tests need the same fixtures as the stager's, and a second hand-rolled signer would
 /// be a second spelling of the signed message — exactly the thing this module exists to keep single.
 /// The managed browser pack is pinned here, exactly as `installer.yml:248-253` pins it for setup.
-/// The zip digest is the download gate; the executable digest is what proves an already-installed
-/// pack is the right one without downloading it again, including packs a setup installed.
+/// The zip digest is the build-time/offline archive gate; the executable digest is what proves an
+/// already-installed pack is the right one, including packs a setup installed.
 pub const BROWSER_PACK_VERSION: &str = "158.0.8120.0";
-pub const BROWSER_PACK_URL: &str = "https://registry.npmmirror.com/-/binary/chrome-for-testing/158.0.8120.0/win64/chrome-headless-shell-win64.zip";
 pub const BROWSER_PACK_ZIP_SHA256: &str =
     "1bdd1b02c008e69d8fdf013a2832fb0ff637a96f4b18e58f46a7ae07b28cc736";
 pub const BROWSER_PACK_ZIP_BYTES: u64 = 129_166_143;
@@ -33,14 +36,15 @@ pub const BROWSER_PACK_EXE_SHA256: &str =
 /// `<install>/browser`, and the pack directory the device's discovery reads.
 pub const BROWSER_DIR: &str = "browser";
 pub const BROWSER_CURRENT: &str = "current";
+#[allow(dead_code)] // used by the offline installer and its tests, not by the runtime path
 pub const PACK_STAGE_PREFIX: &str = ".stage-";
+#[allow(dead_code)] // used by the offline installer and its tests, not by the runtime path
 pub const PACK_OLD_PREFIX: &str = ".old-";
 
-/// The verified facts that decide whether a managed pack must be downloaded.
+/// The verified facts that decide whether the installed managed pack matches the release.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrowserPackPin {
     pub version: String,
-    pub url: String,
     pub root: String,
     pub exe: String,
     pub zip_sha256: String,
@@ -53,7 +57,6 @@ impl Default for BrowserPackPin {
     fn default() -> Self {
         Self {
             version: BROWSER_PACK_VERSION.to_owned(),
-            url: BROWSER_PACK_URL.to_owned(),
             root: BROWSER_PACK_ROOT.to_owned(),
             exe: BROWSER_PACK_EXE.to_owned(),
             zip_sha256: BROWSER_PACK_ZIP_SHA256.to_owned(),
@@ -64,19 +67,24 @@ impl Default for BrowserPackPin {
     }
 }
 
-/// The honest outcome of one pack-delivery attempt. `Missing` carries the reason: a failed pack
-/// never turns into a silent "installed", and an update still succeeds without a browser.
+/// The honest outcome of one pack verification. `Missing` carries the reason: a missing or
+/// mismatched pack never turns into a silent "present", and an update still succeeds without a
+/// browser while browser calls refuse with that reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BrowserPackState {
-    /// The pack on disk already hashes to the pin; nothing was downloaded.
+    /// The pack on disk hashes to the pin.
     Present,
-    /// A downloaded, verified pack was installed at `browser/current`.
+    /// A locally supplied, verified pack was installed at `browser/current` by the offline helper
+    /// (never on the runtime path).
+    #[allow(dead_code)]
     Installed,
-    /// No verified pack is installed; `reason` says why, and the previous tree was left alone.
+    /// No verified pack is installed; `reason` says why (missing or mismatched), and the previous
+    /// tree was left alone.
     Missing(String),
 }
 
 /// Why a candidate pack could not be verified or installed.
+#[allow(dead_code)] // the offline installer's error taxonomy
 #[derive(Debug)]
 pub enum BrowserPackError {
     WrongSize { expected: u64, actual: u64 },
@@ -121,36 +129,81 @@ impl From<io::Error> for BrowserPackError {
     }
 }
 
-/// `<install>/browser/current` — the directory the device's `discover_chrome` reads.
+/// `<install>/browser/current` — the directory the device's browser resolution reads.
 pub fn browser_current(install: &Path) -> PathBuf {
     install.join(BROWSER_DIR).join(BROWSER_CURRENT)
+}
+
+/// Why the installed pack does not match `pin`, or `Ok(())` when it does.
+///
+/// Size is checked before the digest so a different file of the same length is still caught;
+/// both reasons are actionable and never silently accepted.
+fn verify_pack_tree(current: &Path, pin: &BrowserPackPin) -> Result<(), String> {
+    let exe = current.join(&pin.exe);
+    let meta = match fs::metadata(&exe) {
+        Ok(meta) => meta,
+        Err(_) => {
+            return Err(format!(
+                "no managed browser pack at {} (the release installer bundles browser/current)",
+                exe.display()
+            ))
+        }
+    };
+    if !meta.is_file() {
+        return Err(format!("{} is not a file", exe.display()));
+    }
+    if meta.len() != pin.exe_bytes {
+        return Err(format!(
+            "the browser pack executable {} is {} bytes, expected {} bytes (version {})",
+            exe.display(),
+            meta.len(),
+            pin.exe_bytes,
+            pin.version
+        ));
+    }
+    let bytes =
+        fs::read(&exe).map_err(|error| format!("could not read {}: {error}", exe.display()))?;
+    let actual = sha256_hex(&bytes);
+    if !actual.eq_ignore_ascii_case(&pin.exe_sha256) {
+        return Err(format!(
+            "the browser pack executable sha256 is {actual}, expected {} (version {})",
+            pin.exe_sha256, pin.version
+        ));
+    }
+    Ok(())
+}
+
+/// Verify the installed managed pack without downloading anything.
+///
+/// This is the runtime's one pack check: startup and the post-stage check call it, and browser
+/// resolution uses it to turn a missing or mismatched pack into an actionable refusal.
+pub fn verify_browser_pack(install: &Path, pin: &BrowserPackPin) -> BrowserPackState {
+    match verify_pack_tree(&browser_current(install), pin) {
+        Ok(()) => BrowserPackState::Present,
+        Err(reason) => BrowserPackState::Missing(reason),
+    }
 }
 
 /// True only when the installed executable's size **and** digest match the pin.
 ///
 /// Size is checked first so a different file of the same length is still caught by the digest.
 /// A pack a setup installed years ago is recognized the same way as one this module installed;
-/// there is no marker to go stale and no re-download of a pack that is already correct.
+/// there is no marker to go stale and no fetch to retry.
+#[allow(dead_code)] // offline helper; the runtime calls `verify_browser_pack`
 pub fn browser_pack_matches(current: &Path, pin: &BrowserPackPin) -> bool {
-    let exe = current.join(&pin.exe);
-    let Ok(meta) = fs::metadata(&exe) else {
-        return false;
-    };
-    if !meta.is_file() || meta.len() != pin.exe_bytes {
-        return false;
-    }
-    let Ok(bytes) = fs::read(&exe) else {
-        return false;
-    };
-    sha256_hex(&bytes).eq_ignore_ascii_case(&pin.exe_sha256)
+    verify_pack_tree(current, pin).is_ok()
 }
 
-/// Install a verified zip into `browser/current` without ever exposing a partial pack.
+/// Install a locally supplied verified zip into `browser/current` without exposing a partial pack.
 ///
 /// The order is: verify the whole zip (size, then sha256), extract under a temporary sibling,
 /// verify the extracted executable, then rename. An existing `current` is moved aside first and
-/// moved back if the rename in fails, so both a bad download and a full disk preserve the old tree.
-fn install_browser_pack(
+/// moved back if the rename in fails, so both a bad archive and a full disk preserve the old tree.
+///
+/// This is an offline/recovery helper for an archive the operator already holds; the runtime does
+/// not download, and no startup or update path calls it.
+#[allow(dead_code)] // offline/recovery helper; nothing on the runtime path calls it
+pub fn install_verified_browser_pack(
     install: &Path,
     pin: &BrowserPackPin,
     zip: &[u8],
@@ -212,6 +265,7 @@ fn install_browser_pack(
 }
 
 /// Unpack a verified zip under `staging`, stripping the archive's single top-level directory.
+#[allow(dead_code)] // used by the offline installer
 fn extract_pack(staging: &Path, pin: &BrowserPackPin, zip: &[u8]) -> Result<(), BrowserPackError> {
     let mut archive = zip::ZipArchive::new(io::Cursor::new(zip))
         .map_err(|error| BrowserPackError::Archive(error.to_string()))?;
@@ -279,34 +333,19 @@ fn extract_pack(staging: &Path, pin: &BrowserPackPin, zip: &[u8]) -> Result<(), 
     Ok(())
 }
 
-/// Check the pinned pack, download it only when missing, and report what happened.
-///
-/// The fetcher is injected so the verification and atomic-install rules are testable without a
-/// 129 MB network body. In production it is the release HTTP client reading `pin.url`.
+/// Compatibility form retained for older callers/tests: never calls `_fetch`. The fetcher argument is
+/// ignored on purpose — the runtime has no third-party pack fetch.
+#[allow(dead_code)] // compatibility shim; never fetches, retained for callers/tests
 pub async fn ensure_browser_pack<F, Fut>(
     install: &Path,
     pin: BrowserPackPin,
-    fetch: F,
+    _fetch: F,
 ) -> BrowserPackState
 where
     F: FnOnce(BrowserPackPin) -> Fut,
     Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
 {
-    let current = browser_current(install);
-    if browser_pack_matches(&current, &pin) {
-        return BrowserPackState::Present;
-    }
-
-    let zip = match fetch(pin.clone()).await {
-        Ok(zip) => zip,
-        Err(reason) => {
-            return BrowserPackState::Missing(format!("browser pack download failed: {reason}"))
-        }
-    };
-    match install_browser_pack(install, &pin, &zip) {
-        Ok(()) => BrowserPackState::Installed,
-        Err(error) => BrowserPackState::Missing(format!("browser pack install failed: {error}")),
-    }
+    verify_browser_pack(install, &pin)
 }
 
 /// The structured event name for one managed-pack delivery attempt.
@@ -316,9 +355,9 @@ pub const BROWSER_PACK_EVENT: &str = "browser_pack.delivery";
 ///
 /// The row carries the version in effect, the pinned executable digest, the outcome and — for a
 /// `Missing` — the reason. `eprintln!` alone is not an audit: the device service's stderr is not
-/// persisted, which is why the 2.0.42 transition left no trace of the delivery decision. The row
+/// persisted, which is why a pack state must be a row. The row
 /// goes through the process-wide append lock so it cannot splice into another writer's line;
-/// `serde_json` escapes a reason containing a newline, so a fetched error cannot forge a second row.
+/// `serde_json` escapes a reason containing a newline, so a detail cannot forge a second row.
 pub fn record_browser_pack_delivery(
     data: &Path,
     version: &str,
@@ -347,27 +386,38 @@ pub fn record_browser_pack_delivery(
     crate::event_log::append_line(&data.join("events.jsonl"), &text, None)
 }
 
-/// Check the pinned pack and persist the outcome as a delivery event.
+/// Verify the installed pack and persist the outcome as a delivery event.
 ///
-/// This is the audited form of [`ensure_browser_pack`]. It is used at staging and, crucially, once
-/// more after a version swap is in effect: a `Present` from staging says nothing about the pack at
-/// the moment the new version starts. The check itself is idempotent — a sha match returns
-/// `Present` without a download — so calling it at both moments is safe and cheap.
-pub async fn ensure_browser_pack_audited<F, Fut>(
+/// This is the audited form of [`verify_browser_pack`]. It is used once after a version swap is in
+/// effect: a `Present` from staging says nothing about the pack at the moment the new version
+/// starts. The check is idempotent and never touches the network.
+pub async fn verify_browser_pack_audited(
     install: &Path,
     data: &Path,
     version: &str,
     pin: BrowserPackPin,
-    fetch: F,
-) -> BrowserPackState
-where
-    F: FnOnce(BrowserPackPin) -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
-{
-    let state = ensure_browser_pack(install, pin.clone(), fetch).await;
+) -> BrowserPackState {
+    let state = verify_browser_pack(install, &pin);
     if let Err(error) = record_browser_pack_delivery(data, version, &pin, &state) {
         eprintln!("summrise-device: cannot record the managed browser pack delivery: {error}");
     }
     eprintln!("summrise-device: managed browser pack: {state:?}");
     state
+}
+
+/// Compatibility form retained for the current start path: delegates to the verification-only
+/// audit and never calls `_fetch`.
+#[allow(dead_code)] // compatibility shim; delegates to the verification-only audit
+pub async fn ensure_browser_pack_audited<F, Fut>(
+    install: &Path,
+    data: &Path,
+    version: &str,
+    pin: BrowserPackPin,
+    _fetch: F,
+) -> BrowserPackState
+where
+    F: FnOnce(BrowserPackPin) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
+{
+    verify_browser_pack_audited(install, data, version, pin).await
 }

@@ -42,10 +42,11 @@ pub struct UpdateConfig {
     /// WireGuard, an SSH forward) is the transport underneath. It widens the scheme and nothing
     /// else — the document's signature is what makes the bytes trustworthy, not the scheme.
     pub allow_plaintext: bool,
-    /// Deliver the pinned managed browser pack when the update leaves `browser/current` missing.
+    /// Verify the pinned managed browser pack after staging (present or mismatched).
     ///
-    /// Off by default so explicit-key and mock-server paths never reach the pack host; the device's
-    /// production update paths turn it on explicitly.
+    /// The runtime never downloads the pack: the release installer bundles it. This flag only
+    /// controls the post-stage verification report; off by default so explicit-key and mock-server
+    /// paths stay minimal, and the device's production update paths turn it on explicitly.
     pub deliver_browser_pack: bool,
 }
 

@@ -38,21 +38,23 @@ impl Browser {
         readiness_timeout_ms: u64,
         allow_user_session: bool,
     ) -> Result<Browser, BrowserError> {
-        // **HEADLESS UNLESS SOMEONE ASKED TO WATCH.** The user-session browser is the one the person at
-        // the machine can see, take over, and whose profile has their cookies — which is exactly why it
-        // is the wrong default for automation: it opens windows on their desktop, needs an unlocked
-        // session, and lets any page the tool visits read their signed-in state. `SUMMRISE_BROWSER_VISIBLE`
-        // asks for it; without that the service's own headless Chrome serves every call and nobody's
-        // screen changes. If the flag is set and the helper cannot start it, the headless path below is
-        // still there: the feature degrades, it does not fail.
-        if allow_user_session && visible_by_request() {
+        // **HEADLESS UNLESS SOMEONE ASKED TO WATCH — AND CONFIGURED WHAT TO WATCH WITH.** The
+        // user-session browser is the one the person at the machine can see and whose profile has
+        // their cookies, which is why it is never chosen automatically: it opens windows on their
+        // desktop, needs an unlocked session, and lets pages read their signed-in state. Visible
+        // mode is an explicit opt-in (`SUMMRISE_BROWSER_VISIBLE`) that also requires an explicitly
+        // configured executable (`SUMMRISE_CHROME` / `SUMMRISE_BROWSER_PATH`); the helper never
+        // discovers an installed browser. Without both, the managed headless pack serves every
+        // call. If the helper cannot start the configured browser, the headless path below is still
+        // there: the feature degrades, it does not fail.
+        if allow_user_session && visible_by_request() && configured_browser().is_some() {
             if let Some(browser) = launch_in_the_user_session(readiness_timeout_ms).await {
                 return Ok(browser);
             }
         }
         let executable = match chrome {
             Some(path) => path.to_owned(),
-            None => discover_chrome(managed).ok_or(BrowserError::ChromeNotFound)?,
+            None => resolve_chrome(managed)?,
         };
         // A killed device leaves its Chrome (and the profile lock) behind. Every launch gets its
         // own directory so an old lock can never wedge this one; the sweep runs before this

@@ -1073,7 +1073,9 @@ async fn semantic_argument_failures_create_no_auto_task_or_orphan_events() {
         .create(
             holder,
             None,
-            crate::capabilities::terminal::CreateTarget::Pty { shell: None },
+            crate::capabilities::terminal::CreateTarget::Pty {
+                shell: Some(if cfg!(windows) { "cmd.exe" } else { "bash" }),
+            },
             24,
             80,
         )
@@ -1417,7 +1419,9 @@ async fn audit_gate_failure_rolls_back_auto_task_and_detaches_session() {
         .create(
             holder,
             None,
-            crate::capabilities::terminal::CreateTarget::Pty { shell: None },
+            crate::capabilities::terminal::CreateTarget::Pty {
+                shell: Some(if cfg!(windows) { "cmd.exe" } else { "bash" }),
+            },
             24,
             80,
         )
@@ -1499,7 +1503,9 @@ async fn auto_call_cards_bind_running_and_failed_calls_to_the_task() {
         .create(
             holder,
             None,
-            crate::capabilities::terminal::CreateTarget::Pty { shell: None },
+            crate::capabilities::terminal::CreateTarget::Pty {
+                shell: Some(if cfg!(windows) { "cmd.exe" } else { "bash" }),
+            },
             24,
             80,
         )

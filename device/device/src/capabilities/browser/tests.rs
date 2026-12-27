@@ -6,14 +6,16 @@
 use super::*;
 
 #[cfg(all(test, target_os = "linux"))]
-/// Find Chrome, or make the skip visible and let the caller return.
+/// Find Chrome for a real-browser test, or make the skip visible and let the caller return.
 ///
-/// A missing Chrome is a failed lane in CI (the runner image has it) and a skip on a
+/// This is the **test-only** search (explicit `SUMMRISE_CHROME` first, then the conventional
+/// developer/CI installs); the product resolves only the managed pack. A missing Chrome is a failed
+/// lane in CI (the runner image has it) and a skip on a
 /// developer's box. libtest captures `println!` from a passing test, so the skip is written to
 /// the process's stderr descriptor: a plain `cargo test` shows it, not only `--nocapture`. The
 /// line is printed once per process however many tests then return.
 pub(crate) fn chrome_or_skip() -> Option<PathBuf> {
-    match discover_chrome(None) {
+    match test_chrome() {
         Some(chrome) => Some(chrome),
         None => {
             if std::env::var_os("CI").is_some() {
@@ -26,8 +28,8 @@ pub(crate) fn chrome_or_skip() -> Option<PathBuf> {
             ANNOUNCED.call_once(|| {
                 use std::io::Write as _;
 
-                let line = "SKIP browser.cdp: no Chrome/Chromium/Edge was found (set \
-                            SUMMRISE_CHROME); the browser tests did not run\n";
+                let line = "SKIP browser.cdp: no test browser was found (set SUMMRISE_CHROME); \
+                            the browser tests did not run\n";
                 // Write the process's own stderr descriptor, never `fs::write`: that opens with
                 // O_TRUNC, so a stderr redirected to a log file loses every earlier line and leaves
                 // a sparse NUL hole. `std::io::stderr()` writes fd 2 without truncating and without

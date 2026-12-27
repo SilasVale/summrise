@@ -1,64 +1,52 @@
-//! Chrome discovery and endpoint waiting: which executable the broker launches, with which
+//! Chrome resolution and endpoint waiting: which executable the broker launches, with which
 //! arguments, and how long it waits for the debugger endpoint to answer.
 //!
-//! Extracted from `broker.rs`; the resolution order is unchanged (the `SUMMRISE_CHROME`
-//! override, then the managed pack, then a system browser only when explicitly allowed).
+//! The broker launches the managed pack or an explicitly configured executable
+//! (`SUMMRISE_CHROME` / `SUMMRISE_BROWSER_PATH`); it never discovers or falls back to an installed
+//! system browser.
 
 use super::*;
 
-/// `SUMMRISE_CHROME` (development) → managed pack → system browser only when explicitly allowed.
-/// The system branch calls the existing `discover_chrome` so both paths resolve the same names.
+/// The explicit configured executable, then the managed pack under `<install>/browser/current`.
+///
+/// Resolution is shared with the capability's direct CDP path so the two cannot disagree about
+/// which browser is the product's, or about a missing/mismatched pack.
 pub(super) fn resolve_chrome(install: &Path) -> ApiResult<PathBuf> {
-    let configured = std::env::var_os("SUMMRISE_CHROME");
-    let allow_system = std::env::var(ALLOW_SYSTEM_ENV).ok().as_deref() == Some("1");
-    resolve_chrome_with(install, configured.as_deref(), allow_system)
+    resolve_chrome_with(
+        install,
+        crate::capabilities::browser::configured_browser().as_deref(),
+    )
 }
 
-/// Test-only seam: pin the two environment inputs so a missing-pack test cannot accidentally take
-/// the configured or system-browser branch on a host that has Chrome. Production still resolves
-/// from the environment above; no runtime behavior changes.
+/// Test-only seam: pin the configured input so a missing-pack test cannot accidentally take the
+/// configured branch on a host that has `SUMMRISE_CHROME` set.
 #[cfg(test)]
 fn resolve_chrome_without_fallback(install: &Path) -> ApiResult<PathBuf> {
-    resolve_chrome_with(install, None, false)
+    resolve_chrome_with(install, None)
 }
 
-fn resolve_chrome_with(
-    install: &Path,
-    configured: Option<&OsStr>,
-    allow_system: bool,
-) -> ApiResult<PathBuf> {
-    let managed = install.join("browser").join("current");
-    for name in [
-        "chrome-headless-shell.exe",
-        "chrome.exe",
-        "chrome-headless-shell",
-        "chrome",
-        "Chromium",
-    ] {
-        let candidate = managed.join(name);
-        if candidate.is_file() {
-            return Ok(candidate);
+fn resolve_chrome_with(install: &Path, configured: Option<&Path>) -> ApiResult<PathBuf> {
+    match crate::capabilities::browser::resolve_chrome_with(Some(install), configured) {
+        Ok(executable) => Ok(executable),
+        Err(crate::capabilities::browser::BrowserError::PackInvalid { reason }) => {
+            Err(ApiError::unavailable(
+                "browser_pack_invalid",
+                "the managed browser pack does not match the pinned release",
+            )
+            .with_detail(format!(
+                "{reason}; reinstall Summrise (the installer bundles {})",
+                install.join("browser").join("current").display()
+            )))
         }
+        Err(_) => Err(ApiError::unavailable(
+            "browser_pack_missing",
+            "no managed chrome-headless-shell under <install>/browser/current",
+        )
+        .with_detail(format!(
+            "searched {}; the release installer bundles the pack (or set SUMMRISE_CHROME to an explicit executable for development)",
+            install.join("browser").join("current").display()
+        ))),
     }
-    if let Some(configured) = configured {
-        let candidate = PathBuf::from(configured);
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    if allow_system {
-        if let Some(candidate) = crate::capabilities::browser::discover_chrome(None) {
-            return Ok(candidate);
-        }
-    }
-    Err(ApiError::unavailable(
-        "browser_pack_missing",
-        "no managed chrome-headless-shell under <install>/browser/current",
-    )
-    .with_detail(format!(
-        "searched {}; set {ALLOW_SYSTEM_ENV}=1 to allow a system browser",
-        managed.display()
-    )))
 }
 
 pub(super) fn chrome_args(executable: &Path, port: u16, profile: &Path) -> Vec<OsString> {
@@ -220,10 +208,11 @@ mod tests {
         assert_eq!(missing.code, "browser_pack_missing");
         assert_eq!(missing.status, StatusCode::SERVICE_UNAVAILABLE);
 
-        // The drill's step 11: the whole pack tree is restored byte-exactly. The resolver only
-        // needs the executable, so one restored file is the same state it reads.
+        // The drill's step 11: the whole pack tree is restored. On this Linux suite the restored
+        // executable uses the Unix pack name (`chrome-headless-shell`), which the resolver accepts
+        // by presence; the pinned `.exe` spelling is digest-checked (see the mismatch test below).
         fs::create_dir_all(&current).expect("the restored pack directory is creatable");
-        let executable = current.join("chrome-headless-shell.exe");
+        let executable = current.join("chrome-headless-shell");
         fs::write(&executable, b"not a browser").expect("the restored executable is writable");
 
         // The drill's step 12 without the restart: the very next lookup resolves the pack.
@@ -231,6 +220,26 @@ mod tests {
             resolve_chrome_without_fallback(&install).expect("the restored pack resolves"),
             executable
         );
+    }
+
+    /// A file at the pinned Windows executable name that does not match the pin is a distinct
+    /// refusal; the broker never launches an unverified pinned pack.
+    #[tokio::test]
+    async fn browse_mismatched_pinned_pack_reports_the_invalid_code() {
+        use crate::test_support::TempDir;
+
+        let dir = TempDir::new("pack-mismatch-code");
+        let install = dir.join("install");
+        let current = install.join("browser").join("current");
+        fs::create_dir_all(&current).expect("the pack directory is creatable");
+        fs::write(current.join("chrome-headless-shell.exe"), b"not a browser")
+            .expect("the impostor is writable");
+
+        let error = resolve_chrome_without_fallback(&install)
+            .expect_err("a mismatched pinned pack is refused");
+        assert_eq!(error.code, "browser_pack_invalid");
+        assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(error.message.contains("does not match the pinned release"));
     }
 
     #[tokio::test]

@@ -64,7 +64,7 @@ impl PtyRegistry {
         let kind = target.kind();
         let mut session = match target {
             CreateTarget::Pty { shell } => {
-                self.spawn_pty(&resolve_shell(shell), rows, cols, &holder, goal.as_ref())?
+                self.spawn_pty(&resolve_shell(shell)?, rows, cols, &holder, goal.as_ref())?
             }
             CreateTarget::Ssh(target) => {
                 self.spawn_ssh(&target, rows, cols, &holder, goal.as_ref())

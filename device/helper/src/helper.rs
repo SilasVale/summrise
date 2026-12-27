@@ -172,7 +172,10 @@ fn launch_chrome(port: u16, last: &mut Option<std::process::Child>) -> Result<u3
             let _ = previous.wait();
         }
     }
-    let executable = discover_chrome().ok_or("chrome was not found for this user")?;
+    let executable = configured_chrome().ok_or(
+        "visible browser requires an explicit executable: set SUMMRISE_CHROME or \
+         SUMMRISE_BROWSER_PATH to its full path (the helper does not discover installed browsers)",
+    )?;
     let profile = profile_dir()?;
     std::fs::create_dir_all(&profile).map_err(|error| error.to_string())?;
     let child = std::process::Command::new(executable)
@@ -193,24 +196,22 @@ fn launch_chrome(_port: u16, _last: &mut Option<std::process::Child>) -> Result<
     Err("the browser is launched on Windows only".to_owned())
 }
 
-/// The browser this helper owns: `SUMMRISE_CHROME` when it names a file, then the user's installs.
+/// The browser this helper may launch: an **explicitly configured** executable path only.
+///
+/// Visible mode is opt-in and operator-configured: `SUMMRISE_CHROME` or `SUMMRISE_BROWSER_PATH`,
+/// used only when it names an existing file. The helper never searches Program Files, LocalAppData
+/// or PATH for Chrome/Edge — a machine's installed browser is not the product's browser.
 #[cfg(windows)]
-fn discover_chrome() -> Option<std::path::PathBuf> {
-    if let Some(configured) = std::env::var_os("SUMMRISE_CHROME") {
-        let path = std::path::PathBuf::from(configured);
-        if path.is_file() {
-            return Some(path);
+fn configured_chrome() -> Option<std::path::PathBuf> {
+    for variable in ["SUMMRISE_CHROME", "SUMMRISE_BROWSER_PATH"] {
+        if let Some(configured) = std::env::var_os(variable) {
+            let path = std::path::PathBuf::from(configured);
+            if path.is_file() {
+                return Some(path);
+            }
         }
     }
-    let mut candidates = Vec::new();
-    for root in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
-        if let Some(base) = std::env::var_os(root) {
-            let base = std::path::PathBuf::from(base);
-            candidates.push(base.join(r"Google\Chrome\Application\chrome.exe"));
-            candidates.push(base.join(r"Microsoft\Edge\Application\msedge.exe"));
-        }
-    }
-    candidates.into_iter().find(|path| path.is_file())
+    None
 }
 
 #[cfg(windows)]

@@ -179,10 +179,6 @@ fn shell_constants_carry_the_policy_numbers_the_shell_was_writing_inline() {
     assert_eq!(constants["CDP_PORT"], 9333);
     assert_eq!(constants["CTRL_PORT"], 9444);
     assert_eq!(constants["MAX_BROWSER_WINDOWS"], 8);
-    assert_eq!(constants["AUTOSTART_TASK"], "SummriseDesktop");
-    assert_eq!(constants["AGENT_TASK"], "SummriseAgent");
-    assert_eq!(constants["AUTO_START_AFTER_MISSES"], 5.0);
-    assert_eq!(constants["AUTO_START_MIN_GAP_MS"], 300_000.0);
     assert_eq!(constants["RETRY_START_MS"], 2_000.0);
     assert_eq!(constants["RETRY_CAP_MS"], 30_000.0);
     assert_eq!(constants["CDP_UA_MARKER"], "summrise-desktop-electron");
@@ -193,7 +189,6 @@ fn shell_constants_carry_the_policy_numbers_the_shell_was_writing_inline() {
     // `main.js` and would reach a comparison as a silent no-match rather than an error.
     for key in [
         "MIN_SLOT_PX",
-        "SCHTASKS_TIMEOUT_MS",
         "TRIPWIRE_BACKOFF_MS",
         "LOG_URL_UNITS",
         "CDP_UA_UNITS",
@@ -213,6 +208,19 @@ fn shell_constants_carry_the_policy_numbers_the_shell_was_writing_inline() {
         assert!(
             !constants[key].is_null(),
             "shellConstants() must carry {key}"
+        );
+    }
+    // The dead scheduled-task/auto-launch/watchdog surface is gone, not merely unused.
+    for key in [
+        "AUTOSTART_TASK",
+        "AGENT_TASK",
+        "SCHTASKS_TIMEOUT_MS",
+        "AUTO_START_AFTER_MISSES",
+        "AUTO_START_MIN_GAP_MS",
+    ] {
+        assert!(
+            constants.get(key).is_none(),
+            "shellConstants() must not carry the removed {key}"
         );
     }
 }
@@ -774,90 +782,7 @@ fn the_reflected_origin_falls_back_to_the_wildcard() {
     assert_eq!(CORS_VARY, "Origin");
 }
 
-// ── the agent lifecycle and the shell's self-protection ─────────────────────────────────────────────
-
-#[test]
-fn the_auto_launch_plan_is_idempotent_and_never_reports_a_no_op_as_a_failure() {
-    assert_eq!(auto_launch_plan(true, false), AutoLaunchPlan::Create);
-    assert_eq!(auto_launch_plan(false, true), AutoLaunchPlan::Remove);
-    assert_eq!(auto_launch_plan(true, true), AutoLaunchPlan::Nothing);
-    assert_eq!(auto_launch_plan(false, false), AutoLaunchPlan::Nothing);
-    assert_eq!(AutoLaunchPlan::Create.as_str(), "create");
-    assert_eq!(AutoLaunchPlan::Remove.as_str(), "remove");
-    assert_eq!(AutoLaunchPlan::Nothing.as_str(), "nothing");
-}
-
-#[test]
-fn the_task_argument_lists_are_exact_including_the_create_quoting_trap() {
-    assert_eq!(
-        schtasks_query_args(AUTOSTART_TASK),
-        ["/query", "/tn", "SummriseDesktop"]
-    );
-    assert_eq!(
-        schtasks_run_args(AGENT_TASK),
-        ["/run", "/tn", "SummriseAgent"]
-    );
-    assert_eq!(
-        schtasks_end_args(AUTOSTART_TASK),
-        ["/end", "/tn", "SummriseDesktop"]
-    );
-    assert_eq!(
-        schtasks_delete_args(AUTOSTART_TASK),
-        ["/delete", "/tn", "SummriseDesktop", "/f"]
-    );
-    let create = schtasks_create_args(
-        AUTOSTART_TASK,
-        r"C:\Program Files\Summrise\scripts\start-desktop.ps1",
-    );
-    assert_eq!(
-        create,
-        vec![
-            "/create".to_string(),
-            "/tn".to_string(),
-            "SummriseDesktop".to_string(),
-            "/tr".to_string(),
-            // THE INNER QUOTES ARE THE POINT: `schtasks` re-parses the /tr VALUE as a command line, and
-            // the spawn array keeps the outer argument intact so these two reach it.
-            r#"powershell -NoProfile -ExecutionPolicy Bypass -File \"C:\Program Files\Summrise\scripts\start-desktop.ps1\""#.to_string(),
-            "/sc".to_string(),
-            "onlogon".to_string(),
-            "/ru".to_string(),
-            "Administrator".to_string(),
-            "/f".to_string(),
-        ]
-    );
-    assert_eq!(SCHTASKS_TIMEOUT_MS, 15_000.0);
-}
-
-#[test]
-fn the_watchdog_needs_five_misses_and_a_five_minute_gap() {
-    let now = 1_700_000_000_000.0;
-    assert!(
-        !watchdog_should_start(4.0, 0.0, now),
-        "four misses is not the gate"
-    );
-    assert!(
-        watchdog_should_start(5.0, 0.0, now),
-        "and a last-start of 0 is always past the gap"
-    );
-    assert!(watchdog_should_start(9.0, now - 300_001.0, now));
-    assert!(
-        !watchdog_should_start(9.0, now - 300_000.0, now),
-        "`> MIN_GAP`, so exactly five minutes is still inside the gap"
-    );
-}
-
-#[test]
-fn the_watchdog_log_is_the_only_evidence_it_fired() {
-    assert_eq!(
-        watchdog_log(true, None),
-        "[summrise] agent watchdog: schtasks /run SummriseAgent \u{2192} ok"
-    );
-    assert_eq!(
-        watchdog_log(false, Some("schtasks exit 1")),
-        "[summrise] agent watchdog: schtasks /run SummriseAgent \u{2192} failed: schtasks exit 1"
-    );
-}
+// ── the shell's self-protection ─────────────────────────────────────────────────────────────────────
 
 #[test]
 fn the_retry_backoff_doubles_and_stops_at_thirty_seconds() {
@@ -902,7 +827,7 @@ fn the_wait_page_guard_matches_the_document_the_shell_itself_wrote() {
 #[test]
 fn any_http_answer_proves_the_accept_loop_is_alive() {
     // NOT 200: `/api/status` is token-gated, so a HEALTHY agent answers 401 to the shell's
-    // credential-less probe, and requiring 200 "made a live agent look dead and sent the watchdog into a
+    // credential-less probe, and requiring 200 "made a live agent look dead and sent the auto-restart into a
     // restart loop".
     assert!(status_is_alive(Some(401.0)));
     assert!(status_is_alive(Some(200.0)));

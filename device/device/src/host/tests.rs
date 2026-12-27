@@ -589,3 +589,20 @@ fn the_facts_are_a_document_a_console_can_render() {
     // Without a helper in this process, the document says so rather than omitting the key.
     assert_eq!(facts["helper"]["registered"], serde_json::json!(false));
 }
+
+#[test]
+fn the_facts_report_the_configured_terminal_shell_or_null() {
+    let facts = facts(&std::env::temp_dir());
+    let slot = facts
+        .get("terminal_shell")
+        .expect("the terminal_shell slot is always present");
+    assert!(
+        slot.is_null() || slot.is_string(),
+        "terminal_shell is a string or null: {slot}"
+    );
+    assert_eq!(
+        slot.as_str().map(str::to_owned),
+        crate::capabilities::terminal::configured_shell(),
+        "the fact is the operator's SUMMRISE_TERMINAL_SHELL value, null when unset"
+    );
+}

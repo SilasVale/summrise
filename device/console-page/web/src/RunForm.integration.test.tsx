@@ -50,6 +50,9 @@ let requestLog: unknown[];
 function handshake(_input: RequestInfo | URL, init?: RequestInit): Response | null {
   const body = JSON.parse(String(init?.body)) as { request?: { params?: { name?: string } } };
   const name = body?.request?.params?.name;
+  if (name === "host.facts") {
+    return response({ content: [{ type: "text", text: JSON.stringify({ os: { name: "Linux" }, terminal_shell: null }) }], isError: false });
+  }
   if (name === "terminal.create") {
     return response({ content: [{ type: "text", text: JSON.stringify({ id: "page-work-session" }) }], isError: false });
   }
@@ -118,7 +121,7 @@ describe("a real MCP response reaches the run form", () => {
     expect(wire).toHaveBeenCalledTimes(2);
     // The page's hidden work session was created once and reused across both runs; each run
     // carried its transaction id in the /mcp body's tool arguments.
-    expect(umbrellaCalls()).toEqual(["terminal.create", "txn.begin", "runs.exec", "runs.exec"]);
+    expect(umbrellaCalls()).toEqual(["host.facts", "terminal.create", "txn.begin", "runs.exec", "runs.exec"]);
     expect(wire.mock.calls.map((call) => txnOf(call))).toEqual(["page-work-txn", "page-work-txn"]);
   });
 

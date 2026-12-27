@@ -24,8 +24,8 @@
 //! at most [`MAX_ENV_VALUE_BYTES`] bytes, added to the device's own environment. `timeout_ms` defaults
 //! to [`DEFAULT_TIMEOUT_MS`] and may not
 //! exceed [`MAX_TIMEOUT_MS`]; on expiry the child's **process group** is killed on Unix (the same
-//! lesson the PTY capability learned), the child is reaped, and the result is `exit_code: null` with
-//! `timed_out: true`.
+//! lesson the PTY capability learned) and its **Job Object** on Windows, the child is reaped, and
+//! the result is `exit_code: null` with `timed_out: true`.
 //!
 //! History is one JSON line per run in `<data>/runs.jsonl`, with the output bodies deliberately left
 //! out: a row is `{id, command, args, cwd, exit_code, timed_out, duration_ms, started_at_ms,
@@ -110,7 +110,7 @@ use history::{elapsed_ms, lock, now_ms, record_event};
 
 use capture::{join_capture, spawn_capture, CaptureTask, LiveSink};
 
-use process::{configure_process_group, kill_and_reap, platform_shell};
+use process::{kill_and_reap, platform_shell, spawn_in_tree};
 
 /// How many bytes of a command's standard output are retained.
 pub const MAX_STDOUT_BYTES: usize = 1024 * 1024;

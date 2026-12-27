@@ -194,10 +194,9 @@ pub fn forbidden_frame_json() -> String {
 /// EVERY POLICY NUMBER THE SHELL USES, in one place, as JSON.
 ///
 /// These were `const` declarations scattered through 1,468 lines of `main.ts`: the CDP and control ports,
-/// the browser-window cap, the watchdog's two thresholds, eight probe and fetch budgets, the `schtasks`
-/// timeout, the two scheduled-task names and the CDP marker. None of them is a computation, and all of
-/// them are POLICY — the kind of number that has to move together with the code that reads it and cannot
-/// be found once it is spread over a file.
+/// the browser-window cap, the probe and fetch budgets, the retry/tripwire windows and the CDP marker.
+/// None of them is a computation, and all of them are POLICY — the kind of number that has to move
+/// together with the code that reads it and cannot be found once it is spread over a file.
 ///
 /// WHY JSON RATHER THAN TWENTY EXPORTS: the wasm module's exported surface is a contract that a Node
 /// suite pins name by name (`test/shell-policy-wasm.test.mjs`), and twenty one-line getters would make
@@ -211,12 +210,7 @@ pub fn shell_constants() -> String {
         // ── the browser-session windows ──────────────────────────────────────────────────────────────
         "MAX_BROWSER_WINDOWS": crate::sessions::MAX_BROWSER_WINDOWS,
         "MIN_SLOT_PX": crate::sessions::MIN_SLOT_PX,
-        // ── the agent lifecycle ──────────────────────────────────────────────────────────────────────
-        "AUTOSTART_TASK": crate::lifecycle::AUTOSTART_TASK,
-        "AGENT_TASK": crate::lifecycle::AGENT_TASK,
-        "SCHTASKS_TIMEOUT_MS": crate::lifecycle::SCHTASKS_TIMEOUT_MS,
-        "AUTO_START_AFTER_MISSES": crate::lifecycle::AUTO_START_AFTER_MISSES,
-        "AUTO_START_MIN_GAP_MS": crate::lifecycle::AUTO_START_MIN_GAP_MS,
+        // ── retry backoff, tripwire and CDP self-check ─────────────────────────────────────────────
         "RETRY_START_MS": crate::lifecycle::RETRY_START_MS,
         "RETRY_CAP_MS": crate::lifecycle::RETRY_CAP_MS,
         "TRIPWIRE_BACKOFF_MS": crate::lifecycle::TRIPWIRE_BACKOFF_MS,

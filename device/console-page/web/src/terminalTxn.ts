@@ -31,6 +31,11 @@
 // listed one.
 import { sendToolCall, ToolError, type CallOptions, type Grant } from "./terminal";
 import { transportFor } from "./localDoor";
+import {
+  readTerminalShell,
+  TERMINAL_SHELL_MISSING_DETAIL,
+  withTerminalShell
+} from "./terminalShell";
 
 /** The purpose the device records for the page's hidden work transaction. */
 export const PAGE_TXN_PURPOSE = "the operator's page work on this machine";
@@ -240,10 +245,16 @@ function txnFailureOf(cause: unknown, name: string): "txn_ended" | "txn_unknown"
 }
 
 async function createHiddenSession(grant: Grant): Promise<string> {
-  const raw = await sendToolCall(grant, "terminal.create", {
-    kind: "pty",
-    goal: PAGE_TXN_SESSION_GOAL
-  });
+  // A Windows device has no implicit shell. Pass the operator-configured `host.facts.terminal_shell`
+  // when the machine reports one; when it reports none, fail with the env-var next action before
+  // asking `terminal.create` for a session the device would refuse anyway.
+  const shell = await readTerminalShell((name, args) => sendToolCall(grant, name, args));
+  if (shell.kind === "missing") throw new Error(TERMINAL_SHELL_MISSING_DETAIL);
+  const raw = await sendToolCall(
+    grant,
+    "terminal.create",
+    withTerminalShell({ kind: "pty", goal: PAGE_TXN_SESSION_GOAL }, shell)
+  );
   const answer = parseAnswer(raw) as { id?: unknown } | undefined;
   if (answer === undefined || answer === null || typeof answer.id !== "string" || answer.id === "") {
     throw new Error("The machine did not return a session for the page's work.");

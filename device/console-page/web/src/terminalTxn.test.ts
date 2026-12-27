@@ -83,11 +83,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const names = () => calls.map((call) => call.name);
+/** The calls a hidden-session test cares about; `host.facts` is the shell lookup before a create. */
+const toolCalls = () => calls.filter((call) => call.name !== "host.facts");
+const names = () => toolCalls().map((call) => call.name);
 
 /** What a cooperative device answers for the page's hidden session and ordinary reads. */
 function defaultHandler(call: McpCall): Response {
   switch (call.name) {
+    case "host.facts":
+      return textResult({ os: { name: "Linux" }, terminal_shell: null });
     case "terminal.create":
       return textResult({ id: "work-1" });
     case "txn.begin":
@@ -210,15 +214,40 @@ describe("one hidden session-bound umbrella per device", () => {
     await callTool(grant, "memory.list", {});
 
     expect(names()).toEqual(["terminal.create", "txn.begin", "files.list", "files.read", "memory.list"]);
-    expect(calls[0].args).toEqual({ kind: "pty", goal: PAGE_TXN_SESSION_GOAL });
-    expect(calls[1].args).toEqual({ session: "work-1", purpose: PAGE_TXN_PURPOSE });
+    expect(toolCalls()[0].args).toEqual({ kind: "pty", goal: PAGE_TXN_SESSION_GOAL });
+    expect(toolCalls()[1].args).toEqual({ session: "work-1", purpose: PAGE_TXN_PURPOSE });
     // The injected id is in the /mcp body's tool arguments, and nowhere else in the envelope.
-    expect(calls[2].args).toEqual({ txn: "txn-for-work-1" });
-    expect(calls[3].args).toEqual({ path: "notes.txt", txn: "txn-for-work-1" });
-    expect(calls[4].args).toEqual({ txn: "txn-for-work-1" });
-    const sent = JSON.parse(String((fetchMock.mock.calls[2] as [string, RequestInit])[1].body));
+    expect(toolCalls()[2].args).toEqual({ txn: "txn-for-work-1" });
+    expect(toolCalls()[3].args).toEqual({ path: "notes.txt", txn: "txn-for-work-1" });
+    expect(toolCalls()[4].args).toEqual({ txn: "txn-for-work-1" });
+    const sent = JSON.parse(String((fetchMock.mock.calls[3] as [string, RequestInit])[1].body));
     expect(sent.device_id).toBe(grant.deviceId);
     expect(sent.request.params.arguments.txn).toBe("txn-for-work-1");
+  });
+
+  it("passes the operator-configured host shell to the hidden pty", async () => {
+    handler = (call) => {
+      if (call.name === "host.facts") {
+        return textResult({ os: { name: "Windows" }, terminal_shell: "C:\\Windows\\System32\\cmd.exe" });
+      }
+      return defaultHandler(call);
+    };
+    await callTool(grant, "files.list", {});
+    expect(calls.filter((call) => call.name === "terminal.create").map((call) => call.args)).toEqual([
+      { kind: "pty", shell: "C:\\Windows\\System32\\cmd.exe", goal: PAGE_TXN_SESSION_GOAL }
+    ]);
+  });
+
+  it("fails with the env-var next action when a Windows device reports no configured shell", async () => {
+    handler = (call) => {
+      if (call.name === "host.facts") {
+        return textResult({ os: { name: "Windows" }, terminal_shell: null });
+      }
+      return defaultHandler(call);
+    };
+    await expect(callTool(grant, "files.list", {})).rejects.toThrow(/terminal_shell_required/);
+    await expect(callTool(grant, "files.list", {})).rejects.toThrow(/SUMMRISE_TERMINAL_SHELL/);
+    expect(calls.some((call) => call.name === "terminal.create")).toBe(false);
   });
 
   it("never injects txn into terminal.*, txn.*, bootstrap/exempt tools, or a call with an explicit txn", async () => {
@@ -375,7 +404,7 @@ describe("adoption, re-begin and honest failures", () => {
     };
     await callTool(grant, "files.list", {});
     expect(names()).toEqual(["terminal.create", "txn.begin", "files.list"]);
-    expect(calls[2].args).toEqual({ txn: "adopted-txn" });
+    expect(toolCalls()[2].args).toEqual({ txn: "adopted-txn" });
   });
 
   it("does not adopt another purpose's txn_already_open; it reports the device's refusal", async () => {

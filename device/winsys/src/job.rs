@@ -27,11 +27,12 @@ use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROC
 pub struct KillOnCloseJob(HANDLE);
 
 impl KillOnCloseJob {
-    /// Create the job and put `pid` in it.
+    /// Create the kill-on-close job with no process yet.
     ///
-    /// The process must still be alive. A process already in a job is allowed on Windows 8 and
-    /// later (nested jobs); a refusal is returned rather than silently leaving an unowned child.
-    pub fn assign(pid: u32) -> io::Result<KillOnCloseJob> {
+    /// A caller that must not let a child start before its job is in place creates the job first,
+    /// starts the child suspended, calls [`Self::assign_process`], and only then lets it run. The
+    /// job closes and kills its members if it is dropped before any assignment.
+    pub fn create() -> io::Result<KillOnCloseJob> {
         // SAFETY: no attributes and no name; the returned handle is checked before use and closed
         // on every failure path below.
         let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
@@ -58,18 +59,23 @@ impl KillOnCloseJob {
             unsafe { CloseHandle(job) };
             return Err(error);
         }
+        Ok(KillOnCloseJob(job))
+    }
 
+    /// Put one live process into this job.
+    ///
+    /// A process already in a job is allowed on Windows 8 and later (nested jobs); a refusal is
+    /// returned rather than silently leaving an unowned child. The job stays owned by `self`:
+    /// closing it (or dropping it) is still the tree kill.
+    pub fn assign_process(&self, pid: u32) -> io::Result<()> {
         // AssignProcessToJobObject needs both rights: set the job's limits and terminate members.
         // SAFETY: the handle is checked and closed before returning.
         let process = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, pid) };
         if process == 0 {
-            let error = io::Error::last_os_error();
-            // SAFETY: same handle as above.
-            unsafe { CloseHandle(job) };
-            return Err(error);
+            return Err(io::Error::last_os_error());
         }
         // SAFETY: both handles are live; the job outlives the assignment.
-        let assigned = unsafe { AssignProcessToJobObject(job, process) };
+        let assigned = unsafe { AssignProcessToJobObject(self.0, process) };
         let result = if assigned == 0 {
             Err(io::Error::last_os_error())
         } else {
@@ -77,14 +83,18 @@ impl KillOnCloseJob {
         };
         // SAFETY: the process handle is not used afterwards.
         unsafe { CloseHandle(process) };
-        match result {
-            Ok(()) => Ok(KillOnCloseJob(job)),
-            Err(error) => {
-                // SAFETY: closing the job with no member is harmless; it was created here.
-                unsafe { CloseHandle(job) };
-                Err(error)
-            }
-        }
+        result
+    }
+
+    /// Create the job and put `pid` in it.
+    ///
+    /// The process must still be alive. A caller that can create the process suspended should use
+    /// [`Self::create`] and [`Self::assign_process`] instead, so no child code can run before the
+    /// assignment.
+    pub fn assign(pid: u32) -> io::Result<KillOnCloseJob> {
+        let job = Self::create()?;
+        job.assign_process(pid)?;
+        Ok(job)
     }
 
     /// End every process in the job now.

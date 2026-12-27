@@ -9,8 +9,6 @@ export function aumidReport(platform: string): string;
 
 export function authorization(token?: string | null): string | undefined;
 
-export function autoLaunchPlan(enabled: boolean, exists: boolean): string;
-
 export function browserId(now_ms: number): string;
 
 export function cdpEndpoint(port: number): string;
@@ -102,20 +100,6 @@ export function resolveAgentPort(env?: string | null, config_port?: number | und
 
 export function resolveDshPort(env?: string | null): number;
 
-/**
- * THE ARGUMENT LIST WITH THE DOCUMENTED QUOTING TRAP IN IT — the `/tr` value carries its own inner
- * quotes, because `schtasks` re-parses it as a command line.
- */
-export function schtasksCreateArgs(task: string, script: string): string[];
-
-export function schtasksDeleteArgs(task: string): string[];
-
-export function schtasksEndArgs(task: string): string[];
-
-export function schtasksQueryArgs(task: string): string[];
-
-export function schtasksRunArgs(task: string): string[];
-
 export function shellConstants(): string;
 
 export function shouldRetryLoad(is_main_frame: boolean, error_code: number): boolean;
@@ -149,10 +133,6 @@ export function tripwireLog(url: string): string;
 export function usesAppUserModelId(platform: string): boolean;
 
 export function viewVisible(want_visible: boolean, live_contents: boolean): boolean;
-
-export function watchdogLog(ok: boolean, error?: string | null): string;
-
-export function watchdogShouldStart(misses: number, last_start_at: number, now: number): boolean;
 
 export function windowIconName(): string;
 

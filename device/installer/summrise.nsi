@@ -26,11 +26,13 @@ Unicode true
 !include "LogicLib.nsh"
 ; `HWND_BROADCAST` and `WM_SETTINGCHANGE` name the environment-change broadcast below.
 !include "WinMessages.nsh"
-; `StrStr` is how the upgrade proves the restarted app's `/api/health` reports its version, and how
-; the install proves the delimited PATH entry absent; `UnStrRep` is how the uninstaller takes that
+; `StrStr` is how the upgrade proves the restarted app's `/api/health` reports its version, how the
+; install proves the delimited PATH entry absent and reads the runner's `"removed":true`; `UnStrStr`
+; is the uninstaller's copy of the same check, and `UnStrRep` is how the uninstaller takes the PATH
 ; entry back out.
 !include "StrFunc.nsh"
 ${Using:StrFunc} StrStr
+${Using:StrFunc} UnStrStr
 ${Using:StrFunc} UnStrRep
 
 !ifndef VERSION
@@ -180,10 +182,14 @@ Function .onInit
   ; onstart task left registered would run the install again at every boot. It is deleted before
   ; the root check, because a check that refuses this run must not leave the task behind either.
   ; A running task can be deleted (measured 2026-11-07: the instance keeps running).
+  ;
+  ; The existing root is resolved first: the relay is registered without `/D=`, so a relayed
+  ; run's install root is the uninstall entry's `InstallLocation`, and that is where the setup
+  ; that registered the relay extracted the ops runner. The Task Scheduler API unregister is
+  ; locale-independent and `--if-present` makes an absent task exit 0. When no runner exists (for
+  ; example an operator running `/RELAYED` by hand on a clean machine) this is skipped: the
+  ; section extracts the runner and the dormant sweep below removes the stale task.
   ${StrStr} $R3 "$CMDLINE" "/RELAYED"
-  ${If} $R3 != ""
-    nsExec::Exec 'schtasks /delete /tn ${RELAY_TASK} /f'
-  ${EndIf}
   ReadRegStr $R9 HKLM "${UNINST_KEY}" "InstallLocation"
   ${If} $R9 != ""
     ; `InstallDirRegKey` reads the 32-bit view on a 32-bit NSIS and so does not seed a custom root
@@ -192,6 +198,29 @@ Function .onInit
     ; than silently replacing it.
     ${If} $INSTDIR == "${DEFAULT_INSTDIR}"
       StrCpy $INSTDIR "$R9"
+    ${EndIf}
+  ${EndIf}
+  StrCpy $R1 "skipped"
+  StrCpy $R2 ""
+  ${If} $R3 != ""
+    ${If} ${FileExists} "$INSTDIR\summrise-ops.exe"
+      ; `--if-present` is exit 0 for healthy remove/absent; a real failure is non-zero and would
+      ; leave the boot-time task that just started this run, so refuse before doing any work.
+      nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task unregister --name ${RELAY_TASK} --if-present'
+      Pop $R1
+      Pop $R2
+      ${If} $R1 != "0"
+        FileOpen $6 "$TEMP\summrise-setup.log" a
+        FileWrite $6 "onInit: could not take back ${RELAY_TASK} (exit $R1); refusing to leave a boot-time repeat install: $R2$\r$\n"
+        FileClose $6
+        ${IfNot} ${Silent}
+          MessageBox MB_ICONSTOP "Summrise could not take back its one-shot setup task (exit $R1); refusing to leave a boot-time repeat install.$\r$\n$\r$\n$R2"
+        ${EndIf}
+        SetErrorLevel 1
+        Quit
+      ${EndIf}
+    ${Else}
+      StrCpy $R1 "runner-missing"
     ${EndIf}
   ${EndIf}
   Call CheckInstallRoot
@@ -204,15 +233,15 @@ Function .onInit
   ; first process returned before anything was installed.
   ${If} $R3 == ""
     FileOpen $6 "$TEMP\summrise-setup.log" w
-    FileWrite $6 "onInit start (${VERSION}, port ${PORT}) install=$INSTDIR existing=$R9 relayed=0$\r$\n"
+    FileWrite $6 "onInit start (${VERSION}, port ${PORT}) install=$INSTDIR existing=$R9 relayed=0 relay-unregister=$R1$\r$\n"
   ${Else}
     ; The setup that handed itself off is still writing its last line and its caller is still
     ; collecting the answer: let it exit before this run appends to the same log and before
-    ; anything here can stop the service. The hand-off's two log lines follow its `schtasks /run`,
+    ; anything here can stop the service. The hand-off's two log lines follow its `task start`,
     ; so this is milliseconds of real work behind a deliberately generous wait.
     Sleep 3000
     FileOpen $6 "$TEMP\summrise-setup.log" a
-    FileWrite $6 "onInit start (${VERSION}, port ${PORT}) install=$INSTDIR existing=$R9 relayed=1$\r$\n"
+    FileWrite $6 "onInit start (${VERSION}, port ${PORT}) install=$INSTDIR existing=$R9 relayed=1 relay-unregister=$R1$\r$\n"
   ${EndIf}
   FileClose $6
 FunctionEnd
@@ -233,29 +262,28 @@ FunctionEnd
 ;   $R7 = "1"  the service reported RUNNING before the wait ran out
 ;   $R7 = "0"  it did not; `$R2` is the number of start attempts and `$1` the last output
 ;
-; Seeking RUNNING in `sc query`'s output rather than calling `sc start` and trusting its exit code
-; is deliberate: `sc start` answers 1056 ("already running") for a service that is not serving, and
-; a start it accepted can still fail in the SCM. `$6` must be the open setup log. This clobbers
-; `$0`, `$1`, `$2`, `$R2` and `$R7`; a caller that needs `sc`'s answer must save it first.
+; Seeking RUNNING in the SCM rather than trusting a start's exit code is deliberate: an SCM start
+; can be accepted and still fail, and a service that is not serving is not RUNNING. `service
+; ensure-running` starts a stopped service and answers 0 only when the SCM reports RUNNING (exit 3
+; absent, 4 failure/timeout), so no localized `sc query` text is parsed. `$6` must be the open setup
+; log. This clobbers `$0`, `$1`, `$R2`, `$R7` and writes `$R2` (the attempt count) and `$R7`
+; ("1" running, "0" not). A caller that needs a previous `$0`/`$1` must save them first.
 Function EnsureServiceRunning
   StrCpy $R7 "0"
   StrCpy $R2 0
   ${Do}
     IntOp $R2 $R2 + 1
-    nsExec::ExecToStack 'cmd /c sc.exe query ${SERVICE} | findstr /I "RUNNING"'
+    nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" service ensure-running --name ${SERVICE} --timeout-ms 1000'
     Pop $0
     Pop $1
     ${If} $0 == "0"
       StrCpy $R7 "1"
       ${ExitDo}
     ${EndIf}
+    FileWrite $6 "service: ensure-running attempt $R2: exit $0 $1$\r$\n"
     ${If} $R2 >= 15
       ${ExitDo}
     ${EndIf}
-    nsExec::ExecToStack 'sc.exe start ${SERVICE}'
-    Pop $0
-    Pop $1
-    FileWrite $6 "service: start attempt $R2: exit $0 $1$\r$\n"
     Sleep 1000
   ${Loop}
 FunctionEnd
@@ -281,7 +309,7 @@ FunctionEnd
 ;   $R3 = "-1"  the task could not be created or started; nothing has been stopped or written
 ;   $R3 = "0"   no relay is needed; continue in this process
 ;
-; This clobbers `$0`, `$1`, `$R1` and `$R3`.
+; This clobbers `$0`, `$1`, `$R0` and `$R3`.
 Function RelaySupervisedSetup
   StrCpy $R3 "0"
   ; Silent is the case this exists for: `runs.exec` has no window to notice a stopped service, and
@@ -308,12 +336,18 @@ Function RelaySupervisedSetup
   ${If} $R8 == "0"
     Return
   ${EndIf}
-  ; The relay exists for the stop; a service that is not RUNNING will not be stopped by it. This is
-  ; the same test StopRuntime makes with `sc query`, so the two agree about what there is to stop.
-  nsExec::ExecToStack 'cmd /c sc.exe query ${SERVICE} | findstr /I "RUNNING"'
+  ; The relay exists for the stop; a service that is not RUNNING will not be stopped by it. The
+  ; ops runner reports the SCM state as lowercase JSON (`"state":"running"`), which is the same
+  ; fact StopRuntime acts on and is independent of the machine language.
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" service status --name ${SERVICE}'
   Pop $0
   Pop $1
   ${If} $0 != "0"
+    FileWrite $6 "relay: service status failed ($0); there is no stop to hand off; continuing in this process$\r$\n"
+    Return
+  ${EndIf}
+  ${StrStr} $R0 "$1" "$\"state$\":$\"running$\""
+  ${If} $R0 == ""
     FileWrite $6 "relay: ${SERVICE} is not RUNNING; there is no stop to hand off; continuing in this process$\r$\n"
     Return
   ${EndIf}
@@ -322,33 +356,30 @@ Function RelaySupervisedSetup
   ; root comes from the uninstall entry's `InstallLocation`, which CheckInstallRoot has already
   ; proven equal. C5e retired installer auto-enrolment; onboarding is the local page's
   ; (Use this machine only / Create a group / Join a group).
-  StrCpy $R1 " /S /RELAYED"
-  ; **THE `/tr` VALUE NEEDS A LITERAL `\"` AROUND THE EXECUTABLE, AND NSIS NEEDS `\$\"` TO EMIT
-  ; IT.** schtasks splits the task's command at the first space unless the executable part is
-  ; quoted *inside* the `/tr` value; `/tr "$EXEDIR\$EXEFILE"` with a path that has a space is
-  ; stored as `Command=C:\Program` + `Arguments=Files\...` and fails to start with 0x80070002
-  ; (measured 2026-11-07). The value schtasks must receive is `"<path>" <args>`, so this command
-  ; line must carry `\"<path>\" <args>`: NSIS turns `$\"` into one quote and `\$\"` into backslash
-  ; + quote. The 0.3.289 script wrote `"$\"...$\""`, which expands to `""<path>""`; schtasks
-  ; rejects that with "invalid argument/option" and no task is created (measured on the 84T's
-  ; relayed `/S`: `repair task: exit -2147467259`, `shell task create: -2147467259`). This line
-  ; survived only because the setup's `$EXEDIR` has no space, which made the extra quotes harmless.
-  nsExec::ExecToStack 'schtasks /create /tn ${RELAY_TASK} /tr "\$\"$EXEDIR\$EXEFILE\$\"$R1" /sc onstart /ru SYSTEM /rl HIGHEST /f'
+  ; **THE TASK ACTION IS THE SETUP EXECUTABLE WITH LITERAL ARGV.** The Task Scheduler API stores
+  ; Path and Arguments as separate fields, so a setup path with a space cannot be split at the
+  ; first space the way the old `schtasks` `/tr` string was; `--arg` values are joined by the
+  ; runner with standard Windows argv quoting. `/S /RELAYED` are the same two argv tokens the old
+  ; wrapper carried.
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task register --name ${RELAY_TASK} --exe "$EXEDIR\$EXEFILE" --arg /S --arg /RELAYED --principal system --run-level highest --trigger onstart --replace'
   Pop $0
   Pop $1
-  FileWrite $6 "relay: schtasks create: exit $0 $1$\r$\n"
+  FileWrite $6 "relay: task register: exit $0 $1$\r$\n"
   ${If} $0 != "0"
     StrCpy $R3 "-1"
     Return
   ${EndIf}
-  nsExec::ExecToStack 'schtasks /run /tn ${RELAY_TASK}'
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task start --name ${RELAY_TASK}'
   Pop $0
   Pop $1
-  FileWrite $6 "relay: schtasks run: exit $0 $1$\r$\n"
+  FileWrite $6 "relay: task start: exit $0 $1$\r$\n"
   ${If} $0 != "0"
     ; A created but unstarted task would complete the install at the next boot, after this setup
     ; reported failure; take it back so the report is true.
-    nsExec::Exec 'schtasks /delete /tn ${RELAY_TASK} /f'
+    nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task unregister --name ${RELAY_TASK} --if-present'
+    Pop $0
+    Pop $1
+    FileWrite $6 "relay: task take-back: exit $0 $1$\r$\n"
     StrCpy $R3 "-1"
     Return
   ${EndIf}
@@ -384,25 +415,24 @@ Function RemoveDormantSetupTasks
   Call RemoveOneDormantSetupTask
 FunctionEnd
 
-; One task from the list above: `$R9` is its exact name and `$6` the open setup log. Query first
-; so an absent task logs as the normal case; delete only then, and never with a wildcard. A refused
-; delete leaves a line naming the exit and the task's output, and the caller continues.
+; One task from the list above: `$R9` is its exact name and `$6` the open setup log. `--if-present`
+; turns an absent task into success (exit 0, `"removed":false`), so the log can still tell the
+; normal absent case from a removal. A real delete failure is non-zero and leaves a line naming the
+; exit and the runner's output; the caller continues (debris is never fatal).
 Function RemoveOneDormantSetupTask
-  nsExec::ExecToStack 'schtasks /query /tn "$R9"'
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task unregister --name "$R9" --if-present'
   Pop $0
   Pop $1
   ${If} $0 == "0"
-    nsExec::ExecToStack 'schtasks /delete /tn "$R9" /f'
-    Pop $0
-    Pop $1
-    ${If} $0 == "0"
+    ${StrStr} $R0 "$1" "$\"removed$\":true"
+    ${If} $R0 != ""
       FileWrite $6 "dormant setup task: $R9 removed$\r$\n"
     ${Else}
-      FileWrite $6 "dormant setup task: $R9 remove failed ($0)$\r$\n"
-      FileWrite $6 "$1$\r$\n"
+      FileWrite $6 "dormant setup task: $R9 not registered$\r$\n"
     ${EndIf}
   ${Else}
-    FileWrite $6 "dormant setup task: $R9 not registered$\r$\n"
+    FileWrite $6 "dormant setup task: $R9 remove failed ($0)$\r$\n"
+    FileWrite $6 "$1$\r$\n"
   ${EndIf}
 FunctionEnd
 
@@ -448,64 +478,94 @@ Section "Summrise runtime" SecRuntime
   ; 0.3.279 registration — `Command=C:\Program` + `Arguments=Files\Summrise\repair.cmd`, last
   ; result 0x80070002 — survived two releases on DESKTOP-9VH92BJ. **A REPAIR TASK THAT CANNOT START
   ; IS WORSE THAN NONE**: it is the safety net the five-minute repair exists for, so it has to be
-  ; right the moment the stop begins, not after the last step that might not run. The script and
-  ; the task now precede the hand-off, the stop and every abort those can take; a relayed run
-  ; registers it twice, which `schtasks /f` makes harmless.
+  ; right the moment the stop begins, not after the last step that might not run. The runner
+  ; extraction and the task now precede the hand-off, the stop and every abort those can take; a
+  ; relayed run registers it twice, which `repair register` (an upsert) makes harmless.
   ;
   ; THE COST IS STATED WHERE IT IS FELT: a deliberate stop is undone within five minutes. Someone
-  ; taking the machine down on purpose disables the task first —
-  ; `schtasks /change /tn SummriseRepair /disable` — and re-enables it afterwards.
+  ; taking the machine down on purpose disables `SummriseRepair` in Task Scheduler first — the
+  ; runner leaves a matching disabled task alone, so an intentional stop is not re-enabled — and
+  ; re-enables it afterwards.
   ;
-  ; `FileOpen` does not create its directory, and a first install has no `$INSTDIR` yet. Creating it
-  ; here writes nothing a running product owns; the images are copied later, after the stop.
+  ; **THE OPS RUNNER LANDS BEFORE THE REPAIR TASK AND BEFORE ANY STOP OR HAND-OFF.** `repair
+  ; register` points `SummriseRepair` at `<install>\summrise-ops.exe`; the file has to exist before
+  ; the task does, as `repair.cmd` did before. `File` does not create its directory, and a first
+  ; install has no `$INSTDIR` yet; creating it here writes nothing a running product owns (images
+  ; are copied later, after the stop).
+  ;
+  ; An upgrade from a Summrise that already uses the runner can have a five-minute repair tick
+  ; executing `summrise-ops.exe` while this copy replaces it. Wait for that tick (and its process)
+  ; to finish first; if it is still running after the wait, stop it — the registration right below
+  ; re-establishes the repair path with the new runner. A 2.2.15 install has no runner, and its
+  ; repair task runs `repair.cmd`, not this image, so the rewrite is never blocked by it.
   CreateDirectory "$INSTDIR"
-  FileOpen $9 "$INSTDIR\repair.cmd" w
-  FileWrite $9 "@echo off$\r$\n"
-  FileWrite $9 "rem Created by the Summrise installer: keep the ${SERVICE} service registered and running.$\r$\n"
-  FileWrite $9 "rem Runs every five minutes. A deliberate stop is undone by it: disable the task first$\r$\n"
-  FileWrite $9 "rem (schtasks /change /tn SummriseRepair /disable) to keep this machine down on purpose.$\r$\n"
-  FileWrite $9 "sc query ${SERVICE} | find $\"RUNNING$\" >nul 2>&1$\r$\n"
-  FileWrite $9 "if not errorlevel 1 exit /b 0$\r$\n"
-  FileWrite $9 "sc query ${SERVICE} >nul 2>&1$\r$\n"
-  FileWrite $9 "if errorlevel 1 goto missing$\r$\n"
-  ; ITS OWN LOG, NOT `repair.log`: the launcher writes that file as a JSON repair journal of the
-  ; generations it restored, and appending human lines to it corrupts a record an operator reads.
-  FileWrite $9 "echo %DATE% %TIME% the ${SERVICE} service is not running; starting it >> $\"$INSTDIR\repair-task.log$\"$\r$\n"
-  FileWrite $9 "sc start ${SERVICE} >> $\"$INSTDIR\repair-task.log$\" 2>&1$\r$\n"
-  FileWrite $9 "set RC=%ERRORLEVEL%$\r$\n"
-  FileWrite $9 "echo %DATE% %TIME% start exit %RC% >> $\"$INSTDIR\repair-task.log$\"$\r$\n"
-  FileWrite $9 "exit /b %RC%$\r$\n"
-  FileWrite $9 ":missing$\r$\n"
-  FileWrite $9 "echo %DATE% %TIME% the ${SERVICE} service is missing; re-registering >> $\"$INSTDIR\repair-task.log$\"$\r$\n"
-  FileWrite $9 "$\"$INSTDIR\summrise-launch.exe$\" --install-service --install $\"$INSTDIR$\" --data $\"${DATA_DIR}$\" --migrate-from $\"${LEGACY_DATA_DIR}$\" --seed-sidecar $\"$INSTDIR\summrise-device.sidecar.json$\" --port ${PORT} >> $\"$INSTDIR\repair-task.log$\" 2>&1$\r$\n"
-  FileWrite $9 "set RC=%ERRORLEVEL%$\r$\n"
-  FileWrite $9 "echo %DATE% %TIME% repair exit %RC% >> $\"$INSTDIR\repair-task.log$\"$\r$\n"
-  FileWrite $9 "exit /b %RC%$\r$\n"
-  FileClose $9
-  ; **THE `/tr` VALUE NEEDS ESCAPED QUOTES AROUND THE PATH.** schtasks splits the task's command at
-  ; the first space unless the executable part is quoted; with an install root that has a space
-  ; (`E:\Program Files\Summrise` on the 84T) the plain `/tr "$INSTDIR\repair.cmd"` is stored as
-  ; `Command=E:\Program` + `Arguments=Files\Summrise\repair.cmd` and the task cannot start. That is
-  ; not a theory: on DESKTOP-9VH92BJ the repair task created by the 0.3.279 install had exactly that
-  ; pair, last result 0x80070002, and `repair-task.log` was never written — the five-minute repair
-  ; that was supposed to start the service after the 2026-11-07 `/S` install never ran. The value
-  ; schtasks must receive is `"<path>"`; NSIS emits the required `\"` from `\$\"`, not from `"$\"`
-  ; (which gives `""<path>""` and is rejected outright). The `"\$\"<path>\$\""` form stores
-  ; `"<path>"` as the command and starts (measured 2026-11-07 with a probe task).
-  nsExec::Exec 'schtasks /create /tn SummriseRepair /tr "\$\"$INSTDIR\repair.cmd\$\"" /sc minute /mo 5 /ru SYSTEM /rl HIGHEST /f'
+  ${If} ${FileExists} "$INSTDIR\summrise-ops.exe"
+    nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task wait --name SummriseRepair --timeout-ms 5000'
+    Pop $0
+    Pop $1
+    FileWrite $6 "ops: older repair tick wait: exit $0$\r$\n"
+    nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" proc wait --name summrise-ops.exe --gone --install "$INSTDIR" --timeout-ms 5000'
+    Pop $0
+    Pop $1
+    FileWrite $6 "ops: older runner wait: exit $0$\r$\n"
+    ${If} $0 != "0"
+      nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" proc kill --name summrise-ops.exe --install "$INSTDIR"'
+      Pop $0
+      Pop $1
+      FileWrite $6 "ops: older runner kill: exit $0$\r$\n"
+      nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" proc wait --name summrise-ops.exe --gone --install "$INSTDIR" --timeout-ms 5000'
+      Pop $0
+      Pop $1
+      FileWrite $6 "ops: older runner wait after kill: exit $0$\r$\n"
+    ${EndIf}
+  ${EndIf}
+  SetOutPath "$INSTDIR"
+  ClearErrors
+  File /oname=summrise-ops.exe "${SOURCE}\summrise-ops.exe"
+  ${If} ${Errors}
+  ${OrIfNot} ${FileExists} "$INSTDIR\summrise-ops.exe"
+    FileWrite $6 "ops: summrise-ops.exe could not be written; refusing to register the repair task$\r$\n"
+    FileClose $6
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  ; "1" records that the early copy landed; the final payload copy may keep these bytes if a repair
+  ; tick still holds the runner open (see the copy below).
+  StrCpy $R1 "1"
+  ; **THE REPAIR TASK IS THE RUNNER'S `repair` SUBCOMMAND.** `repair register` creates or rewrites
+  ; `SummriseRepair` to Path `<install>\summrise-ops.exe` and Arguments `repair --install ...
+  ; --data ... --port ... --migrate-from ... --seed-sidecar ...`; the 5-minute trigger, SYSTEM,
+  ; highest level and the decision to leave a matching task (even a disabled one) alone are the
+  ; runner's Task Scheduler job, and a stale `repair.cmd` action is replaced. No `repair.cmd` is
+  ; written. `--migrate-from` is the legacy data root the old `repair.cmd` passed: a tick during a
+  ; legacy upgrade must not run the launcher without it and mint a fresh token before migration.
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" repair register --install "$INSTDIR" --data "${DATA_DIR}" --port ${PORT} --migrate-from "${LEGACY_DATA_DIR}" --seed-sidecar "$INSTDIR\summrise-device.sidecar.json"'
   Pop $0
   ; No reopen here: `$6` is the section's log handle, still open. Reopening it overwrote the handle
   ; and the `FileClose` after the line closed the log for the rest of the section, which is why the
   ; install-service, install-version and health lines below never reached the file an operator reads.
-  FileWrite $6 "repair task: exit $0$\r$\n"
+  Pop $1
+  FileWrite $6 "repair task: exit $0 $1$\r$\n"
+  ; The old cmd shims are retired once no task points at them. Only remove them after the repair
+  ; registration succeeded: if it failed, an existing `SummriseRepair` -> `repair.cmd` stays a
+  ; working safety net instead of being left pointing at a deleted file (uninstall still removes
+  ; both).
+  ${If} $0 == "0"
+    Delete "$INSTDIR\repair.cmd"
+    Delete "$INSTDIR\start-shell.cmd"
+  ${Else}
+    FileWrite $6 "repair task: registration failed; keeping any existing repair.cmd/start-shell.cmd$\r$\n"
+  ${EndIf}
 
   ; **THE HAND-OFF COMES BEFORE THE FIRST IMAGE REPLACEMENT OR STOP.** A silent setup started under
   ; the running supervisor cannot stop that supervisor: the stop kills the app that hosts the
   ; caller's `runs.exec` (its answer is lost) and, on a launcher without the child-job breakaway,
   ; this setup too (the service is then left stopped). The task it starts is outside the job and
-  ; appends its own install to the same log. Apart from the new `repair.cmd` written above (a file
-  ; no running process holds), nothing above this line has replaced an image or touched the
-  ; service; a failed hand-off therefore reports and aborts with the running product untouched.
+  ; appends its own install to the same log. Apart from the early `summrise-ops.exe` extraction
+  ; and the repair-task registration above (the runner is not a running image at this point; an
+  ; older tick is waited out before the copy), nothing above this line has replaced an image or
+  ; touched the service; a failed hand-off therefore reports and aborts with the running product
+  ; untouched.
   Call RelaySupervisedSetup
   ${If} $R3 == "1"
     FileClose $6
@@ -540,23 +600,24 @@ Section "Summrise runtime" SecRuntime
   ; task is the normal first-install path and is logged, not an error. The legacy one-shot tasks
   ; `SummriseShell` and `SummriseShellNow` are not created or deleted by this installer; the copies
   ; found on the reference device were removed in Round 10.
-  nsExec::ExecToStack 'schtasks /query /tn SummriseShellOnReconnect'
+  ; `task unregister --if-present` is exit 0 for both "removed" and "absent"; the runner's JSON
+  ; says which (`"removed":true`), so the log keeps the two cases apart. A real delete failure is
+  ; non-zero and aborts: continuing would leave the next reconnect starting a second owner.
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task unregister --name SummriseShellOnReconnect --if-present'
   Pop $0
   Pop $1
   ${If} $0 == "0"
-    nsExec::ExecToStack 'schtasks /delete /tn SummriseShellOnReconnect /f'
-    Pop $0
-    Pop $1
-    ${If} $0 == "0"
+    ${StrStr} $R0 "$1" "$\"removed$\":true"
+    ${If} $R0 != ""
       FileWrite $6 "reconnect task: removed$\r$\n"
     ${Else}
-      FileWrite $6 "reconnect task: remove failed; refusing to install a second owner$\r$\n$1$\r$\n"
-      FileClose $6
-      SetErrorLevel 1
-      Abort
+      FileWrite $6 "reconnect task: not registered$\r$\n"
     ${EndIf}
   ${Else}
-    FileWrite $6 "reconnect task: not registered$\r$\n"
+    FileWrite $6 "reconnect task: remove failed; refusing to install a second owner$\r$\n$1$\r$\n"
+    FileClose $6
+    SetErrorLevel 1
+    Abort
   ${EndIf}
 
   ; **THE OLD LOGIN TASK IS A SECOND OWNER.** An earlier Electron install registered
@@ -565,23 +626,21 @@ Section "Summrise runtime" SecRuntime
   ; when present, and abort on a failed delete rather than leaving a second starter behind. An
   ; absent task is the normal first-install path and is logged, not an error. Any legacy Run value
   ; under the old name is removed too; the value name this setup maintains is `SummriseShell`.
-  nsExec::ExecToStack 'schtasks /query /tn SummriseDesktop'
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task unregister --name SummriseDesktop --if-present'
   Pop $0
   Pop $1
   ${If} $0 == "0"
-    nsExec::ExecToStack 'schtasks /delete /tn SummriseDesktop /f'
-    Pop $0
-    Pop $1
-    ${If} $0 == "0"
+    ${StrStr} $R0 "$1" "$\"removed$\":true"
+    ${If} $R0 != ""
       FileWrite $6 "desktop task: removed$\r$\n"
     ${Else}
-      FileWrite $6 "desktop task: remove failed; refusing to install a second owner$\r$\n$1$\r$\n"
-      FileClose $6
-      SetErrorLevel 1
-      Abort
+      FileWrite $6 "desktop task: not registered$\r$\n"
     ${EndIf}
   ${Else}
-    FileWrite $6 "desktop task: not registered$\r$\n"
+    FileWrite $6 "desktop task: remove failed; refusing to install a second owner$\r$\n$1$\r$\n"
+    FileClose $6
+    SetErrorLevel 1
+    Abort
   ${EndIf}
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseDesktop"
 
@@ -592,14 +651,15 @@ Section "Summrise runtime" SecRuntime
   ; world-readable or user-writable. This runs before any image is replaced or the service is
   ; stopped: a failure leaves the running product untouched.
   ;
-  ; NEVER pass `/T` here. On files, `icacls /inheritance:r` removes the inherited ACEs and the
-  ; inheritable `(OI)(CI)` grants are not valid on leaf objects, leaving `device.port` and
-  ; `helper.token` with an EMPTY protected DACL (even SYSTEM is denied). The runtime rewrites
-  ; those files in place and Windows preserves the broken DACL. Instead pin the directory only;
-  ; the stale per-boot files are deleted after StopRuntime below, so the restarted device
-  ; creates fresh files that inherit the directory's pinned ACEs.
+  ; The `helper-pointers` profile pins the directory ONLY (protected DACL: SYSTEM and
+  ; Administrators full, Users read+execute, all inheritable `(OI)(CI)`). It never applies the
+  ; inherited-removal ACL recursively to leaf files: on a file the inheritable grants are not
+  ; valid and `device.port`/`helper.token` would get an EMPTY protected DACL (even SYSTEM is
+  ; denied), and the runtime rewrites those files in place, preserving the broken DACL. The stale
+  ; per-boot files are deleted after StopRuntime below, so the restarted device creates fresh
+  ; files that inherit the directory's pinned ACEs.
   CreateDirectory "$APPDATA\SummriseHelper"
-  nsExec::ExecToStack 'icacls.exe "$APPDATA\SummriseHelper" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) /grant:r *S-1-5-32-545:(OI)(CI)(RX)'
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" acl apply --path "$APPDATA\SummriseHelper" --profile helper-pointers'
   Pop $0
   Pop $1
   FileWrite $6 "pointer-acl: exit $0$\r$\n$1$\r$\n"
@@ -608,7 +668,7 @@ Section "Summrise runtime" SecRuntime
     FileClose $6
     SetErrorLevel 1
     ${IfNot} ${Silent}
-      MessageBox MB_ICONSTOP "Setup could not protect $APPDATA\SummriseHelper for the helper pointer files (icacls exit $0).$\r$\n$\r$\n$1$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log"
+      MessageBox MB_ICONSTOP "Setup could not protect $APPDATA\SummriseHelper for the helper pointer files (acl apply exit $0).$\r$\n$\r$\n$1$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log"
     ${EndIf}
     Abort
   ${EndIf}
@@ -717,6 +777,43 @@ Section "Summrise runtime" SecRuntime
   File /oname=summrise-launch.exe "${SOURCE}\summrise-launch.exe"
   File /oname=summrise-device.exe "${SOURCE}\summrise-device.exe"
   File /oname=summrise-helper.exe "${SOURCE}\summrise-helper.exe"
+  ; **THE RUNNER IS REPLACED ONLY WHEN NO REPAIR TICK IS USING IT.** The early copy already wrote
+  ; these same bytes. A firing five-minute tick holds `summrise-ops.exe` open, so wait for the tick
+  ; and its process (the runner's proc wait excludes its own PID), then retry the rewrite once. If
+  ; the file is still busy, the early-copied runner stays: it is the same new binary, and the
+  ; early copy's success (`$R1`) was proven above.
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task wait --name SummriseRepair --timeout-ms 5000'
+  Pop $0
+  Pop $1
+  FileWrite $6 "ops: repair tick wait before payload copy: exit $0$\r$\n"
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" proc wait --name summrise-ops.exe --gone --install "$INSTDIR" --timeout-ms 5000'
+  Pop $0
+  Pop $1
+  FileWrite $6 "ops: runner wait before payload copy: exit $0$\r$\n"
+  ClearErrors
+  File /oname=summrise-ops.exe "${SOURCE}\summrise-ops.exe"
+  ${If} ${Errors}
+    nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task wait --name SummriseRepair --timeout-ms 5000'
+    Pop $0
+    Pop $1
+    nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" proc wait --name summrise-ops.exe --gone --install "$INSTDIR" --timeout-ms 5000'
+    Pop $0
+    Pop $1
+    ClearErrors
+    File /oname=summrise-ops.exe "${SOURCE}\summrise-ops.exe"
+  ${EndIf}
+  ${If} ${Errors}
+  ${OrIfNot} ${FileExists} "$INSTDIR\summrise-ops.exe"
+    ${If} $R1 == "1"
+    ${AndIf} ${FileExists} "$INSTDIR\summrise-ops.exe"
+      FileWrite $6 "ops: a repair tick still holds the runner; keeping the early-copied summrise-ops.exe (same bytes)$\r$\n"
+    ${Else}
+      FileWrite $6 "ops: summrise-ops.exe missing after copy; refusing incomplete install$\r$\n"
+      FileClose $6
+      SetErrorLevel 1
+      Abort
+    ${EndIf}
+  ${EndIf}
   ${IfNot} ${FileExists} "$INSTDIR\summrise-helper.exe"
     FileWrite $6 "helper: missing after copy; refusing incomplete install$\r$\n"
     FileClose $6
@@ -751,7 +848,10 @@ Section "Summrise runtime" SecRuntime
   desktop_old_tree_absent:
   SetOutPath "$INSTDIR\desktop"
   File /r "${DESKTOP_SOURCE}\*"
-  nsExec::ExecToStack 'icacls.exe "$INSTDIR\desktop" /grant *S-1-5-32-545:(OI)(CI)(RX) /T'
+  ; The `desktop-read` profile grants Users `(OI)(CI)(RX)` on the payload in addition to
+  ; SYSTEM/Administrators full, recursively inherited by the copied tree — the same requirement the
+  ; old recursive grant met, applied through the Win32 ACL API instead of an external command.
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" acl apply --path "$INSTDIR\desktop" --profile desktop-read'
   Pop $0
   Pop $1
   FileWrite $6 "desktop-acl: exit $0$\r$\n$1$\r$\n"
@@ -845,11 +945,11 @@ Section "Summrise runtime" SecRuntime
   Pop $1
   FileWrite $6 "install-service: exit $0$\r$\n$1$\r$\n"
   ${If} $0 != "0"
-    ; **THE DIALOG MUST NAME THE LAUNCHER'S FAILURE, NOT sc's.** `EnsureServiceRunning` overwrites
-    ; $0/$1 with the start it tried, so a launcher that refused before registering the service read
-    ; as "1060, the service is not installed" — the one sentence that cannot tell a missing runtime
-    ; from a seed-sidecar refusal from an AV block (measured 2026-11-06 on a real install). Keep the
-    ; launcher's exit and its own message in registers the check does not touch.
+    ; **THE DIALOG MUST NAME THE LAUNCHER'S FAILURE, NOT THE SERVICE CHECK'S.** `EnsureServiceRunning`
+    ; overwrites $0/$1 with the start it tried, so a launcher that refused before registering the
+    ; service read as "1060, the service is not installed" — the one sentence that cannot tell a
+    ; missing runtime from a seed-sidecar refusal from an AV block (measured 2026-11-06 on a real
+    ; install). Keep the launcher's exit and its own message in registers the check does not touch.
     StrCpy $R4 $0
     StrCpy $R5 $1
     ; Leave the machine serving if it can: the registration is still there (the stop above does not
@@ -871,15 +971,15 @@ Section "Summrise runtime" SecRuntime
     Abort
   ${EndIf}
 
-  ; `--install-service` starts the service when it is not running; a second start then answers 1056
-  ; ("already running"), which is success, not a warning. **THE START IS PROVEN, NOT ASSUMED.** The
-  ; exit code is logged, then the SCM is asked for the state; a service the installer cannot get to
-  ; RUNNING is an install failure even though every file is on disk, and silent mode says so through
-  ; the exit code and the log instead of a dialog nobody can click.
-  nsExec::ExecToStack 'sc.exe start ${SERVICE}'
+  ; `--install-service` starts the service when it is not running; asking the runner to ensure it
+  ; is running again is success, not a warning. **THE START IS PROVEN, NOT ASSUMED.** The exit code
+  ; is logged, then `EnsureServiceRunning` asks the SCM for the state; a service the installer
+  ; cannot get to RUNNING is an install failure even though every file is on disk, and silent mode
+  ; says so through the exit code and the log instead of a dialog nobody can click.
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" service ensure-running --name ${SERVICE} --timeout-ms 5000'
   Pop $0
   Pop $1
-  FileWrite $6 "sc start: exit $0$\r$\n$1$\r$\n"
+  FileWrite $6 "service ensure-running: exit $0$\r$\n$1$\r$\n"
   Call EnsureServiceRunning
   ${If} $R7 != "1"
     FileWrite $6 "service: ${SERVICE} is NOT running after install-service ($R2 start attempt(s))$\r$\n"
@@ -902,36 +1002,24 @@ Section "Summrise runtime" SecRuntime
   ; setup would recreate the exact symptom the upgrade exists to remove — a pointer naming one
   ; version while another answers.
   ${If} $R8 == "2"
-    StrCpy $R5 30
+    StrCpy $R5 30000
   ${Else}
-    StrCpy $R5 10
+    StrCpy $R5 10000
   ${EndIf}
-  StrCpy $2 0
   StrCpy $3 "0"
   StrCpy $4 ""
-  ${Do}
-    IntOp $2 $2 + 1
-    nsExec::ExecToStack 'curl.exe -sf -m 2 http://127.0.0.1:${PORT}/api/health'
-    Pop $0
-    Pop $1
-    ${If} $0 == "0"
-      StrCpy $4 "$1"
-      ${If} $R8 == "2"
-        ${StrStr} $5 "$1" "$\"version$\":$\"${VERSION}$\""
-        ${If} $5 != ""
-          StrCpy $3 "1"
-          ${ExitDo}
-        ${EndIf}
-      ${Else}
-        StrCpy $3 "1"
-        ${ExitDo}
-      ${EndIf}
-    ${EndIf}
-    ${If} $2 >= $R5
-      ${ExitDo}
-    ${EndIf}
-    Sleep 1000
-  ${Loop}
+  ; `http wait` polls the loopback health endpoint and exits 0 only when it answers 200 with
+  ; `"version":"${VERSION}"` (both the upgrade and a first install expect the version just
+  ; installed); `$R5` is its timeout in milliseconds. The runner caps each response body; the
+  ; JSON result is logged as the last answer for diagnostics.
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" http wait --url http://127.0.0.1:${PORT}/api/health --expect-version ${VERSION} --timeout-ms $R5'
+  Pop $0
+  Pop $1
+  StrCpy $4 "$1"
+  FileWrite $6 "health: http wait: exit $0 $1$\r$\n"
+  ${If} $0 == "0"
+    StrCpy $3 "1"
+  ${EndIf}
   ${If} $3 != "1"
     ; The health answer is the device's verdict, but the service is the thing this setup owns and
     ; this is the last place to leave it running. Ask the SCM, start it if the app's failure took it
@@ -942,7 +1030,7 @@ Section "Summrise runtime" SecRuntime
     ${Else}
       StrCpy $R4 "The ${SERVICE} service is NOT running and $R2 start attempt(s) did not make it answer RUNNING."
     ${EndIf}
-    FileWrite $6 "health: no ${VERSION} answer on port ${PORT} after $R5s; last answer: $4. $R4$\r$\n"
+    FileWrite $6 "health: no ${VERSION} answer on port ${PORT} after $R5 ms; last answer: $4. $R4$\r$\n"
     FileClose $6
     ${If} ${Silent}
       SetErrorLevel 1
@@ -1059,38 +1147,31 @@ Section "Summrise runtime" SecRuntime
   ; SYSTEM's SeTcb privilege: the launcher itself starts `desktop\SummriseDesktop.exe` with the
   ; user's token, environment and `winsta0\\default`. A failure here is logged, not fatal: the next
   ; sign-in still starts it.
-  FileOpen $9 "$INSTDIR\start-shell.cmd" w
-  FileWrite $9 "@echo off$\r$\n"
-  FileWrite $9 "$\"$INSTDIR\summrise-launch.exe$\" --start-shell --install $\"$INSTDIR$\"$\r$\n"
-  FileClose $9
-  ; The same `/tr` rule as the repair task above: a path with a space needs the escaped quotes
-  ; inside the `/tr` value, or the task is registered as `Command=$INSTDIR` split at the first
-  ; space (`E:\Program`) and never starts. `\$\"` is what emits that `\"`; the 0.3.289 form
-  ; `"$\"...$\""` emitted `""<path>""`, which schtasks rejected before creating any task (measured
-  ; on the 84T's relayed `/S`: `shell task create: -2147467259`, then the misleading
-  ; `shell task run: 1` / "cannot find the file" of a `/run` with no task). This one is one-shot and
-  ; deleted below, so a broken registration only costs the tray after the upgrade — which the login
-  ; Run entry covers at the next sign-in — but it is the same defect and it is fixed here too.
-  nsExec::ExecToStack 'schtasks /create /tn SummriseShellStart /tr "\$\"$INSTDIR\start-shell.cmd\$\"" /sc onstart /ru SYSTEM /rl HIGHEST /f'
+  ; **THE ONE-SHOT START TASK RUNS THE LAUNCHER DIRECTLY.** No `start-shell.cmd` wrapper: the Task
+  ; Scheduler API stores Path `<install>\summrise-launch.exe` and Arguments `--start-shell
+  ; --install "<install>"` separately (the runner joins the `--arg` values with Windows argv
+  ; quoting), so a path with a space cannot be split the way the old `schtasks /tr` string was.
+  ; The task is one-shot and removed below; a failure here is logged, not fatal.
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task register --name SummriseShellStart --exe "$INSTDIR\summrise-launch.exe" --arg --start-shell --arg --install --arg "$INSTDIR" --principal system --run-level highest --trigger onstart --replace'
   Pop $0
   Pop $1
   FileWrite $6 "shell task create: $0$\r$\n$1$\r$\n"
   ${If} $0 == "0"
-    nsExec::ExecToStack 'schtasks /run /tn SummriseShellStart'
+    nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task start --name SummriseShellStart'
     Pop $0
     Pop $1
     FileWrite $6 "shell task run: $0$\r$\n$1$\r$\n"
     Sleep 5000
   ${Else}
-    ; A failed create leaves no task to run; calling `/run` anyway logged a second, misleading
-    ; "cannot find the file" instead of surfacing this create line as the cause.
+    ; A failed create leaves no task to run; calling start anyway would log a second, misleading
+    ; "not found" instead of surfacing this create line as the cause.
     FileWrite $6 "shell task not created; the tray waits for the login Run entry$\r$\n"
   ${EndIf}
-  ; **THE ONE-SHOT TASK IS REMOVED ON EVERY PATH.** A failed `/run`, a create that registered a
-  ; task but returned non-zero, or a `/run` that raced the 5 s wait must not leave an onstart task
+  ; **THE ONE-SHOT TASK IS REMOVED ON EVERY PATH.** A failed start, a create that registered a
+  ; task but returned non-zero, or a start that raced the 5 s wait must not leave an onstart task
   ; that starts a second surface at the next boot. The delete result is logged and never fatal:
   ; the login Run entry is the durable owner. (Uninstall removes it too, for an interrupted setup.)
-  nsExec::ExecToStack 'schtasks /delete /tn SummriseShellStart /f'
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task unregister --name SummriseShellStart --if-present'
   Pop $0
   Pop $1
   FileWrite $6 "shell task delete: $0$\r$\n$1$\r$\n"
@@ -1106,7 +1187,7 @@ Section "Summrise runtime" SecRuntime
     FileClose $6
     SetErrorLevel 1
     ${IfNot} ${Silent}
-      MessageBox MB_ICONSTOP "Summrise files are installed, but ${SERVICE} is not running.$\r$\n$\r$\nStart attempts: $R2. Windows never reported RUNNING. The machine will not serve until the service starts:$\r$\n$\r$\n    sc start ${SERVICE}$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log"
+      MessageBox MB_ICONSTOP "Summrise files are installed, but ${SERVICE} is not running.$\r$\n$\r$\nStart attempts: $R2. Windows never reported RUNNING. The machine will not serve until the service starts:$\r$\n$\r$\n    $\"$INSTDIR\summrise-ops.exe$\" service ensure-running --name ${SERVICE}$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log"
     ${EndIf}
     Abort
   ${EndIf}
@@ -1139,8 +1220,8 @@ SectionEnd
 
 ; **THE UNINSTALLER SWEEPS THE SAME SEVEN NAMES.** A machine can be uninstalled without a fresh
 ; install ever having run the install-side sweep, so the uninstaller carries its own copy: exact
-; names, query then delete, best effort. `$9` is the uninstall log opened at the top of the section;
-; an absent task is the normal case and a refused delete is logged and skipped.
+; names, `--if-present` unregister, best effort. `$9` is the uninstall log opened at the top of the
+; section; an absent task is the normal case and a refused delete is logged and skipped.
 Function un.RemoveDormantSetupTasks
   StrCpy $R9 "SummriseSetup048"
   Call un.RemoveOneDormantSetupTask
@@ -1158,24 +1239,23 @@ Function un.RemoveDormantSetupTasks
   Call un.RemoveOneDormantSetupTask
 FunctionEnd
 
-; One task from the list above: `$R9` is its exact name and `$9` the open uninstall log. Query
-; first so an absent task logs as the normal case; delete only then, and never with a wildcard.
+; One task from the list above: `$R9` is its exact name and `$9` the open uninstall log.
+; `--if-present` makes an absent task exit 0 (`"removed":false`), so the log can tell the normal
+; absent case from a removal; a real delete failure is logged and skipped.
 Function un.RemoveOneDormantSetupTask
-  nsExec::ExecToStack 'schtasks /query /tn "$R9"'
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task unregister --name "$R9" --if-present'
   Pop $0
   Pop $1
   ${If} $0 == "0"
-    nsExec::ExecToStack 'schtasks /delete /tn "$R9" /f'
-    Pop $0
-    Pop $1
-    ${If} $0 == "0"
+    ${UnStrStr} $R0 "$1" "$\"removed$\":true"
+    ${If} $R0 != ""
       FileWrite $9 "dormant setup task: $R9 removed$\r$\n"
     ${Else}
-      FileWrite $9 "dormant setup task: $R9 remove failed ($0)$\r$\n"
-      FileWrite $9 "$1$\r$\n"
+      FileWrite $9 "dormant setup task: $R9 not registered$\r$\n"
     ${EndIf}
   ${Else}
-    FileWrite $9 "dormant setup task: $R9 not registered$\r$\n"
+    FileWrite $9 "dormant setup task: $R9 remove failed ($0)$\r$\n"
+    FileWrite $9 "$1$\r$\n"
   ${EndIf}
 FunctionEnd
 
@@ -1192,7 +1272,9 @@ Section "Uninstall"
   ${EndIf}
   ; A stale old Rust tray from an upgraded install must not keep running after the Electron surface
   ; is removed; the Electron host and its helper were just stopped by StopDesktopHelper.
-  nsExec::Exec 'taskkill /F /IM summrise-shell.exe'
+  nsExec::Exec '"$INSTDIR\summrise-ops.exe" proc kill --name summrise-shell.exe --install "$INSTDIR"'
+  Pop $0
+  FileWrite $9 "stale shell kill: exit $0$\r$\n"
   nsExec::ExecToStack '"$INSTDIR\summrise-launch.exe" --uninstall-service'
   Pop $0
   Pop $1
@@ -1207,27 +1289,43 @@ Section "Uninstall"
   ; with the task below so an uninstall never leaves a login surface pointing at a deleted image.
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseDesktop"
   ; The repair task would re-register the service the operator just uninstalled.
-  nsExec::Exec 'schtasks /delete /tn SummriseRepair /f'
-  ; The one-shot upgrade starter must not survive an uninstall: its script is deleted below.
-  nsExec::Exec 'schtasks /delete /tn SummriseShellStart /f'
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task unregister --name SummriseRepair --if-present'
+  Pop $0
+  Pop $1
+  FileWrite $9 "repair task: exit $0 $1$\r$\n"
+  ; The one-shot upgrade starter must not survive an uninstall: its old script is deleted below.
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task unregister --name SummriseShellStart --if-present'
+  Pop $0
+  Pop $1
+  FileWrite $9 "shell task: exit $0 $1$\r$\n"
   ; The legacy login task is a second owner; the Run value above is the only automatic surface.
-  nsExec::Exec 'schtasks /delete /tn SummriseDesktop /f'
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task unregister --name SummriseDesktop --if-present'
+  Pop $0
+  Pop $1
+  FileWrite $9 "desktop task: exit $0 $1$\r$\n"
   ; A supervised silent install hands itself to this task; an uninstall in the gap between the
   ; hand-off and the task's run must not leave a boot-time install behind.
-  nsExec::Exec 'schtasks /delete /tn ${RELAY_TASK} /f'
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task unregister --name ${RELAY_TASK} --if-present'
+  Pop $0
+  Pop $1
+  FileWrite $9 "relay task: exit $0 $1$\r$\n"
   ; The dormant setup tasks point into a tree no version of this product wrote; they can never run,
   ; and an uninstall must not leave them behind. Best effort, by exact name, logged to `$9`.
   Call un.RemoveDormantSetupTasks
-  FileClose $9
   ; The event task is the retired second owner: the install no longer leaves it behind, and an
   ; uninstall must not leave it pointing at a shell binary this section is about to delete. Best
-  ; effort, like the relay task: an absent task is the normal case and there is no log handle here.
-  nsExec::Exec 'schtasks /delete /tn SummriseShellOnReconnect /f'
+  ; effort, like the relay task: an absent task is the normal case.
+  nsExec::ExecToStack '"$INSTDIR\summrise-ops.exe" task unregister --name SummriseShellOnReconnect --if-present'
+  Pop $0
+  Pop $1
+  FileWrite $9 "reconnect task: exit $0 $1$\r$\n"
+  FileClose $9
   ; Remove only the installer's two canonical common links, before their payload is deleted.
   Delete "$DESKTOP\Summrise.lnk"
   Delete "$SMPROGRAMS\Summrise.lnk"
   Delete "$INSTDIR\repair.cmd"
   Delete "$INSTDIR\summrise-launch.exe"
+  Delete "$INSTDIR\summrise-ops.exe"
   ; `summrise-shell.exe` is retired and only a stale pre-P2 upgrade can have it; delete defensively.
   Delete "$INSTDIR\summrise-shell.exe"
   Delete "$INSTDIR\summrise-helper.exe"

@@ -44,8 +44,6 @@ pub enum UpdateError {
     DocumentTooLarge(u64),
     /// The artifact was larger than [`UpdateConfig::max_artifact_bytes`].
     ArtifactTooLarge(u64),
-    /// The managed browser pack was larger than its pinned size.
-    BrowserPackTooLarge(u64),
     /// The document is not JSON this build can read.
     Parse(serde_json::Error),
     /// The document's signature, or a signed fact's shape, is invalid.
@@ -119,12 +117,6 @@ impl fmt::Display for UpdateError {
                 write!(
                     f,
                     "the release artifact is larger than the {limit}-byte cap"
-                )
-            }
-            UpdateError::BrowserPackTooLarge(limit) => {
-                write!(
-                    f,
-                    "the browser pack is larger than its pinned {limit} bytes"
                 )
             }
             UpdateError::Parse(error) => write!(f, "the release document is not readable: {error}"),

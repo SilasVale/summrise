@@ -366,66 +366,7 @@ pub fn cors_allow_origin_js(
     crate::control::cors_allow_origin(origin.as_deref())
 }
 
-// ── the agent lifecycle and the shell's self-protection ─────────────────────────────────────────────
-
-#[wasm_bindgen(js_name = autoLaunchPlan)]
-pub fn auto_launch_plan_js(enabled: bool, exists: bool) -> String {
-    crate::lifecycle::auto_launch_plan(enabled, exists)
-        .as_str()
-        .to_string()
-}
-
-#[wasm_bindgen(js_name = schtasksQueryArgs)]
-pub fn schtasks_query_args_js(
-    #[wasm_bindgen(unchecked_param_type = "string")] task: JsValue,
-) -> Vec<String> {
-    crate::lifecycle::schtasks_query_args(&text(&task))
-}
-
-#[wasm_bindgen(js_name = schtasksRunArgs)]
-pub fn schtasks_run_args_js(
-    #[wasm_bindgen(unchecked_param_type = "string")] task: JsValue,
-) -> Vec<String> {
-    crate::lifecycle::schtasks_run_args(&text(&task))
-}
-
-#[wasm_bindgen(js_name = schtasksEndArgs)]
-pub fn schtasks_end_args_js(
-    #[wasm_bindgen(unchecked_param_type = "string")] task: JsValue,
-) -> Vec<String> {
-    crate::lifecycle::schtasks_end_args(&text(&task))
-}
-
-#[wasm_bindgen(js_name = schtasksDeleteArgs)]
-pub fn schtasks_delete_args_js(
-    #[wasm_bindgen(unchecked_param_type = "string")] task: JsValue,
-) -> Vec<String> {
-    crate::lifecycle::schtasks_delete_args(&text(&task))
-}
-
-/// THE ARGUMENT LIST WITH THE DOCUMENTED QUOTING TRAP IN IT — the `/tr` value carries its own inner
-/// quotes, because `schtasks` re-parses it as a command line.
-#[wasm_bindgen(js_name = schtasksCreateArgs)]
-pub fn schtasks_create_args_js(
-    #[wasm_bindgen(unchecked_param_type = "string")] task: JsValue,
-    #[wasm_bindgen(unchecked_param_type = "string")] script: JsValue,
-) -> Vec<String> {
-    crate::lifecycle::schtasks_create_args(&text(&task), &text(&script))
-}
-
-#[wasm_bindgen(js_name = watchdogShouldStart)]
-pub fn watchdog_should_start_js(misses: f64, last_start_at: f64, now: f64) -> bool {
-    crate::lifecycle::watchdog_should_start(misses, last_start_at, now)
-}
-
-#[wasm_bindgen(js_name = watchdogLog)]
-pub fn watchdog_log_js(
-    ok: bool,
-    #[wasm_bindgen(unchecked_optional_param_type = "string | null")] error: Option<JsValue>,
-) -> String {
-    let error = opt_text(error);
-    crate::lifecycle::watchdog_log(ok, error.as_deref())
-}
+// ── the shell's self-protection ─────────────────────────────────────────────────────────────────
 
 #[wasm_bindgen(js_name = nextRetryMs)]
 pub fn next_retry_ms_js(current: f64) -> f64 {

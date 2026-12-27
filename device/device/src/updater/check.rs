@@ -9,7 +9,7 @@ use summrise_release::{Channel, ReleaseDocument};
 use crate::update::{self, StagedRelease};
 
 use super::http::{build_client, fetch_revocations, get_body, http_url, sibling_revocations_url};
-use super::{install_root, BrowserPackFetcher, ReinstallPolicy, UpdateConfig, UpdateError};
+use super::{install_root, ReinstallPolicy, UpdateConfig, UpdateError};
 
 /// What one completed check decided.
 ///
@@ -154,17 +154,13 @@ pub(crate) async fn check_update_with(
     let staged = update::stage(&artifact, &manifest_of(&document), pubkey, install)
         .map_err(UpdateError::Stage)?;
 
-    // Option B: the exe/json swap cannot create a browser. Only a device whose pinned pack is
-    // absent or wrong downloads it, verifies the pinned size + sha256, and swaps it in atomically.
-    // A failure is reported, never hidden, and never makes the staged exe/install a lie.
+    // Option B: the exe/json swap cannot create a browser, and the runtime never downloads the
+    // managed pack. The release installer bundles it under `<install>/browser/current`; this check
+    // verifies the pinned size + sha256 and reports `Present` or an actionable `Missing`. A failure
+    // is reported, never hidden, and never makes the staged exe/install a lie.
     if cfg.deliver_browser_pack {
         let pin = update::BrowserPackPin::default();
-        let fetcher = BrowserPackFetcher::new(cfg)?;
-        let state = update::ensure_browser_pack(install, pin, move |pin| {
-            let fetcher = fetcher.clone();
-            async move { fetcher.fetch(pin).await }
-        })
-        .await;
+        let state = update::verify_browser_pack(install, &pin);
         eprintln!("summrise-device: managed browser pack: {state:?}");
     }
 

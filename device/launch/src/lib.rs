@@ -65,9 +65,7 @@ pub use pointer::{
 pub use probe::{
     copy_probe_data, is_running_app_file, probe_candidate, CandidateHost, RUNNING_APP_FILES,
 };
-pub use repair_task::{
-    ensure as ensure_repair_task, Outcome as RepairTaskOutcome, ToolRun as RepairTaskToolRun,
-};
+pub use repair_task::{ensure as ensure_repair_task, Outcome as RepairTaskOutcome};
 pub use rollback::{roll_back_pointer, PointerRollback, StartWatch};
 pub use self_check::{inspect, Check, Report};
 pub use swap::{

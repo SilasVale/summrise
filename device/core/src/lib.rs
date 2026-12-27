@@ -16,7 +16,6 @@ pub mod mesh;
 pub mod plugins;
 pub mod receipt;
 pub mod registry;
-pub mod repair_task;
 pub mod session;
 pub mod state;
 pub mod task;

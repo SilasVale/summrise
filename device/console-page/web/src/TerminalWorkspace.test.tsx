@@ -171,6 +171,9 @@ beforeEach(() => {
   TestTerminalSource.instances = [];
   callToolMock.mockReset();
   callToolMock.mockImplementation(async (_grant, name) => {
+    if (name === "host.facts") {
+      return JSON.stringify({ os: { name: "Linux" }, terminal_shell: null });
+    }
     if (name === "terminal.create") {
       created += 1;
       return JSON.stringify({ id: `t${created}` });
@@ -401,6 +404,45 @@ describe("TerminalWorkspace tab names", () => {
     await waitFor(() =>
       expect(callToolMock).toHaveBeenCalledWith(GRANT, "terminal.create", { kind: "pty" })
     );
+  });
+
+  it("passes the machine's configured terminal shell as the pty's shell", async () => {
+    const shell = "C:\\Windows\\System32\\cmd.exe";
+    callToolMock.mockImplementation(async (_grant, name) => {
+      if (name === "host.facts") {
+        return JSON.stringify({ os: { name: "Windows" }, terminal_shell: shell });
+      }
+      if (name === "terminal.list") return JSON.stringify([]);
+      if (name === "terminal.create") return JSON.stringify({ id: "t1" });
+      if (name === "txn.begin") return JSON.stringify({ txn: "txn-test" });
+      if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
+      if (name === "terminal.read") return JSON.stringify({ data: "", cursor: 0 });
+      throw new Error(`the test did not expect a ${name} call`);
+    });
+    render(<TerminalWorkspace grant={GRANT} />);
+    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+    await waitFor(() =>
+      expect(callToolMock).toHaveBeenCalledWith(GRANT, "terminal.create", {
+        kind: "pty",
+        shell
+      })
+    );
+  });
+
+  it("shows the env-var next action when a Windows machine reports no terminal shell", async () => {
+    callToolMock.mockImplementation(async (_grant, name) => {
+      if (name === "host.facts") {
+        return JSON.stringify({ os: { name: "Windows" }, terminal_shell: null });
+      }
+      if (name === "terminal.list") return JSON.stringify([]);
+      throw new Error(`the test did not expect a ${name} call`);
+    });
+    render(<TerminalWorkspace grant={GRANT} />);
+    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+    const error = await screen.findByText(/no terminal shell is configured on this machine/);
+    expect(error).toHaveTextContent(/SUMMRISE_TERMINAL_SHELL/);
+    expect(error).toHaveClass("error");
+    expect(callToolMock.mock.calls.some(([, name]) => name === "terminal.create")).toBe(false);
   });
 
   it("says the machine is offline before it says anything about sessions", async () => {

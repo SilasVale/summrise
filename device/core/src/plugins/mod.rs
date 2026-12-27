@@ -33,8 +33,8 @@ mod tests {
       "namespace": "hello",
       "name": "Hello",
       "version": "0.1.0",
-      "description": "Two friendly tools, and the reference for writing a plugin.",
-      "command": ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "plugin.ps1"],
+      "description": "Two friendly tools, and a small native reference for writing a plugin.",
+      "command": ["./hello.exe"],
       "cwd": ".",
       "env": { "HELLO_GREETING": "hi" },
       "transport": "stdio"
@@ -62,19 +62,9 @@ mod tests {
         assert_eq!(manifest.version, "0.1.0");
         assert_eq!(
             manifest.description.as_deref(),
-            Some("Two friendly tools, and the reference for writing a plugin.")
+            Some("Two friendly tools, and a small native reference for writing a plugin.")
         );
-        assert_eq!(
-            manifest.command,
-            [
-                "powershell",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                "plugin.ps1"
-            ]
-        );
+        assert_eq!(manifest.command, ["./hello.exe"]);
         assert_eq!(manifest.cwd.as_deref(), Some("."));
         assert_eq!(manifest.env["HELLO_GREETING"], "hi");
         assert_eq!(manifest.transport.as_deref(), Some("stdio"));

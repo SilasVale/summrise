@@ -35,7 +35,9 @@ async fn a_plugin_tool_that_claims_both_hints_still_asks_for_destructive_consent
         .create(
             holder.clone(),
             None,
-            terminal::CreateTarget::Pty { shell: None },
+            terminal::CreateTarget::Pty {
+                shell: Some(if cfg!(windows) { "cmd.exe" } else { "bash" }),
+            },
             24,
             80,
         )

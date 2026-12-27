@@ -6,78 +6,70 @@
 
 use super::*;
 
-/// The shell a create runs: the caller's non-empty program, or the platform default.
+/// The environment variable an operator sets to name the Windows terminal shell.
 ///
-/// This is the single place the default is chosen, so the MCP surface can report the same shell the
-/// capability started instead of guessing at it.
-pub fn resolve_shell(shell: Option<&str>) -> String {
-    shell
-        .filter(|program| !program.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(default_shell)
+/// `terminal.create` never discovers a shell on Windows: a create without a caller `shell` uses
+/// this value, and with neither it refuses with [`PtyError::TerminalShellRequired`].
+pub const TERMINAL_SHELL_ENV: &str = "SUMMRISE_TERMINAL_SHELL";
+
+/// The shell a create runs: the caller's non-empty program, or the platform's configured default.
+///
+/// This is the single place the default is chosen, so the MCP surface can report the same shell
+/// the capability started instead of guessing at it. On Windows the default is the operator's
+/// [`TERMINAL_SHELL_ENV`]; with no caller shell and no configured value the create is refused. On
+/// Unix the conventional `bash` remains the default and the configured value is not used for a
+/// caller that names no shell.
+pub fn resolve_shell(shell: Option<&str>) -> Result<String, PtyError> {
+    match shell.filter(|program| !program.is_empty()) {
+        Some(program) => Ok(program.to_owned()),
+        None => default_shell(),
+    }
 }
 
-/// The shell a create starts when the client names none.
+/// The pure decision behind [`resolve_shell`], with the configured value supplied by the caller so
+/// the rule is testable without changing the process environment.
 ///
-/// `pwsh` is the only shell the old agent supports on Windows (Windows PowerShell 5.1's PSReadLine
-/// re-echoes console input and draws continuation prompts); on Unix the conventional `bash`. The MCP
-/// surface calls this so the shell it reports is exactly the shell the capability started.
-pub fn default_shell() -> String {
+/// A caller-named non-empty `shell` always wins. On Windows, a missing or empty caller shell falls
+/// back to a non-empty configured value and otherwise refuses; no shell is discovered from `PATH`.
+/// On Unix the default stays `bash`.
+pub fn resolve_shell_with(
+    shell: Option<&str>,
+    configured: Option<&str>,
+) -> Result<String, PtyError> {
+    if let Some(program) = shell.filter(|program| !program.is_empty()) {
+        return Ok(program.to_owned());
+    }
     #[cfg(windows)]
     {
-        // `pwsh` first, because it is the better terminal. But a Windows device without PowerShell 7
-        // is a device that cannot open a terminal at all, which the canary proved: `terminal.create`
-        // answered "cannot start pwsh ... (os error 2)". Windows PowerShell 5.1 re-echoes input and
-        // draws continuation prompts, and `cmd.exe` is worse still — a bad terminal beats no
-        // terminal, and the MCP surface reports the shell it actually started, so the client is
-        // never guessing.
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let directories: Vec<std::path::PathBuf> = std::env::split_paths(&path).collect();
-        let extensions = [".exe", ".cmd", ".bat", ""];
-        for candidate in ["pwsh.exe", "pwsh", "powershell.exe", "cmd.exe"] {
-            if find_program(candidate, &directories, &extensions).is_some() {
-                return candidate.to_owned();
-            }
+        if let Some(program) = configured.filter(|program| !program.is_empty()) {
+            return Ok(program.to_owned());
         }
-        "cmd.exe".to_owned()
+        Err(PtyError::TerminalShellRequired)
     }
     #[cfg(not(windows))]
     {
-        "bash".to_owned()
+        let _ = configured;
+        Ok("bash".to_owned())
     }
 }
 
-/// The first `directories/<name><extension>` that is a file.
+/// The shell a create starts when the client names none and the platform requires one.
 ///
-/// Compiled on Windows (where the shell fallback uses it) and in tests (where the rule is tested);
-/// a Unix release has no fallback to make.
+/// On Unix this is `bash`; on Windows it is the operator's [`TERMINAL_SHELL_ENV`], or the refusal
+/// when that is unset or empty. The MCP surface calls this so the shell it reports is exactly the
+/// shell the capability started.
+pub fn default_shell() -> Result<String, PtyError> {
+    resolve_shell_with(None, std::env::var(TERMINAL_SHELL_ENV).ok().as_deref())
+}
+
+/// The operator-configured terminal shell, or `None` when [`TERMINAL_SHELL_ENV`] is unset or empty.
 ///
-/// A pure function so the fallback rule is testable without a machine that happens to have (or lack)
-/// a given shell: the caller supplies the directories and the extension list.
-#[cfg(any(windows, test))]
-pub fn find_program(
-    name: &str,
-    directories: &[std::path::PathBuf],
-    extensions: &[&str],
-) -> Option<std::path::PathBuf> {
-    if name.contains(std::path::MAIN_SEPARATOR) {
-        let direct = std::path::PathBuf::from(name);
-        return direct.is_file().then_some(direct);
-    }
-    for directory in directories {
-        for extension in extensions {
-            // A name that already carries the extension is not given a second one.
-            let file = if extension.is_empty() || name.ends_with(extension) {
-                directory.join(name)
-            } else {
-                directory.join(format!("{name}{extension}"))
-            };
-            if file.is_file() {
-                return Some(file);
-            }
-        }
-    }
-    None
+/// This is the fact `host.facts` publishes as `terminal_shell`; the page passes it as the `shell`
+/// of a `pty` create.
+pub fn configured_shell() -> Option<String> {
+    std::env::var(TERMINAL_SHELL_ENV)
+        .ok()
+        .filter(|program| !program.is_empty())
 }
 
 /// The device's wall clock, in Unix milliseconds.
@@ -113,50 +105,105 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_empty_shell_names_the_platform_default() {
-        // A pure test: the default program is the platform's, and spawning it would only add an
-        // environment assumption (a runner without `bash`) to a rule about argument resolution.
-        assert_eq!(resolve_shell(None), default_shell());
-        assert_eq!(resolve_shell(Some("")), default_shell());
-        assert_eq!(resolve_shell(Some("/bin/sh")), "/bin/sh");
+    fn a_caller_named_shell_always_wins() {
+        assert_eq!(
+            resolve_shell_with(Some("/bin/sh"), None).expect("the caller's shell wins"),
+            "/bin/sh"
+        );
+        assert_eq!(
+            resolve_shell_with(Some("powershell.exe"), Some("cmd.exe"))
+                .expect("the caller's shell wins over the configured value"),
+            "powershell.exe"
+        );
     }
 
     #[test]
-    fn the_shell_fallback_finds_the_first_candidate_that_exists() {
-        let root = std::env::temp_dir().join(format!("summrise-shell-{}", std::process::id()));
-        let first = root.join("first");
-        let second = root.join("second");
-        std::fs::create_dir_all(&first).expect("first");
-        std::fs::create_dir_all(&second).expect("second");
-        std::fs::write(second.join("powershell.exe"), b"stub").expect("stub");
-        let directories = [first.clone(), second.clone()];
-
+    #[cfg(not(windows))]
+    fn the_unix_default_is_bash_and_ignores_the_configured_value() {
         assert_eq!(
-            find_program("powershell.exe", &directories, &[".exe", ""]),
-            Some(second.join("powershell.exe")),
-            "a shell that exists in a later directory is found"
+            resolve_shell_with(None, None).expect("unix has a default"),
+            "bash"
         );
         assert_eq!(
-            find_program("pwsh.exe", &directories, &[".exe", ""]),
-            None,
-            "a shell that exists nowhere is not invented"
+            resolve_shell_with(None, Some("cmd.exe")).expect("unix keeps its default"),
+            "bash"
         );
-
-        // A name that already carries its extension is not given a second one.
         assert_eq!(
-            find_program("powershell.exe", &directories, &[".exe"]),
-            Some(second.join("powershell.exe"))
+            resolve_shell_with(Some(""), None).expect("an empty caller shell uses the default"),
+            "bash"
         );
+    }
 
-        // A path is checked as given, not searched for.
-        assert_eq!(
-            find_program(
-                &second.join("powershell.exe").to_string_lossy(),
-                &[],
-                &[".exe"]
+    #[test]
+    #[cfg(windows)]
+    fn a_windows_shell_comes_only_from_the_caller_or_the_operator_env() {
+        let missing = resolve_shell_with(None, None).expect_err("no implicit Windows shell");
+        assert!(matches!(missing, PtyError::TerminalShellRequired));
+        let sentence = missing.to_string();
+        assert!(
+            sentence.contains("terminal_shell_required")
+                && sentence.contains("`shell`")
+                && sentence.contains(TERMINAL_SHELL_ENV),
+            "the refusal names the error, the field and the env var: {sentence}"
+        );
+        assert!(
+            matches!(
+                resolve_shell_with(Some(""), Some("")),
+                Err(PtyError::TerminalShellRequired)
             ),
-            Some(second.join("powershell.exe"))
+            "empty caller and configured values are both absent"
         );
-        std::fs::remove_dir_all(&root).expect("cleanup");
+        assert_eq!(
+            resolve_shell_with(None, Some("C:\\Windows\\System32\\cmd.exe"))
+                .expect("the configured shell is used"),
+            "C:\\Windows\\System32\\cmd.exe"
+        );
+        assert_eq!(
+            resolve_shell_with(None, Some("powershell.exe"))
+                .expect("any explicit shell is allowed"),
+            "powershell.exe"
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn resolve_shell_reads_the_operator_env_and_needs_a_non_empty_value() {
+        let previous = std::env::var_os(TERMINAL_SHELL_ENV);
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => std::env::set_var(TERMINAL_SHELL_ENV, value),
+                    None => std::env::remove_var(TERMINAL_SHELL_ENV),
+                }
+            }
+        }
+        let _restore = Restore(previous);
+
+        std::env::remove_var(TERMINAL_SHELL_ENV);
+        assert!(matches!(
+            resolve_shell(None),
+            Err(PtyError::TerminalShellRequired)
+        ));
+        assert!(matches!(
+            resolve_shell(Some("")),
+            Err(PtyError::TerminalShellRequired)
+        ));
+
+        std::env::set_var(TERMINAL_SHELL_ENV, "");
+        assert!(matches!(
+            resolve_shell(None),
+            Err(PtyError::TerminalShellRequired)
+        ));
+
+        std::env::set_var(TERMINAL_SHELL_ENV, "powershell.exe");
+        assert_eq!(
+            resolve_shell(None).expect("the configured shell starts"),
+            "powershell.exe"
+        );
+        assert_eq!(
+            resolve_shell(Some("cmd.exe")).expect("the caller's shell wins"),
+            "cmd.exe"
+        );
     }
 }

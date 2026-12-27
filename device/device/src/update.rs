@@ -37,7 +37,7 @@ use std::io::{self, Write};
 #[cfg(test)]
 use std::path::Path;
 #[cfg(test)]
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[cfg(test)]
 use summrise_core::manifest::Manifest;

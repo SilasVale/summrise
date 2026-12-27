@@ -574,15 +574,20 @@ fn assert_local_data_is_closed(data: &Path, events_expected: bool) {
             "unexpected file under the local data dir: {file} (all: {files:?})"
         );
     }
+    // Every boot writes one `browser_pack.delivery` row (the managed pack is verified at start),
+    // so events.jsonl exists either way; the audit rows distinguish a call from a plain boot.
     if events_expected {
         assert!(
-            files.iter().any(|file| file == "events.jsonl"),
+            event_rows(data)
+                .iter()
+                .any(|row| row["event"] == "begin" || row["event"] == "end"),
             "the local MCP call wrote its own target audit to events.jsonl: {files:?}"
         );
     } else {
         assert!(
-            !files.iter().any(|file| file == "events.jsonl"),
-            "a plain local boot with no MCP call writes no events.jsonl: {files:?}"
+            audit_rows(data).is_empty(),
+            "a plain local boot with no MCP call writes no audit row: {:?}",
+            event_rows(data)
         );
     }
     for required in [
@@ -630,6 +635,18 @@ fn event_rows(data: &Path) -> Vec<Value> {
     text.lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| serde_json::from_str(line).expect("an events.jsonl line is JSON"))
+        .collect()
+}
+
+/// The rows other than the boot's managed-browser-pack verification event.
+///
+/// Every service start records one `browser_pack.delivery` row (`serve/startup.rs`), so a plain
+/// boot writes `events.jsonl` even before any MCP call. The audit assertions below count only the
+/// call rows; closed routes and refusals must still write no `begin`/`end` or ingress row.
+fn audit_rows(data: &Path) -> Vec<Value> {
+    event_rows(data)
+        .into_iter()
+        .filter(|row| row["event"] != "browser_pack.delivery")
         .collect()
 }
 
@@ -994,11 +1011,12 @@ async fn the_local_entry_refuses_every_hub_control_fleet_and_forward_route() {
     // unjoined its closed answer is 503 `not_joined` — no token validation, no dial, no fleet.
     assert_local_mcp_all_gateway(&http, &base, &other).await;
 
-    // The closed table and gateway probes changed nothing: no events/audit row, no
-    // control/token/session store.
+    // The closed table and gateway probes changed nothing: no events/audit row (events.jsonl holds
+    // only the boot's browser-pack verification row), no control/token/session store.
     assert!(
-        !data.join("events.jsonl").exists(),
-        "the closed-route probes write no audit row"
+        audit_rows(&data).is_empty(),
+        "the closed-route probes write no audit row: {:?}",
+        event_rows(&data)
     );
     assert_no_entry_route_rows(&data, "closed table");
     assert_local_data_is_closed(&data, false);
@@ -1023,7 +1041,11 @@ async fn the_local_entry_refuses_every_hub_control_fleet_and_forward_route() {
         json!({"error": "unauthorized"}),
         "the local token gate's closed 401"
     );
-    assert!(!data.join("events.jsonl").exists());
+    assert!(
+        audit_rows(&data).is_empty(),
+        "the refused /mcp probe writes no audit row: {:?}",
+        event_rows(&data)
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

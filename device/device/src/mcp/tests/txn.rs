@@ -1125,7 +1125,9 @@ async fn a_denied_call_still_counts_against_its_transaction() {
                 token_id: Some("tok-denied".to_owned()),
             },
             None,
-            terminal::CreateTarget::Pty { shell: None },
+            terminal::CreateTarget::Pty {
+                shell: Some(if cfg!(windows) { "cmd.exe" } else { "bash" }),
+            },
             24,
             80,
         )

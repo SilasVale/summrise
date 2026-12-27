@@ -40,36 +40,23 @@ pub(crate) async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>
     }
     // POST-SWAP PACK GUARANTEE: a check at staging can observe `Present` while the pack is moved
     // away before the launcher swaps the binary. This start — the first one under the new version —
-    // re-verifies the pinned pack once, unconditionally. An intact pack is a sha match with no
-    // download; a missing pack is re-fetched from the pin. Either way the outcome is appended to
-    // events.jsonl, so the swap's delivery decision is auditable even when stderr is not kept.
-    // Spawned like the start check: a slow mirror must not hold up serving.
-    let pack_cfg = crate::updater::UpdateConfig {
-        deliver_browser_pack: true,
-        ..crate::updater::UpdateConfig::default()
-    };
-    match crate::updater::BrowserPackFetcher::new(&pack_cfg) {
-        Ok(fetcher) => {
-            let install = config.install.clone();
-            let data = config.data.clone();
-            let version = release.version.clone();
-            drop(tokio::spawn(async move {
-                let _state = crate::update::ensure_browser_pack_audited(
-                    &install,
-                    &data,
-                    &version,
-                    crate::update::BrowserPackPin::default(),
-                    move |pin| {
-                        let fetcher = fetcher.clone();
-                        async move { fetcher.fetch(pin).await }
-                    },
-                )
-                .await;
-            }));
-        }
-        Err(error) => {
-            eprintln!("summrise-device: cannot build the managed browser pack fetcher: {error}")
-        }
+    // re-verifies the pinned pack once, unconditionally. The release installer bundles the pack; the
+    // runtime never downloads it from a third party. The outcome is appended to events.jsonl, so the
+    // swap's delivery decision is auditable even when stderr is not kept. Spawned like the start
+    // check: a slow disk must not hold up serving.
+    {
+        let install = config.install.clone();
+        let data = config.data.clone();
+        let version = release.version.clone();
+        drop(tokio::spawn(async move {
+            let _state = crate::update::verify_browser_pack_audited(
+                &install,
+                &data,
+                &version,
+                crate::update::BrowserPackPin::default(),
+            )
+            .await;
+        }));
     }
     // **THE ONE PROCESS A CHANNEL UPDATE REPLACES REPAIRS THE TASK.** The launcher is stable and is
     // written only by an installer, so an old installer's split-command registration survives a
@@ -77,7 +64,7 @@ pub(crate) async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>
     // action is not the quoted `repair.cmd` is re-registered with the installer's five-minute
     // trigger (the launcher applies the same decision at boot and after an apply). Best effort —
     // the device serves whether or not the machine lets it rewrite the task.
-    crate::repair_task::ensure(&config.install);
+    crate::repair_task::ensure(&config.install, &config.data, config.port);
     // C1: a fresh install has no `<data>/workspace`, and no earlier step creates it. The files
     // capability's root is the device's own directory, created here before anything can call it;
     // otherwise every `files.*` call on a new device is `NotFound` with no MCP tool to fix it.
@@ -1090,16 +1077,16 @@ mod tests {
             .expect("the pack block ends before the repair-task step");
         let block = &after[..end];
         assert!(
-            block.contains("deliver_browser_pack: true"),
-            "the start path must build its fetcher with delivery enabled: {block}"
-        );
-        assert!(
-            block.contains("update::ensure_browser_pack_audited("),
+            block.contains("update::verify_browser_pack_audited("),
             "the start path must re-audit the pack after the swap: {block}"
         );
         assert!(
             block.contains("BrowserPackPin::default()"),
             "the start path must pass the production pin, not a synthetic one: {block}"
+        );
+        assert!(
+            !block.contains("BrowserPackFetcher") && !block.contains(".fetch("),
+            "the start path must not build a runtime pack downloader: {block}"
         );
     }
 

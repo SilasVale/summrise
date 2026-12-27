@@ -804,7 +804,7 @@ case "$1" in
   xwin)
     printf 'cargo:xwin\n' >> "$FIXTURE_CALLS"
     mkdir -p target/fixture/release
-    for name in launch device helper; do
+    for name in launch device helper ops ops-bootstrap; do
       printf 'MZ fixture %s exe' "$name" > "target/fixture/release/summrise-$name.exe"
     done
     ;;
@@ -818,9 +818,21 @@ esac
                 r#"#!/usr/bin/env bash
 set -euo pipefail
 printf 'nsis:build\n' >> "$FIXTURE_CALLS"
+source=""
 for arg; do
-  case "$arg" in -DVERSION=*) version="${arg#*=}" ;; -DCHANNEL=*) channel="${arg#*=}" ;; esac
+  case "$arg" in
+    -DVERSION=*) version="${arg#*=}" ;;
+    -DCHANNEL=*) channel="${arg#*=}" ;;
+    -DSOURCE=*) source="${arg#*=}" ;;
+  esac
 done
+# The publisher assembles the NSIS SOURCE with the four payload exes and NO migration-only
+# bootstrap; a missing ops runner would fail the real makensis by name.
+for required in summrise-launch.exe summrise-device.exe summrise-helper.exe summrise-ops.exe; do
+  [[ -f "$source/$required" ]] || { echo "makensis fixture: missing $required in $source" >&2; exit 1; }
+done
+[[ ! -e "$source/summrise-ops-bootstrap.exe" ]] || { echo "makensis fixture: bootstrap must not be bundled" >&2; exit 1; }
+printf 'nsis:ops-source\n' >> "$FIXTURE_CALLS"
 printf 'fixture unsigned setup' > "SummriseSetup-$version-$channel.exe"
 "#,
             );
@@ -991,10 +1003,11 @@ fn publisher_stages_the_complete_22_asset_bundle_and_signs_every_sidecar() {
     let stdout = text(&out);
     assert!(stdout.contains("staged 22 assets"), "{stdout}");
     assert!(stdout.contains("trusted publisher-signed"), "{stdout}");
-    // Build boundaries: the Electron build is replaced by the labelled fixture source; launch and
-    // device are xwin-built, hub/broker/relay are native Linux builds, and NSIS builds the setup.
+    // Build boundaries: the Electron build is replaced by the labelled fixture source; launch,
+    // device and ops are xwin-built, hub/broker/relay are native Linux builds, and NSIS builds the
+    // setup.
     let calls = fs::read_to_string(fixture.dir.join("calls")).unwrap();
-    for expected in ["cargo:build", "cargo:xwin", "nsis:build"] {
+    for expected in ["cargo:build", "cargo:xwin", "nsis:ops-source", "nsis:build"] {
         assert!(
             calls.contains(expected),
             "missing {expected} in calls:\n{calls}"
@@ -1072,6 +1085,28 @@ fn publisher_stages_the_complete_22_asset_bundle_and_signs_every_sidecar() {
             .unwrap()
             .len()
             > 0
+    );
+    // The publisher builds, signs and copies the installer's ops runner into the NSIS SOURCE; the
+    // migration-only bootstrap bin is emitted by the same cargo package but never signed/bundled.
+    let ops = fs::read(
+        fixture
+            .dir
+            .join("device/target/fixture/release/summrise-ops.exe"),
+    )
+    .unwrap();
+    assert!(
+        ops.ends_with(b"+authenticode-fixture"),
+        "the publisher signs summrise-ops.exe before makensis copies it into the Setup"
+    );
+    let bootstrap = fs::read(
+        fixture
+            .dir
+            .join("device/target/fixture/release/summrise-ops-bootstrap.exe"),
+    )
+    .unwrap();
+    assert_eq!(
+        bootstrap, b"MZ fixture ops-bootstrap exe",
+        "the migration-only bootstrap is not signed or bundled by the publisher"
     );
 }
 

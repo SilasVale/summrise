@@ -668,7 +668,9 @@ async fn a_granted_destructive_call_asks_before_it_runs() {
         .create(
             grant_holder.clone(),
             None,
-            terminal::CreateTarget::Pty { shell: None },
+            terminal::CreateTarget::Pty {
+                shell: Some(if cfg!(windows) { "cmd.exe" } else { "bash" }),
+            },
             24,
             80,
         )
@@ -761,7 +763,9 @@ async fn a_grant_that_consents_runs_the_destructive_call() {
         .create(
             grant_holder.clone(),
             None,
-            terminal::CreateTarget::Pty { shell: None },
+            terminal::CreateTarget::Pty {
+                shell: Some(if cfg!(windows) { "cmd.exe" } else { "bash" }),
+            },
             24,
             80,
         )

@@ -131,6 +131,13 @@ export type HostFacts = {
     next_run_ms?: number;
   };
   /**
+   * The shell configured on the machine for local terminals (`SUMMRISE_TERMINAL_SHELL`), or null
+   * when unset. Absent on a device older than this fact. The page passes a non-null value as
+   * `terminal.create`'s `shell`; a Windows device that answers null needs that configuration
+   * before a pty can open.
+   */
+  terminal_shell?: string | null;
+  /**
    * This app's own boot journal, newest first and bounded by the device (ten). The newest entry is
    * the moment the running process started, which is what an updater's answer must follow to belong
    * to this process. Absent on a device that predates the journal, so a page cannot invent a start.

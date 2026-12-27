@@ -7,13 +7,15 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use super::lock;
+use super::process::ProcessTree;
 
 /// The one place a child stays reachable from outside its worker. `exec_with_key` puts the
-/// `(pid, Child)` in before the worker starts; the worker borrows it through this lock for each
-/// child operation, and a shutdown drain can kill and reap the same group without owning the
-/// worker. Whoever holds the lock owns the next child operation, so no two threads wait on one
-/// `Child` at the same time.
-pub(super) type ChildSlot = Arc<Mutex<Option<(u32, Child)>>>;
+/// `(pid, Child, ProcessTree)` in before the worker starts; the worker borrows it through this
+/// lock for each child operation, and a shutdown drain can kill and reap the same tree without
+/// owning the worker. Whoever holds the lock owns the next child operation, so no two threads wait
+/// on one `Child` at the same time. The tree handle is what turns a kill on Windows into a Job
+/// Object termination (`TerminateJobObject`) instead of a `taskkill` process.
+pub(super) type ChildSlot = Arc<Mutex<Option<(u32, Child, ProcessTree)>>>;
 
 /// The device's bounded set of `wait: false` worker threads. A clone shares the one slot map, so
 /// the worker that finished and the shutdown drain see the same registrations.

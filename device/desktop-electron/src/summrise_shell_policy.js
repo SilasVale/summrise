@@ -90,29 +90,6 @@ function authorization(token) {
 exports.authorization = authorization;
 
 /**
- * @param {boolean} enabled
- * @param {boolean} exists
- * @returns {string}
- */
-function autoLaunchPlan(enabled, exists) {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.autoLaunchPlan(retptr, enabled, exists);
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        deferred1_0 = r0;
-        deferred1_1 = r1;
-        return getStringFromWasm0(r0, r1);
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-        wasm.__wbindgen_export4(deferred1_0, deferred1_1, 1);
-    }
-}
-exports.autoLaunchPlan = autoLaunchPlan;
-
-/**
  * @param {number} now_ms
  * @returns {string}
  */
@@ -719,104 +696,6 @@ function resolveDshPort(env) {
 exports.resolveDshPort = resolveDshPort;
 
 /**
- * THE ARGUMENT LIST WITH THE DOCUMENTED QUOTING TRAP IN IT — the `/tr` value carries its own inner
- * quotes, because `schtasks` re-parses it as a command line.
- * @param {string} task
- * @param {string} script
- * @returns {string[]}
- */
-function schtasksCreateArgs(task, script) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.schtasksCreateArgs(retptr, addHeapObject(task), addHeapObject(script));
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        var v1 = getArrayJsValueFromWasm0(r0, r1);
-        wasm.__wbindgen_export4(r0, r1 * 4, 4);
-        return v1;
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
-}
-exports.schtasksCreateArgs = schtasksCreateArgs;
-
-/**
- * @param {string} task
- * @returns {string[]}
- */
-function schtasksDeleteArgs(task) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.schtasksDeleteArgs(retptr, addHeapObject(task));
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        var v1 = getArrayJsValueFromWasm0(r0, r1);
-        wasm.__wbindgen_export4(r0, r1 * 4, 4);
-        return v1;
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
-}
-exports.schtasksDeleteArgs = schtasksDeleteArgs;
-
-/**
- * @param {string} task
- * @returns {string[]}
- */
-function schtasksEndArgs(task) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.schtasksEndArgs(retptr, addHeapObject(task));
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        var v1 = getArrayJsValueFromWasm0(r0, r1);
-        wasm.__wbindgen_export4(r0, r1 * 4, 4);
-        return v1;
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
-}
-exports.schtasksEndArgs = schtasksEndArgs;
-
-/**
- * @param {string} task
- * @returns {string[]}
- */
-function schtasksQueryArgs(task) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.schtasksQueryArgs(retptr, addHeapObject(task));
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        var v1 = getArrayJsValueFromWasm0(r0, r1);
-        wasm.__wbindgen_export4(r0, r1 * 4, 4);
-        return v1;
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
-}
-exports.schtasksQueryArgs = schtasksQueryArgs;
-
-/**
- * @param {string} task
- * @returns {string[]}
- */
-function schtasksRunArgs(task) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.schtasksRunArgs(retptr, addHeapObject(task));
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        var v1 = getArrayJsValueFromWasm0(r0, r1);
-        wasm.__wbindgen_export4(r0, r1 * 4, 4);
-        return v1;
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
-}
-exports.schtasksRunArgs = schtasksRunArgs;
-
-/**
  * @returns {string}
  */
 function shellConstants() {
@@ -996,41 +875,6 @@ function viewVisible(want_visible, live_contents) {
 exports.viewVisible = viewVisible;
 
 /**
- * @param {boolean} ok
- * @param {string | null} [error]
- * @returns {string}
- */
-function watchdogLog(ok, error) {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.watchdogLog(retptr, ok, isLikeNone(error) ? 0 : addHeapObject(error));
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        deferred1_0 = r0;
-        deferred1_1 = r1;
-        return getStringFromWasm0(r0, r1);
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-        wasm.__wbindgen_export4(deferred1_0, deferred1_1, 1);
-    }
-}
-exports.watchdogLog = watchdogLog;
-
-/**
- * @param {number} misses
- * @param {number} last_start_at
- * @param {number} now
- * @returns {boolean}
- */
-function watchdogShouldStart(misses, last_start_at, now) {
-    const ret = wasm.watchdogShouldStart(misses, last_start_at, now);
-    return ret !== 0;
-}
-exports.watchdogShouldStart = watchdogShouldStart;
-
-/**
  * @returns {string}
  */
 function windowIconName() {
@@ -1145,16 +989,6 @@ function dropObject(idx) {
     if (idx < 1028) return;
     heap[idx] = heap_next;
     heap_next = idx;
-}
-
-function getArrayJsValueFromWasm0(ptr, len) {
-    ptr = ptr >>> 0;
-    const mem = getDataViewMemory0();
-    const result = [];
-    for (let i = ptr; i < ptr + 4 * len; i += 4) {
-        result.push(takeObject(mem.getUint32(i, true)));
-    }
-    return result;
 }
 
 function getArrayU16FromWasm0(ptr, len) {

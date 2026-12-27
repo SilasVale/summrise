@@ -37,6 +37,13 @@ pub fn facts(data: &std::path::Path) -> serde_json::Value {
     if let Some(task) = crate::repair_task::facts() {
         document["repair_task"] = task;
     }
+    // The shell the operator configured for local terminals (`SUMMRISE_TERMINAL_SHELL`), or null
+    // when unset. The page passes a non-null value as `terminal.create`'s `shell`; on Windows a
+    // null value means a pty create needs that configuration before it can open.
+    document["terminal_shell"] = match crate::capabilities::terminal::configured_shell() {
+        Some(shell) => serde_json::Value::String(shell),
+        None => serde_json::Value::Null,
+    };
     /* **THE INSTALL ROOT IS NOT THE EXECUTABLE'S DIRECTORY ON A VERSIONED INSTALL (measured 2026-11-10).**
     Every machine this product ships runs `<install>/versions/<name>/summrise-device.exe`, so
     `current_exe().parent()` is `…/versions/0.3.292` — and the four facts that join the install root

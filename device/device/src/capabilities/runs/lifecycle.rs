@@ -18,8 +18,9 @@ use super::executor::{AcceptDecision, StartedRun};
 use super::types::{ExecRequest, ExecResult, Record};
 use super::worker::ChildSlot;
 use super::{
-    configure_process_group, elapsed_ms, join_capture, kill_and_reap, lock, now_ms, platform_shell,
-    preview_of, record_event, spawn_capture, validate, LiveSink, Runs, RunsError, POLL_INTERVAL_MS,
+    elapsed_ms, join_capture, kill_and_reap, lock, now_ms, platform_shell, preview_of,
+    record_event, spawn_capture, spawn_in_tree, validate, LiveSink, Runs, RunsError,
+    POLL_INTERVAL_MS,
 };
 use crate::runs_live::text::decode_all;
 
@@ -117,11 +118,10 @@ impl Runs {
         for (name, value) in &request.env {
             command.env(name, value);
         }
-        configure_process_group(&mut command);
 
         let started = Instant::now();
-        let mut child = match command.spawn() {
-            Ok(child) => child,
+        let (pid, mut child, tree) = match spawn_in_tree(&mut command) {
+            Ok(spawned) => spawned,
             Err(error) => {
                 // The reservation was made before the spawn so a duplicate could be refused
                 // before any side effect. It must not survive a failed spawn: a later status
@@ -134,7 +134,6 @@ impl Runs {
                 });
             }
         };
-        let pid = child.id();
         self.live.set_state(&id, RunState::Running);
 
         // Both pipes are drained on their own threads from the first byte: capping what is *kept*
@@ -166,7 +165,7 @@ impl Runs {
 
         // Keep the child reachable from the registry until it is reaped. Both the worker and a
         // shutdown drain borrow it through this one lock, so the drain can kill a live group.
-        let child: ChildSlot = Arc::new(Mutex::new(Some((pid, child))));
+        let child: ChildSlot = Arc::new(Mutex::new(Some((pid, child, tree))));
         let _ = lock(&self.children).insert(id.clone(), Arc::clone(&child));
 
         // Acceptance is recorded BEFORE the answer leaves this method. The ledger stores only a
@@ -248,7 +247,7 @@ impl Runs {
             let observed = {
                 let mut guard = lock(&child);
                 match guard.as_mut() {
-                    Some((_, child)) => child.try_wait(),
+                    Some((_, child, _)) => child.try_wait(),
                     // A drain already reaped the child: there is no local observation to make.
                     None => Ok(None),
                 }

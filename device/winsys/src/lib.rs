@@ -29,7 +29,7 @@ pub use host::{
     cpu_percent, host_facts, session_of_process, HostFacts, Session, Volume, CPU_SAMPLE_MS,
 };
 pub use job::{KillOnCloseJob, MemoryLimitedJob};
-pub use process::{processes, terminate, Process};
+pub use process::{processes, resume_suspended_process, terminate, Process};
 pub use screen::{
     attach_input_desktop, capture_primary_screen, current_thread_desktop_name, input_desktop_name,
     process_window_station_name, InputDesktop, Screen,

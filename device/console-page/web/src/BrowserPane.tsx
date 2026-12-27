@@ -35,9 +35,9 @@ const OFFLINE = "The machine is offline; its browser cannot be listed or opened 
  *
  * The device's launch probe words its failures differently: Chrome exited before the page endpoint
  * answered, or the endpoint did not answer in time. The console has no error code for either, so the
- * device's own sentence is matched. Any other refusal — no Chrome installed, a protocol or HTTP
- * error, the grant — keeps its own answer: "did not come up" would state a cause the answer does not
- * prove, and its fix is not this pane's Stop/Refresh pair.
+ * device's own sentence is matched. Any other refusal — a missing or invalid managed browser pack,
+ * a protocol or HTTP error, the grant — keeps its own answer: "did not come up" would state a cause
+ * the answer does not prove, and its fix is not this pane's Stop/Refresh pair.
  */
 const BROWSER_DOWN = "The machine's browser did not come up.";
 const PAGE_ENDPOINT_SILENT = "The machine's browser page endpoint did not answer.";

@@ -163,8 +163,14 @@ pub struct Screenshot {
 pub enum BrowserError {
     /// No browser is live, or an explicit Stop ended it. Reads must not relaunch it.
     Stopped,
-    /// Neither `SUMMRISE_CHROME` nor a conventional path names a Chrome executable.
+    /// No managed browser pack is installed under `<install>/browser/current`, and no explicit
+    /// `SUMMRISE_CHROME` / `SUMMRISE_BROWSER_PATH` executable is configured.
     ChromeNotFound,
+    /// The managed pack exists but does not match the pinned executable size/digest.
+    PackInvalid {
+        /// Why the pack did not verify.
+        reason: String,
+    },
     /// The executable exists but the process could not be started.
     Spawn {
         /// The executable that was tried.
@@ -292,7 +298,14 @@ impl fmt::Display for BrowserError {
             }
             BrowserError::ChromeNotFound => write!(
                 f,
-                "no Chrome, Chromium or Edge was found; install one or set SUMMRISE_CHROME to its executable"
+                "the managed browser pack is missing: no browser executable under \
+                 <install>/browser/current. The release installer bundles it, so reinstall \
+                 Summrise; for development, set SUMMRISE_CHROME to an explicit executable"
+            ),
+            BrowserError::PackInvalid { reason } => write!(
+                f,
+                "the managed browser pack does not match the pinned release: {reason}. \
+                 Reinstall Summrise; the installer bundles <install>/browser/current"
             ),
             BrowserError::Spawn { path, message } => {
                 write!(f, "cannot start {path}: {message}")

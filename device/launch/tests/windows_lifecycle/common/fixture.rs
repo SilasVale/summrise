@@ -88,14 +88,22 @@ impl Fixture {
     pub(crate) fn start_launcher(&mut self) {
         self.runs += 1;
         let (stdout, stderr) = self.log_files("launcher");
-        let child = Command::new(launcher_exe())
+        let mut command = Command::new(launcher_exe());
+        command
             .arg("run")
             .arg("--install")
             .arg(&self.install)
             .arg("--data")
             .arg(&self.data)
             .arg("--port")
-            .arg(self.port.to_string())
+            .arg(self.port.to_string());
+        // The product launches only its managed pack or an explicitly configured executable; it no
+        // longer discovers a system Chrome. The lane's browser section therefore hands the launcher
+        // the Chrome it verified (`resolved_chrome`, or `SUMMRISE_CHROME` when the caller set it).
+        if let Some(chrome) = resolved_chrome() {
+            command.env("SUMMRISE_CHROME", chrome);
+        }
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr))

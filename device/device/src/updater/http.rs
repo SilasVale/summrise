@@ -94,43 +94,6 @@ pub(super) fn build_client(cfg: &UpdateConfig) -> Result<Client, UpdateError> {
         .map_err(UpdateError::Http)
 }
 
-/// The pack host serves the pinned zip through a CDN on another host (`registry.npmmirror.com`
-/// → `cdn.npmmirror.com`). The release client's same-host rule would refuse that hop and turn a
-/// healthy pack into `Missing`; the pack's trust boundary is the pinned zip *digest*, verified
-/// before a single byte is unpacked, not the host that served it. A scheme change and a chain
-/// longer than the configured cap are still refused.
-fn pack_redirect_refusal(
-    previous: &[Url],
-    next: &Url,
-    max_redirects: u8,
-) -> Option<RedirectRefusal> {
-    if previous.len() > usize::from(max_redirects) {
-        return Some(RedirectRefusal::TooMany(max_redirects));
-    }
-    let origin = previous.first()?;
-    if next.scheme() != origin.scheme() {
-        return Some(RedirectRefusal::Scheme(next.scheme().to_owned()));
-    }
-    None
-}
-
-/// The pack client: same timeouts as the release client, but with the CDN redirect above.
-pub(super) fn build_pack_client(cfg: &UpdateConfig) -> Result<Client, UpdateError> {
-    let max_redirects = cfg.max_redirects;
-    let policy = Policy::custom(move |attempt| {
-        match pack_redirect_refusal(attempt.previous(), attempt.url(), max_redirects) {
-            Some(refusal) => attempt.error(refusal),
-            None => attempt.follow(),
-        }
-    });
-    Client::builder()
-        .connect_timeout(cfg.connect_timeout)
-        .timeout(cfg.total_timeout)
-        .redirect(policy)
-        .build()
-        .map_err(UpdateError::Http)
-}
-
 /// The redirect rule, separated from `reqwest` so it can be tested without a TLS server.
 ///
 /// `previous` is the chain so far and includes the URL the request started on; `next` is the
@@ -306,23 +269,6 @@ mod tests {
     use crate::update;
     use crate::update::fixtures::TEST_SEED;
 
-    #[test]
-    fn pack_redirects_follow_the_cdn_but_refuse_a_scheme_downgrade() {
-        let origin = Url::parse("https://registry.npmmirror.com/pack.zip").unwrap();
-        let cdn = Url::parse("https://cdn.npmmirror.com/binaries/pack.zip").unwrap();
-        assert!(pack_redirect_refusal(std::slice::from_ref(&origin), &cdn, 5).is_none());
-        let downgrade = Url::parse("http://cdn.npmmirror.com/binaries/pack.zip").unwrap();
-        assert!(matches!(
-            pack_redirect_refusal(std::slice::from_ref(&origin), &downgrade, 5),
-            Some(RedirectRefusal::Scheme(_))
-        ));
-        assert!(matches!(
-            pack_redirect_refusal(&[origin], &cdn, 0),
-            Some(RedirectRefusal::TooMany(0))
-        ));
-    }
-
-    /// The pack fetcher never guesses a URL: a malformed pin is refused before any request.
     async fn serve_document(document: ReleaseDocument) -> (String, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await

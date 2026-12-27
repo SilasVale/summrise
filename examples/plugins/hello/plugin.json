@@ -3,8 +3,8 @@
   "namespace": "hello",
   "name": "Hello",
   "version": "0.1.0",
-  "description": "Two friendly tools, and the reference for writing a plugin.",
-  "command": ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "plugin.ps1"],
+  "description": "Two friendly tools, and a small native reference for writing a plugin.",
+  "command": ["./hello.exe"],
   "cwd": ".",
   "env": { "HELLO_GREETING": "hi" }
 }

@@ -1,17 +1,21 @@
-//! The browser capability (design §4.5): headless Chrome, driven over CDP.
+//! The browser capability (design §4.5): headless Chromium, driven over CDP.
 //!
 //! **Why a hand-rolled CDP client.** The capability needs its verbs (list, open, navigate, evaluate,
-//! screenshot, close, shutdown) against a browser that is already installed on the device and on
-//! the CI runners. Playwright would add a Node runtime and a second browser download for a protocol that is
-//! JSON over one WebSocket; this module speaks that protocol directly with `tokio-tungstenite`, so
-//! the device remains one Rust process.
+//! screenshot, close, shutdown) against the browser the product ships. Playwright would add a Node
+//! runtime and a second browser download for a protocol that is JSON over one WebSocket; this
+//! module speaks that protocol directly with `tokio-tungstenite`, so the device remains one Rust
+//! process.
 //!
-//! Chocolatey Chrome and Chromium from the distribution both work: [`discover_chrome`] tries
-//! `SUMMRISE_CHROME`, then the conventional Linux and Windows paths. The capability chooses the
-//! debugger port itself — bind `127.0.0.1:0`, read the port, release the listener — starts Chrome
-//! `--headless=new --remote-debugging-port=<port>` with its own profile under
-//! `<data>/chrome-profile/<run>`, and probes `GET /json/version` until Chrome names its browser
-//! WebSocket endpoint, bounded by [`READINESS_TIMEOUT_MS`]. No `DevToolsActivePort` file is read or
+//! **The managed pack is the browser.** The release installer bundles the pinned
+//! `chrome-headless-shell` pack at `<install>/browser/current`; [`resolve_chrome`] launches that
+//! pack (verifying the pinned size/digest when it is the pinned executable) and nothing else. There
+//! is no discovery of installed Chrome/Edge and no fallback to one; a missing or mismatched pack is
+//! an actionable refusal. An explicitly configured executable (`SUMMRISE_CHROME` /
+//! `SUMMRISE_BROWSER_PATH`) remains only as the explicit test/development override and visible-mode
+//! configuration. The capability chooses the debugger port itself — bind `127.0.0.1:0`, read the
+//! port, release the listener — starts the browser with `--remote-debugging-port=<port>` with its
+//! own profile under `<data>/chrome-profile/<run>`, and probes `GET /json/version` until Chrome names
+//! its browser WebSocket endpoint, bounded by [`READINESS_TIMEOUT_MS`]. No `DevToolsActivePort` file is read or
 //! trusted: whether Chrome writes it, or when, is not part of this capability's contract. A port
 //! taken between choosing it and Chrome binding it makes Chrome exit (a bind failure); that attempt
 //! is retried with a new port and profile, at most [`MAX_LAUNCH_ATTEMPTS`] times.
@@ -98,9 +102,15 @@ use broker::BrokerSupervisor;
 pub use broker::{BrowseHealth, BrowseMode};
 use cast::{now_unix_ms, run_cast, CAST_WAIT_MS};
 use cdp::{commit_of, event_name, navigation_error, wait_for_ready_state, CdpClient, Commit};
+#[allow(unused_imports)] // re-export kept for the browser tests and the crate's public surface
 pub use chrome::discover_chrome;
+#[allow(unused_imports)] // the pure seam is exercised by the managed-pack tests
+pub(crate) use chrome::discover_chrome_with;
 #[cfg(test)]
-use chrome::{managed_chrome, CHROME_CANDIDATES};
+use chrome::managed_chrome;
+#[cfg(all(test, target_os = "linux"))]
+use chrome::test_chrome;
+pub(crate) use chrome::{configured_browser, resolve_chrome, resolve_chrome_with};
 use chrome::{profile_name, sweep_profiles};
 #[cfg(test)]
 use launch::{is_headless_shell, looks_like_bind_failure, visible_from, LaunchOutcome};

@@ -6,7 +6,7 @@
 //! one `ChromeProcess`, and drains on idle (60 s), hard lifetime (15 min), or `/shutdown`.
 
 use std::collections::VecDeque;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -77,7 +77,6 @@ use startup::AppState;
 pub use startup::run;
 
 const TOKEN_ENV: &str = "SUMMRISE_BROWSE_TOKEN";
-const ALLOW_SYSTEM_ENV: &str = "SUMMRISE_BROWSE_ALLOW_SYSTEM_BROWSER";
 const ALLOW_HOSTS_ENV: &str = "SUMMRISE_BROWSE_ALLOW_HOSTS";
 const TOKEN_HEADER: &str = "x-summrise-browse";
 const CAPABILITY_HEADER: &str = "x-summrise-browse-capability";

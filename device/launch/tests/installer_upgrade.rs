@@ -281,17 +281,17 @@ fn the_setup_starts_the_service_after_the_pointer_moves_and_requires_the_new_ver
         .find("--install-service --replace-baseline")
         .expect("the setup re-registers the service it stopped");
     let started = branch
-        .find("sc start: exit $0")
-        .expect("the setup starts the service after re-registering it");
+        .find("service ensure-running: exit $0")
+        .expect("the setup starts the service through the ops runner after re-registering it");
     let verified = branch[started..]
         .find("Call EnsureServiceRunning")
         .map(|offset| started + offset)
         .expect("the setup proves the service it started is RUNNING");
     let health = branch
-        .find("http://127.0.0.1:${PORT}/api/health")
-        .expect("the setup polls the health endpoint");
+        .find("http wait --url http://127.0.0.1:${PORT}/api/health")
+        .expect("the setup polls the health endpoint through the ops runner");
     let version = branch
-        .find(r#""$\"version$\":$\"${VERSION}$\"""#)
+        .find("--expect-version ${VERSION}")
         .expect("the poll requires the reported version to equal ${VERSION}");
     assert!(
         stop < flat,
@@ -310,8 +310,14 @@ fn the_setup_starts_the_service_after_the_pointer_moves_and_requires_the_new_ver
         "the health answer is matched against the setup's version"
     );
     assert!(
-        branch.contains("StrCpy $R5 30") && branch.contains("Sleep 1000"),
-        "the version poll is bounded"
+        branch.contains("StrCpy $R5 30000")
+            && branch.contains("StrCpy $R5 10000")
+            && branch.contains("--timeout-ms $R5"),
+        "the version poll is bounded (30 s upgrade / 10 s first install) and passes its timeout"
+    );
+    assert!(
+        !branch.contains("curl"),
+        "the health poll must not invoke curl.exe"
     );
 
     // A failed stop must put the service back rather than abort with it down.
@@ -400,14 +406,21 @@ fn the_installer_migrates_into_install_data_and_keeps_data_on_silent_uninstall()
 
     let repair_line = NSI
         .lines()
-        .find(|line| line.contains("FileWrite $9") && line.contains("--install-service"))
-        .expect("repair.cmd re-registers the service");
+        .find(|line| line.contains("nsExec::ExecToStack") && line.contains("repair register"))
+        .expect("the setup registers the repair task through the ops runner");
     assert!(
-        repair_line.contains("--migrate-from")
-            && repair_line.contains("${LEGACY_DATA_DIR}")
-            && repair_line.contains("${DATA_DIR}"),
-        "the repair task carries the migration flag so a repair during the upgrade cannot mint a \
-         fresh token in the new root before the legacy data moved: {repair_line}"
+        repair_line.contains("--install \"$INSTDIR\"")
+            && repair_line.contains("--data \"${DATA_DIR}\"")
+            && repair_line.contains("--port ${PORT}")
+            && repair_line.contains("--migrate-from \"${LEGACY_DATA_DIR}\"")
+            && repair_line.contains("--seed-sidecar \"$INSTDIR\\summrise-device.sidecar.json\""),
+        "repair register names the install root, the data root, the port, the migration source and \
+         the shipped sidecar: {repair_line}"
+    );
+    assert!(
+        !NSI.contains(r#"FileOpen $9 "$INSTDIR\repair.cmd" w"#)
+            && !NSI.contains("FileWrite $9 \"@echo off"),
+        "the installer no longer writes repair.cmd; the repair task runs the ops runner"
     );
 
     let install_service_line = NSI
@@ -430,7 +443,8 @@ fn the_installer_migrates_into_install_data_and_keeps_data_on_silent_uninstall()
         .count();
     assert_eq!(
         migrate_call_sites, 2,
-        "exactly two setup call sites pass --migrate-from: the repair task and install-service"
+        "the setup passes --migrate-from at exactly two call sites: the repair task and the \
+         launcher's install-service"
     );
 
     // The public pointer directory is pinned before the stop: SYSTEM/Administrators full, Users
@@ -447,13 +461,16 @@ fn the_installer_migrates_into_install_data_and_keeps_data_on_silent_uninstall()
     );
     let acl_command = NSI
         .lines()
-        .find(|line| line.contains("icacls.exe \"$APPDATA\\SummriseHelper\""))
-        .expect("the setup runs icacls on the public pointer directory");
+        .find(|line| {
+            line.contains("acl apply") && line.contains("--path \"$APPDATA\\SummriseHelper\"")
+        })
+        .expect(
+            "the setup applies the helper-pointers ACL profile to the public pointer directory",
+        );
     for part in [
-        "/inheritance:r",
-        "*S-1-5-18:(OI)(CI)(F)",
-        "*S-1-5-32-544:(OI)(CI)(F)",
-        "*S-1-5-32-545:(OI)(CI)(RX)",
+        "summrise-ops.exe",
+        "--path \"$APPDATA\\SummriseHelper\"",
+        "--profile helper-pointers",
     ] {
         assert!(
             acl_command.contains(part),
@@ -461,8 +478,9 @@ fn the_installer_migrates_into_install_data_and_keeps_data_on_silent_uninstall()
         );
     }
     assert!(
-        !acl_command.contains("/T"),
-        "the pointer ACL pins only the directory; /T on files strips their DACL: {acl_command}"
+        !acl_command.contains("icacls") && !acl_command.contains(" /T"),
+        "the pointer ACL goes through the ops profile, not icacls; the profile pins only the \
+         directory: {acl_command}"
     );
     let pointer_delete = NSI
         .find("Delete \"$APPDATA\\SummriseHelper\\device.port\"")
@@ -705,22 +723,32 @@ fn a_supervised_silent_setup_hands_the_stop_to_a_task_before_the_upgrade_or_stop
         "a first install has no SummriseLaunch to stop"
     );
     assert!(
-        relay.contains(r#"findstr /I "RUNNING""#),
-        "the hand-off is only for a service the stop would take down"
+        relay.contains(r#""$INSTDIR\summrise-ops.exe" service status --name ${SERVICE}"#)
+            && relay.contains(r#"$\"state$\":$\"running$\""#),
+        "the hand-off is only for a service the stop would take down, read from the runner's JSON"
     );
 
-    // The task runs the same executable with the silent marker. `\$\"` is what makes NSIS emit
-    // the `\"` schtasks needs; with a root that has a space the unquoted form stored `C:\Program`,
-    // and the over-quoted 0.3.289 form stored nothing at all.
+    // The task runs the same executable with the silent marker as separate argv tokens. The Task
+    // Scheduler API stores Path and Arguments apart, so a setup path with a space cannot be split
+    // at the first space the way the old schtasks `/tr` string was.
     assert!(relay.contains(
-        r#"schtasks /create /tn ${RELAY_TASK} /tr "\$\"$EXEDIR\$EXEFILE\$\"$R1" /sc onstart /ru SYSTEM /rl HIGHEST /f"#
+        r#""$INSTDIR\summrise-ops.exe" task register --name ${RELAY_TASK} --exe "$EXEDIR\$EXEFILE" --arg /S --arg /RELAYED --principal system --run-level highest --trigger onstart --replace"#
     ));
-    assert!(relay.contains(r#"StrCpy $R1 " /S /RELAYED""#));
+    assert!(
+        relay.contains("--arg /S --arg /RELAYED"),
+        "the relayed arguments are the two literal argv tokens"
+    );
     assert!(
         !relay.contains("/CONSOLE=") && !relay.contains("/CODE="),
         "C5e retired installer auto-enrolment: the relay carries no console pair"
     );
-    assert!(relay.contains("schtasks /run /tn ${RELAY_TASK}"));
+    assert!(relay.contains(r#""$INSTDIR\summrise-ops.exe" task start --name ${RELAY_TASK}"#));
+    assert!(
+        relay.contains(
+            r#""$INSTDIR\summrise-ops.exe" task unregister --name ${RELAY_TASK} --if-present"#
+        ),
+        "a created but unstarted relay is taken back with an absent-safe unregister"
+    );
     assert!(
         relay.contains(r#"StrCpy $R3 "-1""#),
         "a task that cannot be created or started is a failure, not a silent continue"
@@ -728,8 +756,9 @@ fn a_supervised_silent_setup_hands_the_stop_to_a_task_before_the_upgrade_or_stop
 
     // The call site: the hand-off is before the staging copy of the carried proving launcher,
     // before its `--install-version` call and before the stop. A relay that ran after any of them
-    // would be too late for the process the stop kills. (The repair script written above the call
-    // is not a running image: no process holds `repair.cmd`.)
+    // would be too late for the process the stop kills. (The early ops extraction and repair
+    // registration above the call do not replace a running image: an older repair tick is waited
+    // out before the runner is written.)
     let call = NSI
         .find("Call RelaySupervisedSetup")
         .expect("the section calls the relay");
@@ -780,8 +809,36 @@ fn the_relayed_run_appends_its_log_and_deletes_its_task() {
         "the log says which process wrote the line"
     );
     assert!(
-        init.contains("nsExec::Exec 'schtasks /delete /tn ${RELAY_TASK} /f'"),
+        init.contains(
+            r#""$INSTDIR\summrise-ops.exe" task unregister --name ${RELAY_TASK} --if-present"#
+        ),
         "the task is one-shot: a boot-time repeat install is not left registered"
+    );
+    let seeding = init
+        .find("ReadRegStr $R9 HKLM")
+        .expect("the existing install root is read");
+    let unregister = init
+        .find("task unregister --name ${RELAY_TASK} --if-present")
+        .expect("the relayed run unregisters its own task");
+    let root_check = init
+        .find("Call CheckInstallRoot")
+        .expect("the root check follows the relay cleanup");
+    assert!(
+        seeding < unregister && unregister < root_check,
+        "the relayed task is taken back after the root is resolved and before the root check: \
+         seeding {seeding}, unregister {unregister}, root check {root_check}"
+    );
+    let guard = init[..unregister]
+        .rfind(r#"${If} ${FileExists} "$INSTDIR\summrise-ops.exe""#)
+        .expect("the relay cleanup is guarded by the runner's existence");
+    assert!(
+        guard < unregister,
+        "the relay cleanup only runs the runner when it exists (a hand-started /RELAYED run has none)"
+    );
+    assert!(
+        init[unregister..].contains("boot-time repeat install")
+            && init[unregister..].contains("SetErrorLevel 1"),
+        "a real relay-task delete failure aborts instead of leaving a boot-time repeat install"
     );
 }
 
@@ -791,18 +848,20 @@ fn the_relayed_run_appends_its_log_and_deletes_its_task() {
 fn expand_registration(line: &str) -> String {
     line.replace("$\\\"", "\"")
         .replace("${RELAY_TASK}", "SummriseSetupRelay")
+        .replace("${DATA_DIR}", r"E:\Program Files\Summrise\data")
+        .replace("${LEGACY_DATA_DIR}", r"C:\ProgramData\Summrise")
+        .replace("${PORT}", "7737")
         .replace(
             "$EXEDIR\\$EXEFILE",
             r"C:\Windows\Temp\SummriseSetup-0.3.999.exe",
         )
         .replace("$INSTDIR", r"E:\Program Files\Summrise")
-        .replace("$R1", " /S /RELAYED")
 }
 
 /// Split a Windows command line the way `CommandLineToArgvW` does for the shapes the installer
 /// sends: backslashes are literal unless they precede a double quote; `\"` is a literal quote and
-/// a bare `"` toggles the quoted state. A `/tr` value that arrives split at a space fails here for
-/// the same reason it failed on the device.
+/// a bare `"` toggles the quoted state. A path with a space that arrives split at the space fails
+/// here for the same reason it failed on the device.
 fn windows_argv(command: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut current = String::new();
@@ -845,82 +904,144 @@ fn windows_argv(command: &str) -> Vec<String> {
     args
 }
 
+/// The argv of one `nsExec::ExecToStack` task-registration line, with the NSIS variables expanded.
+fn registration_argv(line: &str) -> Vec<String> {
+    let body = line
+        .trim()
+        .strip_prefix("nsExec::ExecToStack '")
+        .expect("a task registration runs through nsExec::ExecToStack")
+        .strip_suffix('\'')
+        .expect("the nsExec argument is quoted");
+    windows_argv(&expand_registration(body))
+}
+
 #[test]
-fn every_task_registered_from_a_path_with_a_space_has_the_escaped_quote() {
-    // Two measured failures, one line each. The 0.3.279 form `/tr "$INSTDIR\repair.cmd"` stored
-    // `Command=E:\Program` + `Arguments=Files\Summrise\repair.cmd` and last result 0x80070002. The
-    // 0.3.289 form `"$\"...$\""` expanded to `""<path>""`, which schtasks rejected with "invalid
-    // argument/option" and created no task at all (`shell task create: -2147467259` on the 84T's
-    // relayed `/S`). The value schtasks must receive is one argument: `"<path>"`, or
-    // `"<path>" <args>` for the relay.
-    let creates: Vec<&str> = NSI
+fn every_task_registration_passes_a_path_with_a_space_as_one_argument() {
+    // The install root and the setup path both carry spaces on purpose: the old schtasks `/tr`
+    // string was split at the first space twice (the unquoted 0.3.279 form and the over-quoted
+    // 0.3.289 form). The runner takes argv and the Task Scheduler API stores Path and Arguments
+    // separately, so every path must arrive as ONE argv token and every `--arg` value must survive
+    // intact.
+    let registrations: Vec<&str> = NSI
         .lines()
-        .filter(|line| line.contains("schtasks /create"))
+        .filter(|line| {
+            line.contains("nsExec::ExecToStack '")
+                && (line.contains(" task register ") || line.contains(" repair register "))
+        })
         .collect();
-    assert!(
-        creates.len() >= 3,
-        "the setup registers the repair, the shell start and the relay"
+    assert_eq!(
+        registrations.len(),
+        3,
+        "the setup registers the relay, the shell start and the repair task through the ops runner"
     );
 
-    let expected: [(&str, &str, &str); 3] = [
+    let ops = r"E:\Program Files\Summrise\summrise-ops.exe";
+    let install = r"E:\Program Files\Summrise";
+    let expected: [(&str, Vec<&str>); 3] = [
         (
             "SummriseRepair",
-            r#""E:\Program Files\Summrise\repair.cmd""#,
-            "",
+            vec![
+                ops,
+                "repair",
+                "register",
+                "--install",
+                install,
+                "--data",
+                r"E:\Program Files\Summrise\data",
+                "--port",
+                "7737",
+                "--migrate-from",
+                r"C:\ProgramData\Summrise",
+                "--seed-sidecar",
+                r"E:\Program Files\Summrise\summrise-device.sidecar.json",
+            ],
         ),
         (
             "SummriseShellStart",
-            r#""E:\Program Files\Summrise\start-shell.cmd""#,
-            "",
+            vec![
+                ops,
+                "task",
+                "register",
+                "--name",
+                "SummriseShellStart",
+                "--exe",
+                r"E:\Program Files\Summrise\summrise-launch.exe",
+                "--arg",
+                "--start-shell",
+                "--arg",
+                "--install",
+                "--arg",
+                install,
+                "--principal",
+                "system",
+                "--run-level",
+                "highest",
+                "--trigger",
+                "onstart",
+                "--replace",
+            ],
         ),
         (
             "SummriseSetupRelay",
-            r#""C:\Windows\Temp\SummriseSetup-0.3.999.exe""#,
-            " /S /RELAYED",
+            vec![
+                ops,
+                "task",
+                "register",
+                "--name",
+                "SummriseSetupRelay",
+                "--exe",
+                r"C:\Windows\Temp\SummriseSetup-0.3.999.exe",
+                "--arg",
+                "/S",
+                "--arg",
+                "/RELAYED",
+                "--principal",
+                "system",
+                "--run-level",
+                "highest",
+                "--trigger",
+                "onstart",
+                "--replace",
+            ],
         ),
     ];
 
-    let registrations: Vec<String> = creates
-        .iter()
-        .map(|line| expand_registration(line))
-        .collect();
-    for (name, _, _) in expected {
+    let mut observed: Vec<(String, Vec<String>)> = Vec::new();
+    for line in &registrations {
         assert!(
-            registrations
-                .iter()
-                .any(|line| line.contains(&format!(" /tn {name} "))),
-            "the setup registers {name}"
+            !line.contains("schtasks")
+                && !line.contains("repair.cmd")
+                && !line.contains("start-shell.cmd"),
+            "a task registration must not name a Windows utility or a generated script: {line}"
         );
+        let argv = registration_argv(line);
+        assert_eq!(
+            argv.first().map(String::as_str),
+            Some(ops),
+            "the runner is the quoted executable in the install root: {argv:?}"
+        );
+        let name = if argv.get(1).map(String::as_str) == Some("repair") {
+            "SummriseRepair".to_string()
+        } else {
+            argv.iter()
+                .position(|argument| argument == "--name")
+                .and_then(|index| argv.get(index + 1))
+                .cloned()
+                .expect("a task register line names its task")
+        };
+        observed.push((name, argv));
     }
 
-    for line in &creates {
-        assert!(
-            !line.contains(r#""$\""#),
-            "the over-quoted form expands to `\"\"<path>\"\"`, which schtasks rejects: {line}"
-        );
-        let argv = windows_argv(&expand_registration(line));
-        let task = &argv[argv
+    for (name, want) in expected {
+        let actual = observed
             .iter()
-            .position(|argument| argument == "/tn")
-            .expect("a create line names its task")
-            + 1];
-        let value = &argv[argv
-            .iter()
-            .position(|argument| argument == "/tr")
-            .expect("a create line carries /tr")
-            + 1];
-        let (_, command, arguments) = expected
-            .iter()
-            .find(|(name, _, _)| name == task)
-            .unwrap_or_else(|| panic!("unexpected task {task}"));
-        assert!(
-            value.starts_with(command),
-            "schtasks must receive the quoted executable as one value, not a path split at its space: {value:?}"
-        );
+            .find(|(observed_name, _)| observed_name == name)
+            .unwrap_or_else(|| panic!("the setup registers {name}"));
+        let want: Vec<String> = want.into_iter().map(str::to_string).collect();
         assert_eq!(
-            &value[command.len()..],
-            *arguments,
-            "the relayed arguments must survive after the quoted executable: {value:?}"
+            actual.1, want,
+            "the {name} registration argv keeps every path with a space as one token and every \
+             --arg value intact"
         );
     }
 
@@ -928,7 +1049,11 @@ fn every_task_registered_from_a_path_with_a_space_has_the_escaped_quote() {
     // second, misleading "cannot find the file" instead of surfacing the create line.
     assert!(NSI.contains("shell task not created; the tray waits for the login Run entry"));
     assert!(
-        NSI.contains("nsExec::Exec 'schtasks /delete /tn ${RELAY_TASK} /f'"),
+        NSI.contains(r#"task unregister --name SummriseShellStart --if-present"#),
+        "the one-shot shell task is taken back with an absent-safe unregister"
+    );
+    assert!(
+        NSI.contains(r#"task unregister --name ${RELAY_TASK} --if-present"#),
         "the uninstaller takes a hand-off task back"
     );
 }
@@ -941,15 +1066,15 @@ fn every_task_registered_from_a_path_with_a_space_has_the_escaped_quote() {
 /// copy, so no step that can end the setup can leave a repair task that cannot start.
 #[test]
 fn the_repair_task_is_registered_before_the_steps_that_can_end_the_setup() {
-    let script = NSI
-        .find(r#"FileOpen $9 "$INSTDIR\repair.cmd" w"#)
-        .expect("the setup writes the repair script");
+    let runner = NSI
+        .find(r#"File /oname=summrise-ops.exe "${SOURCE}\summrise-ops.exe""#)
+        .expect("the setup extracts the ops runner early");
     let create = NSI
-        .find("schtasks /create /tn SummriseRepair")
-        .expect("the setup registers the repair task");
+        .find("repair register --install")
+        .expect("the setup registers the repair task through the ops runner");
     assert!(
-        script < create,
-        "the script exists before the task that runs it"
+        runner < create,
+        "the runner exists before the task that runs it"
     );
 
     // Every step between the old site and the section's start that can abort or kill the setup:
@@ -970,12 +1095,28 @@ fn the_repair_task_is_registered_before_the_steps_that_can_end_the_setup() {
         );
     }
 
-    // The old, late site is gone: one write of the script, and it is the one checked above.
+    // The runner is extracted early and copied again in the final payload (with a retry when a
+    // firing tick still holds it); the final copy comes after the stop.
     assert_eq!(
-        NSI.matches(r#"FileOpen $9 "$INSTDIR\repair.cmd" w"#)
+        NSI.matches(r#"File /oname=summrise-ops.exe "${SOURCE}\summrise-ops.exe""#)
             .count(),
-        1,
-        "the repair script is written once, and not again after the copy"
+        3,
+        "the runner is extracted early and written in the final payload (first try + one retry)"
+    );
+    let payload = NSI
+        .rfind(r#"File /oname=summrise-ops.exe "${SOURCE}\summrise-ops.exe""#)
+        .expect("the final payload carries the runner");
+    let stop = NSI
+        .find("Call StopRuntime")
+        .expect("the setup stops what is running only in the section");
+    assert!(
+        stop < payload,
+        "the final runner copy is part of the post-stop payload: stop {stop}, payload {payload}"
+    );
+    assert!(
+        !NSI.contains(r#"FileOpen $9 "$INSTDIR\repair.cmd" w"#)
+            && !NSI.contains(r#"FileOpen $9 "$INSTDIR\start-shell.cmd" w"#),
+        "no generated cmd shim is written any more"
     );
 }
 
@@ -1034,12 +1175,25 @@ fn the_installer_ships_the_desktop_payload_with_the_run_value_and_shortcuts() {
 #[test]
 fn the_desktop_payload_is_stopped_before_its_image_is_replaced() {
     assert!(
-        STOP.contains("taskkill /F /IM SummriseDesktop.exe"),
-        "the runtime stop closes the Electron desktop image"
+        STOP.contains(r#"proc kill --name SummriseDesktop.exe --install "$INSTDIR""#),
+        "the runtime stop closes the Electron desktop image through the ops runner"
+    );
+    assert!(
+        STOP.contains(r#"proc wait --name SummriseDesktop.exe --gone --install "$INSTDIR""#),
+        "the runtime stop waits for the desktop process to be gone"
+    );
+    assert!(
+        STOP.contains(r#"proc kill --name summrise-helper.exe --install "$INSTDIR""#)
+            && STOP.contains(r#"proc wait --name summrise-helper.exe --gone --install "$INSTDIR""#),
+        "the runtime stop closes the helper and waits for it to be gone"
     );
     assert!(
         STOP.contains(r#"CheckHelperImage "$INSTDIR\desktop\SummriseDesktop.exe""#),
         "the runtime stop proves the desktop image is released"
+    );
+    assert!(
+        STOP.contains(r#"CheckHelperImage "$INSTDIR\summrise-helper.exe""#),
+        "the runtime stop proves the helper image is released"
     );
     assert!(
         STOP.contains("Function ${PREFIX}StopDesktopHelper"),
@@ -1069,14 +1223,16 @@ fn the_desktop_payload_is_stopped_before_its_image_is_replaced() {
 /// login with no tray and no window; the ACL runs after the copy, before the runtime guards and Run.
 #[test]
 fn the_installer_grants_users_execute_on_every_desktop_replacement() {
-    let acl = r#"icacls.exe "$INSTDIR\desktop" /grant *S-1-5-32-545:(OI)(CI)(RX) /T"#;
+    let acl = r#"acl apply --path "$INSTDIR\desktop" --profile desktop-read"#;
     let remove = NSI
         .find(r#"RMDir /r "$INSTDIR\desktop""#)
         .expect("the old desktop directory is removed");
     let copy = NSI
         .find(r#"File /r "${DESKTOP_SOURCE}\*""#)
         .expect("the desktop payload is copied");
-    let grant = NSI.find(acl).expect("Users get RX on the desktop payload");
+    let grant = NSI
+        .find(acl)
+        .expect("Users get RX on the desktop payload through the ops ACL profile");
     let guard = NSI
         .find(r#"${FileExists} "$INSTDIR\desktop\SummriseDesktop.exe""#)
         .expect("the desktop exe landing is guarded");
@@ -1091,6 +1247,10 @@ fn the_installer_grants_users_execute_on_every_desktop_replacement() {
         grant < guard && grant < run,
         "the ACL is granted before the desktop guard/Run value"
     );
+    assert!(
+        !NSI.contains("icacls"),
+        "the desktop ACL goes through the ops profile, not an external icacls.exe"
+    );
 }
 
 /// **THE LEGACY LOGIN TASK IS A SECOND OWNER.** The old `SummriseDesktop` task (and any old Run
@@ -1098,29 +1258,52 @@ fn the_installer_grants_users_execute_on_every_desktop_replacement() {
 #[test]
 fn the_installer_removes_the_legacy_desktop_autostart_and_keeps_the_handoff_task() {
     assert!(
-        NSI.contains("schtasks /query /tn SummriseDesktop"),
-        "the setup queries the old login task"
-    );
-    assert!(
-        NSI.contains("schtasks /delete /tn SummriseDesktop /f"),
-        "the setup deletes the old login task"
+        NSI.contains(r#"task unregister --name SummriseDesktop --if-present"#),
+        "the setup unregisters the old login task with an absent-safe ops call"
     );
     assert!(
         NSI.contains("desktop task: remove failed; refusing to install a second owner"),
-        "a failed delete aborts rather than leaving a second owner"
+        "a real delete failure aborts rather than leaving a second owner (the runner exits non-zero)"
+    );
+    let unregister = NSI
+        .find(r#"task unregister --name SummriseDesktop --if-present"#)
+        .expect("the legacy desktop task is unregistered");
+    let abort = NSI[unregister..]
+        .find("Abort")
+        .map(|offset| unregister + offset)
+        .expect("a failed legacy-task delete aborts the install");
+    assert!(
+        abort > unregister,
+        "the delete failure branch aborts after the unregister call"
     );
     assert!(
         NSI.contains(r#"DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseDesktop""#),
         "the old Run value name is removed"
     );
     assert!(
-        NSI.contains("schtasks /create /tn SummriseShellStart"),
-        "the one-shot hand-off task is still created"
+        NSI.contains(r#"task register --name SummriseShellStart"#),
+        "the one-shot hand-off task is still created through the ops runner"
     );
     assert!(
         NSI.contains("SummriseShellOnReconnect"),
         "the reconnect-task cleanup is retained"
     );
+    assert!(
+        NSI.contains(r#"task unregister --name SummriseShellOnReconnect --if-present"#),
+        "the reconnect task is removed with an absent-safe unregister"
+    );
+    assert!(
+        NSI.contains("reconnect task: remove failed; refusing to install a second owner"),
+        "a real reconnect-task delete failure aborts rather than leaving a second owner"
+    );
+    let reconnect = NSI
+        .find(r#"task unregister --name SummriseShellOnReconnect --if-present"#)
+        .expect("the reconnect task is unregistered");
+    let reconnect_abort = NSI[reconnect..]
+        .find("Abort")
+        .map(|offset| reconnect + offset)
+        .expect("a failed reconnect-task delete aborts the install");
+    assert!(reconnect_abort > reconnect);
 }
 
 /// **NO WEBVIEW2 BOOTSTRAPPER OR REQUIREMENT.** Electron carries its own Chromium; the setup
@@ -1173,15 +1356,15 @@ fn the_installer_ships_the_helper_and_cleans_up_a_stale_rust_shell() {
     assert!(NSI.contains("File /oname=summrise-helper.exe"));
     assert!(NSI.contains(r#"${FileExists} "$INSTDIR\summrise-helper.exe""#));
     assert!(
-        NSI.contains("--start-shell --install"),
-        "the start-shell hand-off still runs the launcher's --start-shell"
+        NSI.contains(r#"--arg --start-shell --arg --install --arg "$INSTDIR""#),
+        "the one-shot start task passes --start-shell --install <root> as launcher argv"
     );
     assert!(
-        STOP.contains("taskkill /F /IM summrise-helper.exe"),
+        STOP.contains(r#"proc kill --name summrise-helper.exe --install "$INSTDIR""#),
         "the runtime stop retains helper cleanup"
     );
     assert!(
-        STOP.contains("taskkill /F /IM summrise-shell.exe"),
+        STOP.contains(r#"proc kill --name summrise-shell.exe --install "$INSTDIR""#),
         "the runtime stop still kills a stale old Rust shell from an upgraded install"
     );
     let stop = NSI
@@ -1214,31 +1397,35 @@ fn the_installer_ships_the_helper_and_cleans_up_a_stale_rust_shell() {
 #[test]
 fn the_one_shot_start_task_is_deleted_on_every_path_and_on_uninstall() {
     let run = NSI
-        .find("schtasks /run /tn SummriseShellStart")
+        .find("task start --name SummriseShellStart")
         .expect("the setup runs the one-shot task");
     let after_run = &NSI[run..];
     let branch_end = after_run.find("${EndIf}").expect("the run branch ends");
     let delete = after_run
-        .find("schtasks /delete /tn SummriseShellStart /f")
+        .find(r#"task unregister --name SummriseShellStart --if-present"#)
         .expect("the one-shot task is deleted");
     assert!(
         delete > branch_end,
-        "the delete must be outside the `/run` success branch, on every path"
+        "the delete must be outside the start success branch, on every path"
     );
     let uninstall = &NSI[NSI
         .find("Section \"Uninstall\"")
         .expect("uninstaller section")..];
     assert!(
-        uninstall.contains("schtasks /delete /tn SummriseShellStart /f"),
+        uninstall.contains(r#"task unregister --name SummriseShellStart --if-present"#),
         "the uninstaller removes the one-shot task"
     );
     assert!(
         uninstall.contains(r#"Delete "$INSTDIR\start-shell.cmd""#),
-        "the uninstaller removes the hand-off script"
+        "the uninstaller still removes an old tree's hand-off script"
     );
     assert!(
-        NSI.contains("--start-shell --install"),
-        "the start-shell.cmd content is unchanged"
+        NSI.contains(r#"--arg --start-shell --arg --install --arg "$INSTDIR""#),
+        "the launcher runs --start-shell --install <root> directly, with no script wrapper"
+    );
+    assert!(
+        !NSI.contains(r#"FileOpen $9 "$INSTDIR\start-shell.cmd" w"#),
+        "the installer never writes start-shell.cmd"
     );
 }
 
@@ -1258,25 +1445,32 @@ fn the_installer_uninstall_clears_desktop_artifacts_and_run_values() {
     ));
     assert!(uninstall.contains(r#"RMDir /r "$INSTDIR\desktop""#));
     for task in [
-        "schtasks /delete /tn SummriseRepair /f",
-        "schtasks /delete /tn ${RELAY_TASK} /f",
-        "schtasks /delete /tn SummriseShellStart /f",
-        "schtasks /delete /tn SummriseShellOnReconnect /f",
-        "schtasks /delete /tn SummriseDesktop /f",
+        r#"task unregister --name SummriseRepair --if-present"#,
+        r#"task unregister --name ${RELAY_TASK} --if-present"#,
+        r#"task unregister --name SummriseShellStart --if-present"#,
+        r#"task unregister --name SummriseShellOnReconnect --if-present"#,
+        r#"task unregister --name SummriseDesktop --if-present"#,
     ] {
-        assert!(uninstall.contains(task), "uninstall removes {task}");
+        assert!(
+            uninstall.contains(task),
+            "uninstall removes the task with an absent-safe ops call: {task}"
+        );
     }
     assert!(
         uninstall.contains("Call un.StopDesktopHelper"),
         "the uninstaller stops the desktop/helper owner before deleting payloads"
     );
     assert!(
-        uninstall.contains("taskkill /F /IM summrise-shell.exe"),
+        uninstall.contains(r#"proc kill --name summrise-shell.exe --install "$INSTDIR""#),
         "uninstall kills a stale old Rust tray from an upgraded install"
     );
     assert!(
         uninstall.contains(r#"Delete "$INSTDIR\summrise-shell.exe""#),
         "uninstall removes a stale old Rust shell image"
+    );
+    assert!(
+        uninstall.contains(r#"Delete "$INSTDIR\summrise-ops.exe""#),
+        "uninstall removes the ops runner"
     );
 }
 
@@ -1323,6 +1517,13 @@ fn the_seven_dormant_setup_tasks_are_removed_on_install_and_uninstall() {
         install.contains("${RELAY_TASK}"),
         "a stale hand-off one-shot is swept by the same install cleanup"
     );
+    // NSIS rejects a non-`un.` function call from the uninstall section: the uninstaller's copy
+    // of the `"removed":true` parse must use the `UnStrStr` variant, not `${StrStr}`.
+    let uninstall_one = function_text("un.RemoveOneDormantSetupTask");
+    assert!(
+        uninstall_one.contains("${UnStrStr}") && !uninstall_one.contains("${StrStr}"),
+        "the uninstaller parses the runner's removed flag with its own StrStr variant"
+    );
 
     // One call site, after the hand-off has already exited on a relayed run and before the first
     // image replacement or stop.
@@ -1361,8 +1562,8 @@ fn the_seven_dormant_setup_tasks_are_removed_on_install_and_uninstall() {
     // And before the reconnect block: that block aborts on a refused delete, and the sweep must
     // precede it (and therefore `Call StopRuntime`) so no image is touched first.
     let reconnect = NSI
-        .find("schtasks /query /tn SummriseShellOnReconnect")
-        .expect("the reconnect block queries its task");
+        .find(r#"task unregister --name SummriseShellOnReconnect --if-present"#)
+        .expect("the reconnect block unregisters its task with an absent-safe ops call");
     assert!(
         call < reconnect,
         "the sweep runs before the reconnect block: cleanup {call}, reconnect {reconnect}"
@@ -1411,8 +1612,11 @@ fn the_cleanup_never_recreates_a_dormant_task_and_cannot_abort_the_install() {
     let install = function_text("RemoveDormantSetupTasks");
     let helper = function_text("RemoveOneDormantSetupTask");
 
-    // Cleanup is removal: no line of the script creates one of these tasks again.
-    for line in NSI.lines().filter(|line| line.contains("schtasks /create")) {
+    // Cleanup is removal: no line of the script registers or repairs one of these tasks again.
+    for line in NSI.lines().filter(|line| {
+        line.contains("nsExec::ExecToStack '")
+            && (line.contains(" task register ") || line.contains(" repair register "))
+    }) {
         for name in DORMANT_SETUP_TASKS {
             assert!(
                 !line.contains(name),
@@ -1421,26 +1625,27 @@ fn the_cleanup_never_recreates_a_dormant_task_and_cannot_abort_the_install() {
         }
     }
 
-    // Ask first, delete only what exists: an absent task is the normal case, not an error.
-    let query = helper
-        .find(r#"schtasks /query /tn "$R9""#)
-        .expect("the helper queries the exact name before deleting");
-    let delete = helper
-        .find(r#"schtasks /delete /tn "$R9" /f"#)
-        .expect("the helper deletes the exact name");
-    assert!(
-        query < delete,
-        "the helper queries before it deletes: query {query}, delete {delete}"
-    );
-    // The delete sits inside `${If} $0 == "0"`: a failed query must never reach the delete. The
-    // first such gate after the query is that one (the nested result check comes after the delete).
-    let query_gate = helper[query..]
+    // `--if-present` keeps an absent task out of the error path, and the runner's JSON says
+    // whether it removed one; a real delete failure is non-zero and logged, never fatal.
+    let unregister = helper
+        .find(r#"task unregister --name "$R9" --if-present"#)
+        .expect("the helper unregisters the exact name with an absent-safe ops call");
+    let gate = helper[unregister..]
         .find(r#"${If} $0 == "0""#)
-        .map(|offset| query + offset)
-        .expect("the helper gates the delete on the query exit");
+        .map(|offset| unregister + offset)
+        .expect("the helper distinguishes removed from absent only on a zero exit");
+    let removed = helper[gate..]
+        .find(r#"$\"removed$\":true"#)
+        .map(|offset| gate + offset)
+        .expect("the helper reads the runner's removed flag instead of assuming an absent task");
     assert!(
-        query < query_gate && query_gate < delete,
-        "the delete is gated on the query's exit 0: query {query}, gate {query_gate}, delete {delete}"
+        unregister < gate && gate < removed,
+        "the runner's JSON is inspected only after exit 0: unregister {unregister}, gate {gate}, \
+         removed check {removed}"
+    );
+    assert!(
+        !helper.contains("schtasks"),
+        "the dormant-task cleanup no longer invokes schtasks"
     );
 
     // One refused or absent task is logged, never fatal: debris must not fail an install.
@@ -1468,6 +1673,112 @@ fn the_cleanup_never_recreates_a_dormant_task_and_cannot_abort_the_install() {
     assert!(
         !NSI.contains("Delete \"$INSTDIR\\current.txt\""),
         "the installer never removes the pointer; the launcher owns it"
+    );
+}
+
+/// Strip an NSIS line's comment: `;` outside a single-, double- or back-quoted string starts a
+/// comment. A semicolon inside a string is data (several setup log lines carry one), not a comment.
+fn code_of(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    for (index, character) in line.char_indices() {
+        match character {
+            '"' | '\'' | '`' if quote == Some(character) => quote = None,
+            '"' | '\'' | '`' if quote.is_none() => quote = Some(character),
+            ';' if quote.is_none() => return &line[..index],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// **THE INSTALLER AND THE SHARED STOP HELPER INVOKE NO WINDOWS COMMAND UTILITY.** The v2.2.16
+/// runtime is native: `summrise-ops.exe` owns service, task, ACL, process and HTTP operations, so
+/// no `schtasks`, `sc.exe`, `cmd`, `findstr`, `icacls`, `curl.exe`, `tasklist`, `taskkill`,
+/// `powershell.exe` or `pwsh.exe` may appear in executable script lines. History comments may
+/// still name the retired commands; only code is checked. `nsExec` stays for our own binaries
+/// (the launcher and the ops runner), and the helper/desktop image-release proof stays a compiled
+/// kernel32 check.
+#[test]
+fn the_installer_never_invokes_a_windows_command_utility() {
+    let banned = [
+        "schtasks",
+        "sc.exe",
+        "cmd /c",
+        "cmd.exe",
+        "findstr",
+        "icacls",
+        "curl",
+        "tasklist",
+        "taskkill",
+        "powershell",
+        "pwsh",
+    ];
+    for (label, source) in [("summrise.nsi", NSI), ("runtime-stop.nsh", STOP)] {
+        for (number, line) in source.lines().enumerate() {
+            let code = code_of(line).to_ascii_lowercase();
+            for token in banned {
+                assert!(
+                    !code.contains(token),
+                    "{label}:{} runs the retired Windows utility {token}: {line}",
+                    number + 1
+                );
+            }
+        }
+    }
+
+    // The retired generated runners (`repair.cmd`, `start-shell.cmd`) are neither written nor
+    // referenced by any task. They may only be deleted from an old tree, or named in a log line
+    // that says those old files are kept/removed.
+    for (label, source) in [("summrise.nsi", NSI), ("runtime-stop.nsh", STOP)] {
+        for (number, line) in source.lines().enumerate() {
+            let code = code_of(line);
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("Delete ") || trimmed.starts_with("FileWrite ") {
+                continue;
+            }
+            for name in ["repair.cmd", "start-shell.cmd"] {
+                assert!(
+                    !code.contains(name),
+                    "{label}:{} still uses the retired generated script {name}: {line}",
+                    number + 1
+                );
+            }
+        }
+    }
+
+    // Every runtime operation goes through the bundled runner at the install root; the image
+    // release proof and the own-binary invocations are unchanged.
+    assert!(
+        NSI.contains(r#""$INSTDIR\summrise-ops.exe""#)
+            && STOP.contains(r#""$INSTDIR\summrise-ops.exe""#),
+        "the installer and the stop helper call the installed ops runner"
+    );
+    assert!(
+        STOP.contains("nsExec::ExecToStack '${COMMAND}'") && STOP.contains("kernel32::CreateFileW"),
+        "own-binary nsExec and the compiled image-release check are kept"
+    );
+    assert!(
+        !NSI.contains("FileOpen $9 \"$INSTDIR\\repair.cmd\"")
+            && !NSI.contains("FileOpen $9 \"$INSTDIR\\start-shell.cmd\""),
+        "no generated .cmd runner is written"
+    );
+
+    // The retired shell, the generated scripts and the migration-only bootstrap are never
+    // bundled: NSIS ships only the launcher, device, helper, ops runner and Electron payload.
+    for not_shipped in [
+        "File /oname=summrise-shell.exe",
+        "File /oname=summrise-ops-bootstrap.exe",
+        "File /oname=repair.cmd",
+        "File /oname=start-shell.cmd",
+    ] {
+        assert!(
+            !NSI.contains(not_shipped),
+            "the installer does not bundle {not_shipped}"
+        );
+    }
+    assert!(
+        !NSI.contains("summrise-ops-bootstrap") && !STOP.contains("summrise-ops-bootstrap"),
+        "the bootstrap helper is migration-only and never bundled by NSIS"
     );
 }
 

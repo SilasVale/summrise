@@ -8,11 +8,13 @@ use std::mem::{size_of, zeroed};
 
 use windows_sys::Win32::Foundation::{CloseHandle, FALSE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, Thread32First, Thread32Next,
+    PROCESSENTRY32W, TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, TerminateProcess, PROCESS_QUERY_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
+    OpenProcess, OpenThread, ResumeThread, TerminateProcess, PROCESS_QUERY_INFORMATION,
+    PROCESS_TERMINATE, PROCESS_VM_READ, THREAD_SUSPEND_RESUME,
 };
 
 /// One running process.
@@ -80,6 +82,57 @@ pub fn terminate(pid: u32) -> io::Result<()> {
     unsafe { CloseHandle(handle) };
     result
 }
+
+/// Resume the initial thread of a process that was created suspended with `CREATE_SUSPENDED`.
+///
+/// `std::process::Child` does not expose the primary thread handle `CreateProcessW` returns, so
+/// the child's thread is found by process id in a Toolhelp snapshot and resumed with
+/// `ResumeThread`. This is for the spawn-in-a-job path: the caller starts the child suspended,
+/// assigns it to its Job Object, and then calls this, so no code in the child can run before the
+/// assignment. A process with no suspended thread of that id is reported as an error rather than
+/// silently left stopped or resumed twice.
+pub fn resume_suspended_process(pid: u32) -> io::Result<()> {
+    // SAFETY: the snapshot handle is checked against INVALID_HANDLE_VALUE and closed below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+
+    // SAFETY: THREADENTRY32 is plain-old-data, so all-zero is valid; `dwSize` is set before use.
+    let mut entry: THREADENTRY32 = unsafe { zeroed() };
+    entry.dwSize = size_of::<THREADENTRY32>() as u32;
+    let mut resumed = 0u32;
+    // SAFETY: `entry` has `dwSize` set, which is the contract Thread32First checks.
+    let mut more = unsafe { Thread32First(snapshot, &mut entry) };
+    while more != 0 {
+        if entry.th32OwnerProcessID == pid {
+            // SAFETY: the thread id came from the snapshot; the handle is closed below.
+            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, FALSE, entry.th32ThreadID) };
+            if thread != 0 {
+                // SAFETY: `thread` is live with THREAD_SUSPEND_RESUME.
+                let previous = unsafe { ResumeThread(thread) };
+                // SAFETY: the handle is not used afterwards.
+                unsafe { CloseHandle(thread) };
+                // `ResumeThread` answers the previous suspend count, or u32::MAX on failure.
+                if previous != u32::MAX && previous > 0 {
+                    resumed += 1;
+                }
+            }
+        }
+        // SAFETY: same entry, filled by the previous call.
+        more = unsafe { Thread32Next(snapshot, &mut entry) };
+    }
+    // SAFETY: the handle came from CreateToolhelp32Snapshot and is not used afterwards.
+    unsafe { CloseHandle(snapshot) };
+    if resumed == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Other,
+            "the suspended process had no thread to resume",
+        ));
+    }
+    Ok(())
+}
+
 /// The executable name from a NUL-terminated UTF-16 buffer.
 fn name_of(raw: &[u16]) -> String {
     let end = raw.iter().position(|unit| *unit == 0).unwrap_or(raw.len());
