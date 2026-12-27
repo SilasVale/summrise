@@ -180,11 +180,10 @@ pub(crate) fn mcp_browser_round_trip(fixture: &Fixture) {
     let profile = fixture.data.join("chrome-profile");
     let audited_before = audit_lines(&fixture.data.join("events.jsonl")).len();
 
-    let config = StreamableHttpClientTransportConfig::with_uri(format!(
-        "http://127.0.0.1:{}/mcp",
-        fixture.port
-    ))
-    .auth_header(fixture.token.clone());
+    let config = mcp_client_config(
+        format!("http://127.0.0.1:{}/mcp", fixture.port),
+        fixture.token.clone(),
+    );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -3696,6 +3696,7 @@ name = "summrise-launch"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
+ "http",
  "rmcp",
  "serde",
  "serde_json",

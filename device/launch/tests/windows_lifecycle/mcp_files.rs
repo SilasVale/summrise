@@ -21,11 +21,10 @@ pub(crate) fn mcp_files_round_trip(fixture: &Fixture) {
         "a fresh install has no files tree for the client to inherit"
     );
 
-    let config = StreamableHttpClientTransportConfig::with_uri(format!(
-        "http://127.0.0.1:{}/mcp",
-        fixture.port
-    ))
-    .auth_header(fixture.token.clone());
+    let config = mcp_client_config(
+        format!("http://127.0.0.1:{}/mcp", fixture.port),
+        fixture.token.clone(),
+    );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

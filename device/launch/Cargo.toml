@@ -43,6 +43,8 @@ windows-sys = { version = "0.52", features = [
 summrise-winsec = { path = "../winsec" }
 
 [dev-dependencies]
+# The Windows lifecycle's own `/mcp` client sends the v2.2.16 AI hard-contract identity headers.
+http = "1"
 rmcp = { version = "=3.12.1", default-features = false, features = [
     "client",
     "transport-streamable-http-client-reqwest",

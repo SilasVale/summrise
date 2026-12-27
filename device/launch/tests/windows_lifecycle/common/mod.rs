@@ -43,6 +43,26 @@ pub(crate) use paths::*;
 pub(crate) use release_server::*;
 pub(crate) use scm::*;
 
+/// The transport config the lifecycle's `/mcp` client uses: the install token as its bearer and
+/// the v2.2.16 AI hard-contract identity headers a product client sends on every request. The test
+/// drives the installed app's real `/mcp` door, so the role's identity is what the role requires.
+pub(crate) fn mcp_client_config(url: String, token: String) -> StreamableHttpClientTransportConfig {
+    let mut headers = std::collections::HashMap::new();
+    for (name, value) in [
+        ("x-summrise-client-id", "windows-lifecycle"),
+        ("x-summrise-client-name", "Summrise Windows lifecycle test"),
+        ("x-summrise-client-version", "2.2.16"),
+    ] {
+        headers.insert(
+            ::http::HeaderName::from_static(name),
+            ::http::HeaderValue::from_static(value),
+        );
+    }
+    StreamableHttpClientTransportConfig::with_uri(url)
+        .auth_header(token)
+        .custom_headers(headers)
+}
+
 /// The SCM service `sc.exe` creates for the one service-mode proof. Deliberately NOT
 /// `SummriseLaunch`: that name belongs to the product's installer, and this test proves that a
 /// service registered by something else can still run `summrise-launch service`.
