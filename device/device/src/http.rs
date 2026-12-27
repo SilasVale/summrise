@@ -4213,7 +4213,7 @@ pub(crate) mod tests {
         let server = PanelServer::start(app).await;
         let token = served_token(&client, &server).await;
 
-        let create = |kind: &'static str| {
+        let create = || {
             let client = client.clone();
             let server = &server;
             let token = token.clone();
@@ -4222,7 +4222,7 @@ pub(crate) mod tests {
                     .post(format!("{}/api/terminal/create", server.base_url))
                     .header("x-summrise-panel", &token)
                     .header("content-type", "application/json")
-                    .body(json!({ "kind": kind }).to_string())
+                    .body(crate::test_support::pty_create().to_string())
                     .send()
                     .await
                     .expect("the device answers");
@@ -4235,7 +4235,7 @@ pub(crate) mod tests {
 
         // A live session that is closed first: a write afterwards names no live session, so the
         // panel begins no transaction at all (the capability's own refusal is the answer).
-        let closed = create("pty").await;
+        let closed = create().await;
         let response = client
             .post(format!("{}/api/terminal/{closed}/close", server.base_url))
             .header("x-summrise-panel", &token)
@@ -4262,7 +4262,7 @@ pub(crate) mod tests {
 
         // A live session whose operation is refused: the record the request opened is aborted and
         // its ending is on the audit, so the group is closed rather than orphaned.
-        let live = create("pty").await;
+        let live = create().await;
         let response = client
             .post(format!("{}/api/terminal/{live}/resize", server.base_url))
             .header("x-summrise-panel", &token)
