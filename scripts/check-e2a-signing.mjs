@@ -19,6 +19,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
 const ROOT_CER = path.join(REPO, "device", "installer", "signing", "summrise-internal-root.cer");
 const WORKFLOW = path.join(REPO, ".github", "workflows", "installer.yml");
+const PUBLISHER = path.join(REPO, "scripts", "publish-canary.bash");
 const EXPECTED_ROOT_SHA256 = "6b67429e20201ba7a214cde0497c001898d3afc2d31084ad8331993d745adc40";
 
 const failures = [];
@@ -58,6 +59,49 @@ check(
 check(
   workflow.includes("SummriseSetup-$env:VERSION-$env:CHANNEL.exe"),
   "installer.yml verifies the Setup executable as well as the payload exes"
+);
+check(
+  workflow.includes(
+    "for exe in summrise-launch summrise-device summrise-helper summrise-ops summrise-ops-bootstrap; do"
+  ),
+  "installer.yml signs summrise-ops.exe and the bridge-only summrise-ops-bootstrap.exe with the payload exes"
+);
+check(
+  workflow.includes("'device/target/release/summrise-ops.exe'"),
+  "installer.yml verifies summrise-ops.exe in the E2a signed-file list"
+);
+check(
+  (workflow.match(/device\/target\/release\/summrise-ops\.exe/g) ?? []).length >= 2,
+  "installer.yml carries the signed summrise-ops.exe in the E2a list and the run artifact"
+);
+check(
+  workflow.includes("'device/target/release/summrise-ops-bootstrap.exe'"),
+  "installer.yml verifies summrise-ops-bootstrap.exe in the E2a signed-file list"
+);
+check(
+  (workflow.match(/device\/target\/release\/summrise-ops-bootstrap\.exe/g) ?? []).length >= 2,
+  "installer.yml carries the signed summrise-ops-bootstrap.exe in the E2a list and the run artifact"
+);
+
+// The canary publisher is the other Setup producer: it must build the ops runner, sign it with the
+// other payload exes and copy it into the NSIS SOURCE, or the publisher path would ship a Setup
+// without (or with an unsigned) summrise-ops.exe. The bridge-only bootstrap is never bundled.
+const publisher = readFileSync(PUBLISHER, "utf8");
+check(
+  publisher.includes('[ -n "$ops_source" ] || cargo_packages+=(-p summrise-ops)'),
+  "publish-canary.bash builds summrise-ops with the payload exes"
+);
+check(
+  publisher.includes('for file in "$launch_artifact" "$device_artifact" "$helper_artifact" "$ops_artifact"; do'),
+  "publish-canary.bash signs summrise-ops.exe with the other payload exes"
+);
+check(
+  publisher.includes('cp "$ops_artifact" "$nsis_source/summrise-ops.exe"'),
+  "publish-canary.bash copies summrise-ops.exe into the NSIS SOURCE"
+);
+check(
+  !publisher.includes('nsis_source/summrise-ops-bootstrap.exe'),
+  "publish-canary.bash never bundles the migration-only bootstrap helper"
 );
 
 // No private key material may appear under the installer/signing tree or in repository files.

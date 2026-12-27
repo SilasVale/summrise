@@ -32,7 +32,11 @@ for (const producer of ["publisher", "workflow"]) for (const signed of [false, t
     const tool = `#!/usr/bin/env node
 const fs = require('fs'), path = require('path');
 const root = process.env.PRODUCER_ROOT, args = process.argv.slice(2), tool = path.basename(process.argv[1]);
-const files = ['summrise-launch','summrise-device','summrise-helper'];
+// The runtime producer builds and signs five executables: the three release payload exes plus the
+// installer's native operations runner and its migration-only bootstrap helper. Only the first
+// four are bundled by NSIS; the bootstrap is bridge/run-artifact material (summrise.nsi never
+// names it), and the release bundle stays 8 roles / 22 assets.
+const files = ['summrise-launch','summrise-device','summrise-helper','summrise-ops','summrise-ops-bootstrap'];
 if (tool === 'cargo') {
  if (args.includes('summrise-release')) {
   const signer = '#!/usr/bin/env node\\nconst fs=require("fs"); const a=process.argv.slice(2); fs.writeFileSync(a[a.indexOf("--out")+1], "fixture sidecar");';
@@ -78,6 +82,8 @@ else if (tool === 'makensis') {
       const packed = await readFile(join(root, producer === "publisher" ? "out" : "device/installer", "SummriseSetup-2.0.18-canary.exe"), "utf8");
       const payload = JSON.parse(packed.replace(/:signed$/, ""));
       assert.equal(payload["summrise-helper.exe"], `PE:summrise-helper${signed ? ":signed" : ""}`, `${producer} omitted or failed to sign/package helper`);
+      assert.equal(payload["summrise-ops.exe"], `PE:summrise-ops${signed ? ":signed" : ""}`, `${producer} omitted or failed to sign/package the ops runner`);
+      assert.equal(payload["summrise-ops-bootstrap.exe"], undefined, `${producer} bundled the migration-only bootstrap helper`);
       const built = await readFile(join(root, producer === "publisher" ? "device/target/x86_64-pc-windows-msvc/release" : "device/target/release", "summrise-helper.exe"));
       assert.equal(payload["summrise-helper.exe"], built.toString(), "source-to-packaged byte identity");
     }

@@ -1,11 +1,16 @@
 # PowerShell-free runtime and native Windows operations (v2.2.16)
 
-**Status:** v2.2.16 design record. The operator required (2026-12-28) that the Summrise product not
-depend on Windows' built-in PowerShell and that this design be part of v2.2.16. **This record is
-included in v2.2.16; the implementation is not in this commit.** Section 7 gives the phases and
-what still has to land before the product can claim it no longer depends on a Windows command host.
-The line-level audit behind the tables is in the release evidence
-(`audit-product-runtime.md`, `audit-ops-scripts.md`).
+**Status:** v2.2.16 design and implementation record. The operator required (2026-12-28) that the
+Summrise product not depend on Windows' built-in PowerShell and that this design be part of
+v2.2.16; on the scope question the operator chose **B** — implement Phase 1 (product runtime) and
+Phase 2 (release/operator scripts) in v2.2.16 before publishing. **Both phases are implemented in
+this release; §9 records what landed, how it was verified and what remains.** The line-level audit
+behind the tables is in the release evidence (`audit-product-runtime.md`,
+`audit-ops-scripts.md`). The runtime/launcher/helper/desktop/installer/task code never starts
+`powershell.exe`, `pwsh.exe`, `cmd.exe`, `schtasks`, `sc`, `icacls`, `taskkill`, `tasklist`,
+`findstr` or `curl.exe`, and no `.cmd`/`.ps1` runner is written; `scripts/check-no-command-host.mjs`
+enforces that in CI. Build-stage tools, CI runner steps, caller-requested programs and the Windows
+test harness (not shipped) are outside the boundary (§1, §8).
 
 ## 1. Scope: what "external" means
 
@@ -382,28 +387,30 @@ pack) remain CI tooling. Tests and docs finish cleaning up PowerShell probes in 
 6. **Regression gates.** `cargo fmt/clippy/test`, xwin check, static gates, page/gate tests,
    installer CI, E2a signature verification, release role contract, docs gates.
 
-## 7. Phases and decision requested
+## 7. Phases and operator decision
 
-- **Phase 0 (this commit).** Design and audit included in v2.2.16; CI verify `${file}` and
-  `e2a_trust` `${store}` parser fixes so the release can continue.
-- **Phase 1 (product runtime, the requirement).** `summrise-ops` crate and the native repair
-  chain, installer, `runs` job kill, terminal shell rule, mandatory browser pack, dead
-  shell-policy removal, tests/static gate, packaging/signing/role updates.
-- **Phase 2 (operator tooling).** Migrate the evidence/release scripts and D2/rollback/cleanup/
-  operator/probe/browser paths to `summrise-ops`; retire the PS1 operator scripts; update the
-  runbook and docs; prove no PowerShell in the migrated flows.
-- **Phase 3 (optional cleanup).** CI PowerShell steps to ops/bash where useful; test probes and
-  doc examples; legacy console kit retirement.
+- **Phase 0 — done in the design commit.** Design and audit included in v2.2.16; CI verify
+  `${file}` and `e2a_trust` `${store}` parser fixes so the release could continue.
+- **Phase 1 — implemented in v2.2.16 (§9).** `summrise-ops` crate and the native repair chain,
+  installer, `runs` job kill, terminal shell rule, mandatory browser pack, dead shell-policy
+  removal, tests/static gate, packaging/signing/role updates.
+- **Phase 2 — implemented in v2.2.16 (§9.7).** Migrated the evidence/release scripts and
+  D2/rollback/cleanup/operator/probe/browser paths to `summrise-ops`; retired the PS1 operator
+  scripts; updated the runbook and docs; proved the migrated scripts issue no PowerShell.
+- **Phase 3 — optional, not in 2.2.16.** CI PowerShell steps to ops/bash where useful; test
+  probes and doc examples; legacy console kit retirement.
 
-**Operator scope decision:** the design is part of v2.2.16 now. Phase 1 is required before the
-product can truthfully claim it no longer depends on PowerShell; Phase 2 is required before the
-release scripts are PowerShell-free. Either the release is held and Phase 1 (+ Phase 2) lands in
-v2.2.16, or v2.2.16 ships with the design and the phases land in the next release. This record
-does not claim either implementation is done.
+**Operator scope decision (2026-12-28): option B.** The release is held until Phase 1 and Phase 2
+are implemented, gated, green in CI and the tag is moved; the choice is recorded in the release
+evidence `EVIDENCE.md`. Phase 1 and Phase 2 are **implemented in 2.2.16** (§9). Phase 3 remains
+optional cleanup and is not part of this release.
 
-**Open product decisions (recommendations in §4.5–4.6):** (a) terminal shell: caller/configured
-only (recommended), explicit `cmd.exe` fallback, or bundled shell; (b) visible browser: remove
-or explicit operator-configured executable; the managed pack is mandatory.
+**Product decisions (implemented, §4.5–4.6):** (a) terminal shell: caller/configured only — a
+Windows pty needs an explicit caller `shell` or `SUMMRISE_TERMINAL_SHELL`; there is no hidden
+`cmd.exe` fallback and the page surfaces the env-var next action; (b) visible browser: the managed
+pack is mandatory and the only product browser; a visible browser needs an explicitly configured
+executable (`SUMMRISE_CHROME` / `SUMMRISE_BROWSER_PATH`), and there is no system Chrome/Edge
+discovery or fallback.
 
 ## 8. Not a dependency / excluded
 
@@ -415,3 +422,171 @@ or explicit operator-configured executable; the managed pack is mandatory.
   API calls are not external programs.
 - Caller-requested programs are not controlled or bundled by Summrise; the docs state that the
   product does not choose them.
+
+## 9. Implementation record (v2.2.16)
+
+Phase 1 and Phase 2 landed before publishing v2.2.16 (operator scope B). This section records the
+shipped shape; the release evidence root holds the raw logs and run ids.
+
+### 9.1 `summrise-ops` crate
+
+- New workspace member `device/ops` (22 workspace packages, 32 dependency edges, 0 upward). It is a
+  leaf owned by the product: `summrise-launch` and `summrise-device` (and the installer payload) use
+  it; nothing below it depends on them. `summrise-ops` owns the documented `unsafe` for the native
+  Win32/COM/WinTrust/SCM/WinHTTP calls; the safe crates stay safe.
+- One binary, `summrise-ops.exe`, plus a migration-only second binary `summrise-ops-bootstrap.exe`
+  in the same package (assembles uploaded parts, verifies SHA-256, writes atomically; never bundled
+  by NSIS and never a release asset). The bootstrap exists because a 2.2.15 device has no ops runner
+  and a single MCP `files.write` is size-bounded; it is uploaded once for the 2.2.16 rollout and is
+  not a runtime component.
+- Every ordinary subcommand prints one JSON object on stdout; clap usage errors go to stderr with
+  exit 2; semantic refusals/OS failures are JSON with exit 2/3/4 (`0` done, `2` usage/refusal,
+  `3` not found, `4` OS failure/timeout; `probe echo|sleep|encoding` are plain-output commands).
+- Subcommands: `version service task repair cert trust acl proc session http download file fs page
+  inspect update operator probe release-cleanup`. `repair` carries `--migrate-from` (default
+  `C:\ProgramData\Summrise`, matching the installer's `${LEGACY_DATA_DIR}`); `release-cleanup`
+  implements the release task cleanup natively (probe page/panel/tasks, pause and end the release's
+  auto/leaked tasks via the local API, POST the result to the receiver, unregister `LeadCleanup216`).
+- Task states are the PowerShell-cased names the scripts already parsed (`Ready|Running|Disabled|
+  Queued|Unknown`); service states are lowercase. `task wait` for an absent task exits 0 with
+  `gone:true`. `proc list/kill/wait` exclude the caller's own pid and refuse to kill self.
+- Windows-only implementations are `#[cfg(windows)]`; non-Windows returns `unsupported_platform`
+  (exit 4) so Linux unit tests exercise parsing/shape decisions without claiming Windows execution.
+
+### 9.2 Repair task and health
+
+- The `SummriseRepair` task now runs `<install>\summrise-ops.exe repair --install ... --data ...
+  --port ... --migrate-from ... --seed-sidecar ...` (5-minute trigger, SYSTEM, highest level). The
+  device writer is `device/device/src/repair_task.rs`; the launcher writer is
+  `device/launch/src/repair_task.rs` (`launch/src/win/repair.rs`); both are thin wrappers over
+  `summrise-ops::repair` (config, argv/action identity, ensure decision, health).
+  `device/core/src/repair_task.rs` and its `pub mod` were removed.
+- `ensure_task` leaves a matching task untouched, even disabled; a legacy `repair.cmd` action (or an
+  action missing `--migrate-from`) is stale and re-registered; a mismatched `--migrate-from` is fixed.
+  Health keeps the old shape and is read through the ops runner.
+- `repair run` spawns `summrise-launch.exe --install-service --install I --data D --migrate-from M
+  --seed-sidecar S --port N`; `repair register` and `repair run` both accept `--migrate-from`.
+
+### 9.3 Installer
+
+- `device/installer/summrise.nsi` and `runtime-stop.nsh` do every Windows operation through the
+  bundled `summrise-ops.exe`: `service status|ensure-running|stop|wait`, `proc list|kill|wait`,
+  `acl apply --profile helper-pointers|desktop-read`, `http wait`, `task register|start|wait|
+  unregister`, `repair register`. The runner is extracted into the install root before the stop and
+  again in the final payload; the NSIS image-release checks stay compiled Win32 `System::Call`
+  calls. No `sc.exe`, `cmd /c`, `findstr`, `tasklist`, `taskkill`, `icacls` or PowerShell call is
+  issued; no `repair.cmd`/`start-shell.cmd` is written (stale shims from older releases are deleted
+  after the repair registration succeeds).
+- The repair task is registered with `--migrate-from "${LEGACY_DATA_DIR}"` before any relayed setup
+  or stop work. `SummriseShellStart` is a one-shot task whose action launches the installer itself
+  (`--start-shell --install`); relay, reconnect/desktop tasks and the uninstaller use the same ops
+  primitives. The helper pointer root `%APPDATA%\SummriseHelper` is pinned with
+  `acl apply --profile helper-pointers` (protected: SYSTEM/Administrators full, Users RX) and
+  `<install>\desktop` with `desktop-read` (Users RX, unprotected so a fresh desktop payload keeps
+  inherited access).
+- `windows_lifecycle`'s helper fixture simulates the ops `service`/`proc` commands; the fixture
+  NSIS cases compile-check the same scripts.
+
+### 9.4 `runs.exec` process trees
+
+- On Windows every run is placed in a per-run Job Object **before it executes**: the child is spawned
+  `CREATE_SUSPENDED | CREATE_NO_WINDOW`, assigned to the job (`KILL_ON_JOB_CLOSE`), then its primary
+  thread is resumed (`summrise_winsys::resume_suspended_process`, Toolhelp snapshot + `ResumeThread`).
+  Cancel and timeout use `TerminateJobObject`, with a direct-kill fallback and `wait`; the job stays
+  in the child slot so closing the last handle kills lingering descendants. If creation/assignment/
+  resume fails the run is refused (the child is killed and reaped), never run unowned. Normal run
+  completion also closes the job, ending descendants a child left behind. Unix keeps its process
+  group with `killpg`. `shell:true` still means `cmd /C` (Windows) / `sh -c` (Unix) — the caller
+  asked for it; no `taskkill` process is created.
+- New Windows-only test `device/device/src/capabilities/runs/tests/windows_tree.rs` proves a
+  cancelled and a timed-out run kill a spawned grandchild (CI `device-windows` executes it;
+  compilation is proven locally through `cargo xwin check`).
+
+### 9.5 Terminal shell rule and host facts
+
+- On Windows `resolve_shell(None)` no longer searches `PATH` or prefers `pwsh`. It takes a non-empty
+  `SUMMRISE_TERMINAL_SHELL` or returns `TerminalShellRequired` (message contains
+  `terminal_shell_required`, `shell`, `SUMMRISE_TERMINAL_SHELL`); a caller-supplied `shell` always
+  wins; Unix keeps `bash`. `CreateTarget::label()` is fallible and `terminal.create` maps the
+  refusal. `host.facts` always carries `terminal_shell` (configured string or `null`); the page reads
+  it before a pty create, passes it as `shell`, and on Windows + `null` shows the error state with
+  the env-var next action without calling `terminal.create`. An older device that omits the key
+  keeps the previous omit-`shell` compatibility. `terminalTxn.ts`'s hidden session does the same.
+- MCP schema and guide text no longer say "pwsh on Windows"; test fixtures pass explicit
+  `cmd.exe`/`bash` where they spawn a pty.
+
+### 9.6 Browser pack, helper, shell policy and plugin example
+
+- The browser is the managed pack only: runtime download removed (no npmmirror URL in the pin; the
+  fetcher is a refusing stub with no client), no system Chrome/Edge/PATH discovery in production
+  (conventional paths are test-only), and pinned `chrome-headless-shell.exe` is size+SHA-256
+  verified at resolution (`ChromeNotFound` for missing, `PackInvalid` for mismatch). Startup and
+  the update check only verify and audit (`verify_browser_pack_audited`, and the startup source
+  test forbids `BrowserPackFetcher`/`.fetch(`). An explicit `SUMMRISE_CHROME`/`SUMMRISE_BROWSER_PATH`
+  executable remains the only override; visible mode needs one and the helper reads only those (no
+  ProgramFiles/LocalAppData scan); the broker shares the resolver and
+  `SUMMRISE_BROWSE_ALLOW_SYSTEM_BROWSER` is gone. The Windows lifecycle fixture resolves a
+  conventional Chrome itself and passes it to the launcher as `SUMMRISE_CHROME`.
+- `summrise-shell-policy` lost its dead `schtasks`/auto-launch/watchdog/`SummriseDesktop`/
+  `SummriseAgent`/PowerShell exports and tests; the wasm was rebuilt from the remaining URL/control/
+  tray/tripwire/retry/CDP decisions. `examples/plugins/hello` is a native Rust std-only MCP server
+  (`main.rs`, manifest `./hello.exe`), replacing the old `plugin.ps1`; PLUGINS/QUICKSTART describe
+  operator plugins as any command and ship no PowerShell sample.
+
+### 9.7 Operator/release tooling (evidence root, not product code)
+
+- `op.py` drives `summrise-ops` through `runs.exec` argv; `ensure_ops()` hash-checks the device
+  copy and uploads the signed runner from the installer workflow artifact directly or via
+  `summrise-ops-bootstrap.exe` + 512 KiB parts; `run_ps` is gone. `rollout216.py`,
+  `e2a_trust.py` (native `cert install-root`/`trust verify`), `device_rollback_216.py`,
+  `policy-216.py`, `page_markers_216.py`, `run_cleanup.py` (native `release-cleanup`),
+  `live_verify_216.py` (interactive A1 break-glass tasks run `<install>\summrise-ops.exe`; native
+  probes; no PowerShell) and `r3` are migrated. `scripts/install-e2a-root.ps1` and
+  `scripts/swap-device-payload.ps1` were deleted; `investigate/cleanup_task_216.ps1` was replaced
+  by `release-cleanup`. `fetch_ops_bridge.py` fetches the artifact's ops runner + bootstrap.
+- D2 moved from a throwaway headless profile to the **product browser capability** over MCP
+  (`browser.open/eval/click/screenshot/list/close/shutdown`), creating no device temp tree and
+  issuing no command host; its evidence keys are unchanged so `live_verify_216.py::d2_summary`
+  still reads them.
+
+### 9.8 Static gate and CI
+
+- `scripts/check-no-command-host.mjs` (+ 7 regression tests) scans Rust production sources under
+  `device/{device,launch,helper,ops}/src`, desktop-electron JS, installer `.nsi`/`.nsh` and the
+  shell policy for the banned hosts/utilities and generated `.cmd`/`.ps1` runners, with a narrow
+  allowlist for the caller-requested `runs` shell mode (`runs/process.rs` `cmd`/`sh`), test-only
+  path exclusions and installer `.cmd`/`.ps1` naming/deletion. It strips comments and inline
+  `#[cfg(test)]` modules. Wired into CI's `device` job and replayed by `scripts/check.sh`.
+- CI package lists for tests/clippy include `-p summrise-ops`; `installer.yml` builds both ops
+  binaries, signs/verifies them with the payload exes (7 signed files: launch, device, helper, ops,
+  bootstrap, Electron, Setup), uploads the runner + bootstrap with the run artifact for the
+  2.2.15→2.2.16 bridge, and keeps the release role contract at **8 roles / 22 assets** (ops is not a
+  role; bootstrap is never bundled). `publish-canary.bash` builds/copies/signs `summrise-ops.exe`
+  into the NSIS payload; `scripts/test-helper-producers.mjs` mocks five exes. The orphaned
+  `test-helper-producers.mjs` still has pre-existing environment failures (no CI caller); the
+  maintained publisher test is `device/release/tests/installer_pipeline.rs`.
+- Architecture bookkeeping (`device/xtask/src/architecture/rules.rs`, `scripts/check-architecture.mjs`,
+  `device/xtask/tests/architecture_spawn.rs`, `device/README.md`) is updated; E2a static gate pins
+  the ops/bootstrap workflow and publisher wiring.
+
+### 9.9 Residuals and honest limits
+
+- **PowerShell-absent host acceptance (§6.3) has not been run**: no managed test host disables or
+  removes Windows PowerShell. Windows CI (which has PowerShell) executes `summrise-ops` unit tests
+  and the OS-calling paths it can, plus the installer upgrade/uninstall smoke; the absence proof
+  stays an owned acceptance item and is not claimed.
+- **Device execution of the new Windows-only paths** — Task Scheduler COM, SCM, cert stores,
+  WinVerifyTrust, ACL set/read, Toolhelp/ntdll, WinHTTP, repair spawn, the installer's ops calls and
+  the Job Object tree kill — is proven on `windows-latest` CI and the 2.2.16 rollout, not on Linux;
+  local `cargo xwin check` is compile-only.
+- **Test harness only (not shipped):** `device/launch/tests/windows_lifecycle/**` still uses
+  PowerShell for test process inspection and `sc.exe`/`icacls`/`taskkill` in some Windows test
+  setup, and `device/helper/tests/fixtures/run-helper-fixture.ps1` remains a Windows test harness;
+  `device/installer/runtime-stop-fixture.nsi` is a test fixture. `installer.yml`'s build/verify
+  steps still use PowerShell on the CI runner (build-stage, excluded). Caller-requested programs
+  (`runs.exec` argv, `shell:true`, terminal caller/configured shell, plugins, SSH/serial) are not
+  product dependencies.
+- `scripts/test-helper-producers.mjs` is stale and uncalled; it was updated for the five-exe
+  producers but still fails for pre-existing fixture reasons. `scripts/check.sh` replays only the
+  single-line CI steps; multi-line CI fixtures and the Windows/macOS jobs run in CI. The operator
+  scripts' real execution proof is the 2.2.16 rollout, recorded in the evidence root.

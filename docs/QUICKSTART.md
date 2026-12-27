@@ -251,12 +251,11 @@ A plugin adds a capability the built-ins do not have. It is an MCP server instal
 on the device; its tools appear behind the same endpoint, under the same token, approval policy and
 record.
 
-1. From the repository root, copy the reference to the Windows machine:
-
-   ```powershell
-   New-Item -ItemType Directory -Force C:\SummrisePlugin | Out-Null
-   Copy-Item -Recurse examples\plugins\hello C:\SummrisePlugin\hello
-   ```
+1. On the Windows machine, copy the native reference from the repository root
+   (`examples\plugins\hello`) to `C:\SummrisePlugin\hello`, then build its `hello.exe` there with
+   `rustc -O main.rs -o hello.exe` (see
+   [`examples/plugins/hello/README.md`](../examples/plugins/hello/README.md)). No plugin ships with
+   the installer; the example is source you build and install yourself.
 
 2. In the page, **本机 · 工具 → Plugins → Add plugin**, paste `C:\SummrisePlugin\hello`. The
    path field calls `plugins.inspect`, which reads the manifest and starts nothing; **Add and run**

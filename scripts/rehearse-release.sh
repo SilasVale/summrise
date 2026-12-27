@@ -10,7 +10,7 @@
 #
 #   scripts/rehearse-release.sh [--version 2.2.0] [--keys DIR] [--out DIR] [--port 18099]
 #
-# Runs on the Linux build host: cargo-xwin cross-builds launch/device, native cargo builds
+# Runs on the Linux build host: cargo-xwin cross-builds launch/device/ops, native cargo builds
 # hub/broker/relay, and the local NSIS builds SummriseSetup from the fake payloads. Nothing is
 # published: no GitHub release, no tag, no channel pointer, no host action. The fixture names the
 # fake payloads in their bytes and on stdout; it is evidence only, never a release.

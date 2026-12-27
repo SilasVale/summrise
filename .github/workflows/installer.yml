@@ -207,17 +207,24 @@ jobs:
           # **EVERY BINARY THE NSIS SCRIPT COPIES, OR MAKENSIS FAILS BY NAME.** R1's final set:
           # launch, device and helper ship as Windows executables; the Electron desktop payload is
           # `SummriseDesktop-<v>-<ch>.zip`; hub/broker/relay are Linux builds from `linux-artifacts`.
-          # `summrise-shell.exe` and `summrise-console.exe` are retired and neither built nor
-          # packaged. This list and the NSIS `File` lines must stay in step.
+          # `summrise-ops.exe` is the installer's native operations runner: it is copied by
+          # `summrise.nsi` (early and in the final payload), signed with the same E2a certificate and
+          # rides in the installer payload + run artifact only — it is NOT a public release asset, so
+          # the 8 roles / 22 assets release contract is unchanged. `cargo build -p summrise-ops`
+          # builds both bins of that package: `summrise-ops-bootstrap.exe` is migration-only (the
+          # 2.2.15 -> 2.2.16 bridge reassembles uploaded parts into the runner), signed and uploaded
+          # for the bridge in the run artifact, and NEVER bundled by NSIS. `summrise-shell.exe` and
+          # `summrise-console.exe` are retired and neither built nor packaged. This list and the
+          # NSIS `File` lines must stay in step.
           cargo build --release --manifest-path device/Cargo.toml \
-            -p summrise-launch -p summrise-device -p summrise-helper
+            -p summrise-launch -p summrise-device -p summrise-helper -p summrise-ops
           # A NAMED FAILURE BEATS MAKENSIS'S "File: ... not found" LATER. A stale
           # `target/release/summrise-helper.exe` from an earlier build would otherwise be packaged
           # silently on a developer's machine while a clean runner fails; this checks freshly built
           # files, so both see the same verdict.
-          for exe in summrise-launch summrise-device summrise-helper; do
+          for exe in summrise-launch summrise-device summrise-helper summrise-ops summrise-ops-bootstrap; do
             test -f "device/target/release/$exe.exe" || {
-              echo "::error::$exe.exe was not built but summrise.nsi ships it"
+              echo "::error::$exe.exe was not built but the installer job signs/uses it"
               exit 1
             }
           done
@@ -284,8 +291,9 @@ jobs:
       # **THE BINARIES INSIDE THE SETUP ARE SIGNED TOO, AND BEFORE MAKENSIS COPIES THEM.**
       # `publish-canary.bash` signs the same payload for the canary update path; the installer build
       # signs every exe it ships (including the Electron `SummriseDesktop.exe`, AFTER its pe-face)
-      # and then the Setup. Signing is still opt-in: without the certificate secret this prints and
-      # continues.
+      # plus the two ops exes (the shipped `summrise-ops.exe` runner and the bridge-only
+      # `summrise-ops-bootstrap.exe`), and then the Setup. Signing is still opt-in: without the
+      # certificate secret this prints and continues.
       - name: sign the payload exes, when a certificate is configured
         shell: bash
         env:
@@ -309,7 +317,7 @@ jobs:
           printf '%s' "$PFX_BASE64" | base64 -d > "$pfx"
           pfx_win="$(cygpath -w "$pfx")"
           exes=()
-          for exe in summrise-launch summrise-device summrise-helper; do
+          for exe in summrise-launch summrise-device summrise-helper summrise-ops summrise-ops-bootstrap; do
             exes+=("$(cygpath -w "$PWD/device/target/release/$exe.exe")")
           done
           # P1: the Electron image is signed AFTER pe-face (never before it).
@@ -432,9 +440,10 @@ jobs:
           browser_source="$(cygpath -w "$browser_dir")"
           cd device/installer
           # NEGATIVE 1: a missing helper must fail packaging. BROWSER_SOURCE/DESKTOP_SOURCE are
-          # complete; the failure comes from the missing summrise-helper.exe.
+          # complete and SOURCE has every other exe it copies (launch, device, ops + sidecar); the
+          # failure comes from the missing summrise-helper.exe.
           missing_source="$(mktemp -d)"
-          for exe in summrise-launch summrise-device; do
+          for exe in summrise-launch summrise-device summrise-ops; do
             cp "../target/release/$exe.exe" "$missing_source/"
           done
           cp ../target/release/summrise-device.sidecar.json "$missing_source/"
@@ -535,6 +544,8 @@ jobs:
             'device/target/release/summrise-launch.exe',
             'device/target/release/summrise-device.exe',
             'device/target/release/summrise-helper.exe',
+            'device/target/release/summrise-ops.exe',
+            'device/target/release/summrise-ops-bootstrap.exe',
             "$env:DESKTOP_DIR_WIN\SummriseDesktop.exe",
             "device/installer/SummriseSetup-$env:VERSION-$env:CHANNEL.exe"
           )
@@ -907,7 +918,7 @@ jobs:
           # per-boot public pointer files.
           if (Test-Path -LiteralPath 'C:\SummriseCI\desktop') { throw 'the desktop payload directory survived uninstall' }
           Write-Host "desktop payload directory is gone"
-          foreach ($binary in @('summrise-launch.exe', 'summrise-device.exe', 'summrise-shell.exe', 'summrise-helper.exe', 'start-shell.cmd', 'repair.cmd', 'uninstall.exe')) {
+          foreach ($binary in @('summrise-launch.exe', 'summrise-device.exe', 'summrise-shell.exe', 'summrise-helper.exe', 'summrise-ops.exe', 'start-shell.cmd', 'repair.cmd', 'uninstall.exe')) {
             $path = Join-Path 'C:\SummriseCI' $binary
             if (Test-Path -LiteralPath $path) { throw "binary survived uninstall: $path" }
             Write-Host "removed: $binary"
@@ -935,7 +946,15 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: SummriseSetup-${{ env.VERSION }}-${{ env.CHANNEL }}
-          path: device/installer/SummriseSetup-${{ env.VERSION }}-${{ env.CHANNEL }}.exe
+          # The signed installer plus the two signed exes for the 2.2.15 -> 2.2.16 bridge: a
+          # 2.2.15 device has no `summrise-ops.exe` yet, so this run's signed runner can be uploaded
+          # to it, and `summrise-ops-bootstrap.exe` (migration-only, never bundled by NSIS)
+          # reassembles the uploaded parts and verifies the runner's SHA-256. Neither is a release
+          # asset, so the draft bundle stays at 8 roles / 22 assets.
+          path: |
+            device/installer/SummriseSetup-${{ env.VERSION }}-${{ env.CHANNEL }}.exe
+            device/target/release/summrise-ops.exe
+            device/target/release/summrise-ops-bootstrap.exe
           if-no-files-found: error
           retention-days: 1
 
@@ -1054,7 +1073,8 @@ jobs:
             "$fresh" > "$guard/draft-names.txt"
           names="$(tr -d '\r' < "$guard/draft-names.txt" | grep -c .)"
           # R1 final asset set: 8 roles / 22 assets (launch, device, helper, desktop, hub, broker,
-          # relay, setup + 6 fixed); shell and console are retired.
+          # relay, setup + 6 fixed); shell and console are retired. `summrise-ops.exe` is part of
+          # the installer payload and the run artifact, not a ninth release role.
           test "$names" = 22 || { echo "::error::the draft holds $names files, not the 22 of a complete R1 bundle"; exit 1; }
           while IFS= read -r name; do
             [ -n "$name" ] || continue

@@ -59,7 +59,8 @@ was moved out of `README.md` so the README can stay a product front page.
 On Windows the durable data root is now **`<install>\data`** (default
 `C:\Program Files\Summrise\data`), protected to SYSTEM + Administrators. The installer passes
 `--data "$INSTDIR\data" --migrate-from "$APPDATA\Summrise"` to `--install-service` (and the same
-`--migrate-from` in `repair.cmd`): the launcher copies the legacy `C:\ProgramData\Summrise` tree
+`--migrate-from` in the native `SummriseRepair` action, `summrise-ops repair`): the launcher copies
+the legacy `C:\ProgramData\Summrise` tree
 to a protected staging sibling, verifies every file's size/SHA-256, writes `data-layout.json`,
 renames it into place, re-registers the service, and requires two matching `/api/health` answers;
 any failure restores the legacy registration and rolls back the new tree. The legacy root is
@@ -67,8 +68,9 @@ removed only after the migrated service answers healthy. Upgrade probes the lega
 `<install>\data` is non-empty. Silent uninstall keeps `<install>\data`; interactive uninstall asks
 separately before deleting `<install>\data` or a legacy leftover. The only path outside the data
 root is the narrow per-boot public pointer `C:\ProgramData\SummriseHelper` (`device.port`,
-`helper.token`; SYSTEM/Administrators full, `BUILTIN\Users` read+execute, pinned by `icacls` before
-any stop); the helper/desktop read the public pointer first, then `SUMMRISE_DATA`/`<install>\data`,
+`helper.token`; SYSTEM/Administrators full, `BUILTIN\Users` read+execute, pinned by
+`summrise-ops acl apply --profile helper-pointers` before any stop); the helper/desktop read the
+public pointer first, then `SUMMRISE_DATA`/`<install>\data`,
 then legacy ProgramData; `SUMMRISE_PORT`/`SUMMRISE_DATA` remain authoritative for tests/custom
 installs. If a temporary local broker lives under `C:\ProgramData\Summrise\broker` (84T's
 `SummriseLocalBroker` workaround), the installer preserves that legacy root after health instead
@@ -547,9 +549,9 @@ or group-admin write path for the mesh record is wired yet); devices keep the la
 hop to the loopback/tailnet boundary the bind guard already enforces. Peer-to-peer security is
 unchanged (the QUIC peer pins are untouched); only the broker hop changes.
 
-1. Stop the app and the launcher service: `taskkill /F /IM summrise-device.exe` and
-   `Stop-Service SummriseLaunch` (or the group host's equivalent), so no process re-reads
-   `console.json` while it is being rewritten.
+1. Stop the app and the launcher service: `summrise-ops proc kill --name summrise-device.exe` and
+   `summrise-ops service stop --name SummriseLaunch` (or the group host's equivalent), so no
+   process re-reads `console.json` while it is being rewritten.
 2. Rewrite `<data>\console.json`: set `mesh_broker` to `http://127.0.0.1:<port>` and remove
    `mesh_broker_pin`, `mesh_broker_pin_next` and `mesh_broker_allow_insecure`. **This step is
    required before an older binary starts**: the old device and launcher refuse unknown fields

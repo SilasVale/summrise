@@ -20,7 +20,9 @@
 # INPUT OVERRIDES (a local rehearsal, never a release): `SUMMRISE_DESKTOP_SOURCE` names a prebuilt
 # `win-unpacked` directory (required on Linux; it is the clearly-labelled fake Electron payload in
 # `rehearse-release.sh`), `SUMMRISE_HELPER_SOURCE` a prebuilt helper executable, `SUMMRISE_*_SOURCE`
-# the launch/device/hub/broker/relay artifacts, and `SUMMRISE_SETUP_SOURCE` a prebuilt setup.
+# the launch/device/ops/hub/broker/relay artifacts, and `SUMMRISE_SETUP_SOURCE` a prebuilt setup.
+# `summrise-ops-bootstrap.exe` is migration-only bridge material from the installer workflow's run
+# artifact and is never part of the 22-asset release bundle or this Setup.
 set -euo pipefail
 
 # A non-login shell does not read ~/.profile; rustup's default location is the one place cargo is
@@ -266,10 +268,12 @@ echo "== building the Windows runtime for $target"
 launch_source="${SUMMRISE_LAUNCH_SOURCE:-}"
 device_source="${SUMMRISE_DEVICE_SOURCE:-}"
 helper_source="${SUMMRISE_HELPER_SOURCE:-}"
+ops_source="${SUMMRISE_OPS_SOURCE:-}"
 cargo_packages=()
 [ -n "$launch_source" ] || cargo_packages+=(-p summrise-launch)
 [ -n "$device_source" ] || cargo_packages+=(-p summrise-device)
 [ -n "$helper_source" ] || cargo_packages+=(-p summrise-helper)
+[ -n "$ops_source" ] || cargo_packages+=(-p summrise-ops)
 if [ "${#cargo_packages[@]}" -gt 0 ]; then
     # **THE BINARIES CARRY THEIR OWN C RUNTIME.** A dynamically linked MSVC build imports
     # `VCRUNTIME140.dll`, which a clean Windows does not reliably have; the launcher then fails to
@@ -291,6 +295,11 @@ pick_bin() {
 launch_artifact="$(pick_bin launch "$launch_source")"
 device_artifact="$(pick_bin device "$device_source")"
 helper_artifact="$(pick_bin helper "$helper_source")"
+# `summrise-ops.exe` is the installer payload's native operations runner (not a release role): the
+# Setup copies it early and in the final payload, so the publisher needs the freshly built exe and
+# must sign it like the other payload images. `cargo build -p summrise-ops` also emits the
+# migration-only bootstrap bin; that one is never bundled or staged by this script.
+ops_artifact="$(pick_bin ops "$ops_source")"
 
 # --- Linux runtime artifacts (hub = hub-role device build; broker/relay = mesh bins) ------------
 hub_source="${SUMMRISE_HUB_SOURCE:-}"
@@ -313,13 +322,14 @@ if [[ -z "$hub_source" || -z "$broker_source" || -z "$relay_source" ]]; then
     fi
 fi
 for pair in "launch:$launch_artifact" "device:$device_artifact" "helper:$helper_artifact" \
+            "ops:$ops_artifact" \
             "hub:$hub_source" "broker:$broker_source" "relay:$relay_source"; do
     role="${pair%%:*}"; path="${pair#*:}"
     [ -f "$path" ] || { echo "publish-canary: the $role artifact is missing: $path" >&2; exit 1; }
 done
 
 if [[ -n "$authenticode_signer" ]]; then
-    for file in "$launch_artifact" "$device_artifact" "$helper_artifact"; do
+    for file in "$launch_artifact" "$device_artifact" "$helper_artifact" "$ops_artifact"; do
         sign_file "$file"
     done
     # P1: the Electron image is signed AFTER pe-face; the icon/VERSIONINFO resources stay intact.
@@ -347,13 +357,14 @@ PY
 [ -s "$desktop_zip" ] || { echo "publish-canary: the desktop zip was not written: $desktop_zip" >&2; exit 1; }
 
 # --- the NSIS setup ---------------------------------------------------------------------------
-# The installer packages launch/device/helper + the signed device sidecar + the Electron desktop
+# The installer packages launch/device/helper/ops + the signed device sidecar + the Electron desktop
 # tree; the source directory is assembled in the work directory so the tree stays clean.
 nsis_source="$work/nsis-source"
 mkdir -p "$nsis_source"
 cp "$launch_artifact" "$nsis_source/summrise-launch.exe"
 cp "$device_artifact" "$nsis_source/summrise-device.exe"
 cp "$helper_artifact" "$nsis_source/summrise-helper.exe"
+cp "$ops_artifact" "$nsis_source/summrise-ops.exe"
 "$release_signer" sidecar --key-file "$launcher_key" \
     --artifact "$nsis_source/summrise-device.exe" --version "$version" --channel "$channel" \
     --out "$nsis_source/summrise-device.sidecar.json"

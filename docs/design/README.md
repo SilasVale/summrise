@@ -30,10 +30,10 @@ git history only and are not current instructions. Prior release and prior-state
 - [2026-12-28-legacy-retirement.md](2026-12-28-legacy-retirement.md) — retained legacy hub-entry,
   approval-viewer and page-component inventory, owners, deprecation date and removal gates.
 - [2026-12-28-no-powershell-runtime.md](2026-12-28-no-powershell-runtime.md) — the v2.2.16
-  PowerShell-free runtime design (included in v2.2.16; implementation pending): line-level audit
-  of Windows command-host/runtime dependencies, the native `summrise-ops` CLI and library, repair
-  task/health, installer, process-tree/terminal/browser changes, operator-tooling migration,
-  phases and open decisions.
+  PowerShell-free runtime design and implementation record (Phase 1+2 implemented in 2.2.16;
+  Phase 3 optional): line-level audit of Windows command-host/runtime dependencies, the native
+  `summrise-ops` CLI and library, repair task/health, installer, process-tree/terminal/browser
+  changes, operator-tooling migration, verification and residuals.
 - [2026-12-28-parking-lot.md](2026-12-28-parking-lot.md) — parked creative/distributed ideas,
   not commitments.
 - [2026-12-26-desktop-workbench.md](2026-12-26-desktop-workbench.md) — the 2.2.14 read-only desktop

@@ -47,14 +47,16 @@ release window closes, not in git. The PFX and password are stored as the reposi
 ## How the workflow uses it
 
 1. `sign the payload exes, when a certificate is configured` writes the PFX from the secret to
-   `$RUNNER_TEMP/signing.pfx` and signs the three Rust exes and the Electron exe with
-   `signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256`.
+   `$RUNNER_TEMP/signing.pfx` and signs the payload exes — launch, device, helper, the native ops
+   runner `summrise-ops.exe` and the migration-only `summrise-ops-bootstrap.exe` — plus the
+   Electron exe, with `signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256`.
 2. `sign the installer, when a certificate is configured` signs the Setup.
 3. `verify the internal-trust signatures, when a certificate is configured` (new in v2.2.16) imports
    the committed root into `Cert:\CurrentUser\Root` and `Cert:\CurrentUser\TrustedPublisher` on the
    ephemeral runner, then runs `signtool verify /pa /all /v` and `Get-AuthenticodeSignature` on the
-   three Rust exes, the Electron exe and the Setup. The job fails if any artifact is missing,
-   unsigned, untrusted, or signed by a subject other than `Summrise Internal Code Signing`.
+   seven signed files: launch, device, helper, ops, the bootstrap bridge, the Electron exe and the
+   Setup. The job fails if any artifact is missing, unsigned, untrusted, or signed by a subject
+   other than `Summrise Internal Code Signing`.
 4. The no-certificate branch is preserved: with `WINDOWS_SIGNING_PFX` absent, the signing steps and
    the verification step print that the build is unsigned and continue. Local and unsigned builds
    therefore keep working; a release with a configured signer cannot silently ship unsigned.
@@ -66,20 +68,24 @@ The signing secrets were added to `SilasVale/summrise` on 2026-12-27 (repository
 
 ## Managed-device trust root (B4)
 
-Run `scripts/install-e2a-root.ps1` from an elevated PowerShell on each managed device during the
-v2.2.16 rollout window (9VH, 84T; any operator Windows machine used for verification):
+The trust root is installed with the product's own native `summrise-ops` runner (no PowerShell or
+`certutil`): the evidence script `e2a_trust.py` uploads the runner to the device workspace, pins the
+root certificate's SHA-256, and calls
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\install-e2a-root.ps1 `
-  -InstallDir "C:\Program Files\Summrise" `
-  -Setup "C:\Users\op\Downloads\SummriseSetup-2.2.16-canary.exe"
+```
+summrise-ops cert install-root --file <workspace>\summrise-internal-root.cer --sha256 <pin> --store root,trusted-publisher
+summrise-ops trust verify --file <workspace>\summrise-internal-root.cer --subject-contains "CN=Summrise Internal Code Signing"
 ```
 
-The script pins the root SHA-256, requires Administrator, imports the root into
-`LocalMachine\Root` and `LocalMachine\TrustedPublisher`, and verifies the installed payload plus
-the downloaded Setup: `Get-AuthenticodeSignature` must report `Valid` and the signer subject must be
-`CN=Summrise Internal Code Signing`. The rollout records the root thumbprint/fingerprint and the
-verification output in the release evidence; external machines are not touched.
+against each managed device (9VH, 84T; any operator Windows machine used for verification), then
+verifies the installed payload and the downloaded Setup. `cert install-root` is idempotent and
+writes the machine `LocalMachine\Root` and `LocalMachine\TrustedPublisher` stores, so the runner
+must be elevated (the ops task runs as SYSTEM); `trust verify` reports each file's WinVerifyTrust
+result and signer subject, and the check fails unless every file is `Valid` with the expected
+subject. The rollout records the root thumbprint/fingerprint and the verification output in the
+release evidence and removes the uploaded certificate file from the device workspace; the trust
+root stays installed in the machine stores on the managed devices. External machines are not
+touched.
 
 This is a one-time security decision: only devices the operator manages should trust the root; the
 root is not installed by the product installer on customer machines.
@@ -91,7 +97,7 @@ root is not installed by the product installer on customer machines.
   update the expected leaf fingerprint in the runbook and release evidence, and verify a build on
   the Windows runner. Rotating the root requires distributing the new public root to managed
   devices and updating the pinned SHA-256 in `scripts/check-e2a-signing.mjs` and
-  `scripts/install-e2a-root.ps1` in one commit.
+  `e2a_trust.py` in one commit.
 - **Revocation:** remove the PFX/password secrets first (signing stops immediately), then remove the
   root from `LocalMachine\Root`/`TrustedPublisher` on managed devices and remove the public root
   from the repo in a follow-up commit. Because E2a is internal trust, there is no public CRL/OCSP

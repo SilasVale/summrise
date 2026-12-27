@@ -80,9 +80,10 @@ not treat it as a release failure. The signed 2026-12-20 verdict is not rewritte
   rollout no longer pre-stops the browser engine. Stopping the browser engine before an upgrade
   remains a safe step.
 - **E2a internal-trust root:** on a managed canary device the Lead installs the internal root
-  once (`scripts/install-e2a-root.ps1`, elevated). On an external pilot machine, either install
-  that root with the Lead's guidance or record that the installer is signed by an untrusted
-  internal CA; never call it public-trust signed.
+  once through the native `summrise-ops` (`cert install-root` + `trust verify`, driven by the
+  rollout's `e2a_trust.py`), with no PowerShell or command host involved. On an external pilot
+  machine, either install that root with the Lead's guidance or record that the installer is
+  signed by an untrusted internal CA; never call it public-trust signed.
 - **Plugin and browser-profile trust (A4/A5):** plugins run **unsandboxed** code as the device
   user (SYSTEM when the service runs as SYSTEM); install only trusted code from the local page
   (never from an AI client), and the add form warns before install. Every browser launch gets a
@@ -210,8 +211,9 @@ files. The clock is a guide; a stalled step is a stop condition.
 
 ### 21–24 min — Failure and disconnect recovery
 
-- **Failure:** `runs.exec` a command that exits non-zero, e.g.
-  `powershell -NoProfile -Command "Write-Output boom; exit 7"`. Expect the thread/overlay to show
+- **Failure:** `runs.exec` a command that exits non-zero, e.g. the installed
+  `<install>\summrise-ops.exe` with args `["probe", "echo", "--text", "boom", "--exit-code", "7"]`.
+  Expect the thread/overlay to show
   `失败 · 退出码 7` (or `退出码未确认` when the record has no exit code), the error tail and the
   failed step; the task stays `运行中` (or `已中止` once ended) and there is no retry/cancel
   button. Record that call as `outcome: "failure"` in `calls.json`; then continue the plan — a

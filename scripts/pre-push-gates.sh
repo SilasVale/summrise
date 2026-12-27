@@ -33,12 +33,12 @@ LOG_DIR="${PRE_PUSH_LOG_DIR:-/tmp/pre-push-gates-$(date +%Y%m%d-%H%M%S)-$$}"
 JS_TESTS=(
   scripts/device-ui-a11y.test.mjs
 )
-# Exactly the 16 crates this gate clippy-tests: ci.yml's 18-crate clippy line minus
+# Exactly the 17 crates this gate clippy-tests: ci.yml's 19-crate clippy line minus
 # summrise-shell-policy and summrise-url-policy.
 CRATES=(
   summrise-core summrise-protocol summrise-record summrise-bus summrise-plugin-host
   summrise-console-page summrise-device summrise-control summrise-launch summrise-mesh summrise-release
-  summrise-ui summrise-winsec summrise-winsys summrise-helper summrise-xtask
+  summrise-ui summrise-winsec summrise-winsys summrise-helper summrise-xtask summrise-ops
 )
 GATE_IDS=(js-syntax js-behavior no-console brand-assets fmt clippy http-tests console-npm electron-npm landing-check landing-layout landing-fingerprint)
 

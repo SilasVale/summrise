@@ -186,7 +186,7 @@ Trusted Signing (paid) — is deferred to pilot preparation and remains OWNER.
   `Get-AuthenticodeSignature` with an explicit status assertion) on all signed exes and the Setup;
   fail the job if any is unsigned/untrusted. Add a negative test or check that the "no cert"
   branch still works for local builds.
-- [ ] **B4 — Managed-device trust root.** *(release window: `rollout216.py` / `scripts/install-e2a-root.ps1`)* Install the root in Trusted Root/Trusted Publishers on
+- [ ] **B4 — Managed-device trust root.** *(release window: `rollout216.py` / `e2a_trust.py` through native `summrise-ops cert install-root` + `trust verify`)* Install the root in Trusted Root/Trusted Publishers on
   9VH and 84T (and the operator's Windows machine if used for verification) via an approved admin
   script; verify the publisher on a downloaded Setup and on the installed payload. This is a
   one-time security decision; external machines do not trust the root.

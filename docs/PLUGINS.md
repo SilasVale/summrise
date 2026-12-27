@@ -19,10 +19,16 @@ built-ins do not have; it is not a second product, a second authorization model 
 
 This guide is for the author who has the hub installed and a directory to put the plugin in. The
 reference implementation is [`examples/plugins/hello/`](../examples/plugins/hello/); it has two tools,
-no dependencies, and fits in one PowerShell file. A second, optional example in
+no dependencies beyond the Rust standard library, and fits in one native source file. A second,
+optional example in
 [`examples/plugins/kiln/`](../examples/plugins/kiln/) shows a real `ssh.exec` plugin — a manifest with
 the broker capability and non-secret device/work configuration examples. Its README is the operator
 guide for profile/grant provisioning, the build-script JSON contract, retention, and rollback.
+
+**No plugin is shipped by the product.** The examples are source in this repository, not installed
+components. An operator may install a plugin whose manifest names **any** command they trust — a
+native binary or a script — and the hub runs it as a child process. The reference is native so the
+documented example does not depend on a particular script host.
 
 ## The directory
 
@@ -31,8 +37,12 @@ A plugin is one directory containing at least:
 ```
 hello/
   plugin.json    the manifest: identity, argv, working directory, environment
-  plugin.ps1     the MCP server (any executable or script the manifest names)
+  main.rs        the MCP server's source (Rust, standard library only)
+  README.md      build and smoke-test instructions
 ```
+
+Compile the example before installing it (`rustc -O main.rs -o hello.exe`; see its README). The
+binary is what the manifest's `command` names; the source and the binary live in the same directory.
 
 The directory stays where you keep it. Installing **registers its path**; the hub does not copy the
 files, and removing the plugin never deletes them.
@@ -58,7 +68,7 @@ manifest is validated before anything is spawned.
 `command[0]` must resolve when the plugin is added: an absolute path, a path containing `/` or `\`
 (relative to the plugin directory), or a name found on `PATH`. `~` is not expanded.
 
-The reference manifest, exactly as shipped:
+The reference manifest, exactly as committed:
 
 ```json
 {
@@ -66,12 +76,15 @@ The reference manifest, exactly as shipped:
   "namespace": "hello",
   "name": "Hello",
   "version": "0.1.0",
-  "description": "Two friendly tools, and the reference for writing a plugin.",
-  "command": ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "plugin.ps1"],
+  "description": "Two friendly tools, and a small native reference for writing a plugin.",
+  "command": ["./hello.exe"],
   "cwd": ".",
   "env": { "HELLO_GREETING": "hi" }
 }
 ```
+
+`command` is argv, not a shell line: the hub starts `command[0]` directly with the remaining entries as
+arguments. The example's `./hello.exe` is resolved inside the plugin directory.
 
 ## The protocol
 
@@ -347,16 +360,11 @@ open, and the example copied to a directory on the device, for example
 The old console-host end-to-end script retired with the console crate in C5e; the page path above
 and the device's own tests are the current proof.
 
-The protocol alone can be checked without the hub, by piping four lines into the server:
+The protocol alone can be checked without the hub, by piping four lines into the server. Save them
+as `ask.jsonl` (the same four lines shown in the example's README) and run:
 
-```powershell
-$ask = @'
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
-{"jsonrpc":"2.0","method":"notifications/initialized"}
-{"jsonrpc":"2.0","id":2,"method":"tools/list"}
-{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"greet","arguments":{"name":"Ada"}}}
-'@
-$ask | powershell -NoProfile -ExecutionPolicy Bypass -File plugin.ps1
+```sh
+./hello.exe < ask.jsonl
 ```
 
 See [`examples/plugins/hello/README.md`](../examples/plugins/hello/README.md) for the reference's

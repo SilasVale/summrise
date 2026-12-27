@@ -1,4 +1,4 @@
-# Device browser: pack, discovery, and diagnostics
+# Device browser: pack, resolution, and diagnostics
 
 This is the operator/developer reference for the device's `browser.*` capability. The browser runs **on
 the device**, not on the hub entry: the Rust device process starts a headless Chromium and drives it over the
@@ -7,11 +7,14 @@ no Node runtime. Release notes and the visible-vs-headless default live in
 [RELEASE.md](../RELEASE.md) (sections "The browser comes from the installer" and "The browser is
 headless unless someone asks to watch").
 
-**Scope of this document:** what ships today is the installer-bundled browser pack plus the single-process
-CDP path in [`browser.rs`](../../device/device/src/capabilities/browser.rs). The separate Rust broker /
-sidecar lifecycle work is **PENDING — not shipped** (see the last section). Do not plan operations around
-it yet. **Historical: 2.0.42 had a managed-pack-delivery defect on a version transition; it was
-fixed in the post-tag 2.0.43 work, so current releases are not affected** — see §3 (PB-1/PB-2).
+**Scope of this document:** the supported browser is the installer-bundled pack at
+`<install>/browser/current`, launched by the single-process CDP path in
+[`browser.rs`](../../device/device/src/capabilities/browser.rs). The product does **not** discover or
+fall back to a system Chrome/Edge; an explicitly configured executable is a development/test override
+(§4). The optional in-tree broker (`SUMMRISE_BROWSE_BROKER`) is off by default and outside the
+supported surface (§7). **Historical: 2.0.42 had a managed-pack-delivery defect on a version
+transition; it was fixed in the post-tag 2.0.43 work, and in 2.2.16 the runtime no longer downloads
+the pack at all** — see §2–§3.
 
 ## 1. Managed pack layout
 
@@ -24,13 +27,16 @@ install root:
     ...                           # the rest of the unpacked archive
 ```
 
-`discover_chrome` resolves the pack as `<install>/browser/current` and accepts, in this order of file
+`resolve_chrome` reads the pack as `<install>/browser/current` and accepts, in this order of file
 names: `chrome-headless-shell.exe`, `chrome.exe`, `chrome-headless-shell`, `chrome`, `Chromium`. The first
 existing file wins; both spellings are probed on every platform so the same resolver serves Windows,
-Linux, and macOS. The NSIS installer writes the pack with `SetOutPath "$INSTDIR\browser\current"` and
-`File /r "${BROWSER_SOURCE}\*"` under `!ifdef BROWSER_SOURCE`
-([`summrise.nsi`](../../device/installer/summrise.nsi)). The installer preserves `current` across
-upgrades; a missing pack is a fallback, not a fatal install error.
+Linux, and macOS. When the chosen file is the pinned `chrome-headless-shell.exe`, its size and
+SHA-256 are verified against the release pin before launch. The NSIS installer writes the pack with
+`SetOutPath "$INSTDIR\browser\current"` and `File /r "${BROWSER_SOURCE}\*"` under
+`!ifdef BROWSER_SOURCE` ([`summrise.nsi`](../../device/installer/summrise.nsi)). The installer
+preserves `current` across upgrades. Installer CI always passes `BROWSER_SOURCE`, so the release
+setup always carries the pack; a pack that is missing or does not match the pin refuses browser
+calls with an actionable error (there is no system-browser fallback).
 
 The pack is `chrome-headless-shell`: same Blink/V8 and CDP as full Chrome, no UI. That matters in a
 Windows service session, where a regular browser can start and then exit instead of opening its
@@ -52,13 +58,22 @@ The real makensis call passes the extracted directory as `-DBROWSER_SOURCE`.
 | SHA-256 | `1bdd1b02c008e69d8fdf013a2832fb0ff637a96f4b18e58f46a7ae07b28cc736` |
 
 **Size consequence:** **historical (0.3.254)** figures: 100,152,244 B with the pack versus ~6.8 MB
-without; about 326 MB installed. **Current (2.0.42)** figures, from the
-the 2.0.42 release notes (git history only) and the published asset list: pack zip
+without; about 326 MB installed. **Current (2.0.42 measured)** figures, from the
+2.0.42 release notes (git history only) and the published asset list: pack zip
 **129,166,143 B**, setup `SummriseSetup-2.0.42-canary.exe` **187,174,165 B**, pack executable
 **224,965,632 B** (~225 MB). Budget roughly +129 MB of zip / +225 MB of exe over a packless build.
 Chrome for Testing is Chrome-branded and used for the internal canary; a public distribution should
 substitute a redistributable Chromium build. The runtime contract does not change — a headless
 Chromium with CDP under `browser/current`.
+
+**Current (2.2.16) pack delivery: the installer carries it; the runtime only verifies.** The pin in
+[`browser_pack.rs`](../../device/device/src/update/browser_pack.rs) carries the version, the zip
+digest/size (build-time and offline helper) and the executable digest/size (the installed tree). The
+old runtime download is gone: the pin has no URL and `BrowserPackFetcher` is a refusing stub with no
+HTTP client. The Unix `scripts/install-browser-pack.sh` and the offline
+`install_verified_browser_pack` helper remain for a locally supplied archive; nothing on the runtime
+path calls them. A missing or mismatched pack is recorded as `browser_pack.delivery` with outcome
+`missing` and is never fetched or silently treated as present.
 
 The P0 pack pipeline landed on `main` as `2094257e` (`build(installer): always carry the pinned
 headless-shell browser pack`); the local build/hash/unzip dry run and the fail-closed check were
@@ -79,16 +94,15 @@ the installer is built.
 
 Run the channel-qualified setup as an administrator, for example:
 
-```powershell
-SummriseSetup-2.0.42-canary.exe /S /D=C:\SummriseInstall
+```text
+SummriseSetup-2.2.16-canary.exe /S /D=C:\SummriseInstall
 ```
 
-The example names the current 2.0.42 canary asset; install whatever `release-canary.json` names
-when you run this. The 0.3.254 example in earlier revisions was historical.
-Every CI-built setup is the clean-machine story: the pack is already inside the installer's LZMA
-payload, so no separate browser download or system Chrome is required. Verify after install that
-`C:\SummriseInstall\browser\current\chrome-headless-shell.exe` exists and that the device answers
-`/api/health`.
+The example names the current 2.2.16 canary asset; install whatever `release-canary.json` names
+when you run this. **Every CI-built setup is the clean-machine story:** the pack is already inside the
+installer's LZMA payload, so no separate browser download or system Chrome is required. Verify after
+install that `C:\SummriseInstall\browser\current\chrome-headless-shell.exe` exists and that the
+device answers `/api/health`.
 
 ### Unix / hand-seeded pack
 
@@ -108,136 +122,81 @@ truncated download must not destroy the working pack), prefers `chrome-headless-
 archive's hash** — check it yourself against the pin in §2 before installing. On Windows, a hand-seeded
 pack is simply the extracted directory placed at `<install>\browser\current`.
 
-A setup built by hand without `BROWSER_SOURCE` is still small and still works, but it falls back to a
-system browser (§4–§7). That is a developer's own-machine path, not a supported clean-machine install.
+A setup built by hand without `BROWSER_SOURCE` is still small, but it carries no pack; browser
+calls then refuse with the missing-pack error until a pack is seeded at `<install>/browser/current`.
+That is a developer's own-machine path, not a supported clean-machine install; there is no
+system-browser fallback.
 
-### Auto-update delivery of the pack
+### Runtime verification of the pack
 
-> **Known defect in 2.0.42: managed pack delivery on a version transition fails; fixed only in
-> post-tag 2.0.43 work.** In the real 2.0.41→2.0.42 test on `DESKTOP-84T3LIN` the version changed but
-> the pack stayed missing and no delivery event was written. Do not expect a 2.0.42 device to heal a
-> missing pack after an update; restore the pack by hand or reinstall the pack-carrying setup. These
-> are PB-1 (delivery fails) and PB-2 (the failure is not durable in `<data>/events.jsonl`).
+The update payload carries only the signed device exe and sidecar; `<install>/browser/current` is
+delivered by the installer and preserved across updates. The device checks it twice, and **neither
+check downloads anything**:
 
-The update payload itself is unchanged: it still carries only the signed device exe and sidecar. Since
-2.0.40 the **setup** bundles the pack, but a 2.0.37→2.0.40 **auto-update** only replaced exe/json, so
-`<install>\browser\current` never appeared and the device reported `browser_pack_missing`. The
-staging-time check below (option B, chosen over putting a 129 MB zip in every update payload) is what
-2.0.42 runs — it is **not** sufficient on a version transition:
+1. **After a release is verified and staged**, the device checks the installed pack: it hashes the
+   executable and compares both size and SHA-256 with the pin. A match means `Present`, including
+   packs a setup installed years ago.
+2. **On every service start** — the first one under a new version — the same check runs once,
+   unconditionally, as a detached task. A sha match is `Present`; a missing or wrong pack is
+   `Missing(reason)`. This is the post-swap guarantee: staging's answer is only a snapshot, so the
+   start check re-verifies and audits what the new version actually booted with. It does not block
+   serving, and the event can appear minutes after the start.
 
-1. After a release is verified and staged, the device checks `<install>/browser/current`. It hashes
-   the installed executable and compares both size and SHA-256 with the pin. A match means
-   `Present` — **no download**, including packs that a setup installed years ago.
-2. Only when the pack is missing or wrong does the device fetch the pack as its own asset. The URL,
-   zip SHA-256, zip size, executable name, executable SHA-256 and executable size are compile-time
-   pins in [`update.rs`](../../device/device/src/update.rs), kept identical to the `BROWSER_PACK_*`
-   pins in [`installer.yml`](../../.github/workflows/installer.yml) and the rehearsal script. The GET
-   is bounded by the pinned zip size; an overlong body is refused while it is read. The pinned
-   registry may redirect to its CDN on another **https** host (the digest gate, not the host, is the
-   trust boundary); a scheme downgrade or a chain over the configured cap is refused. This cross-host
-   redirect allowance is **2.0.43, not shipped in 2.0.42** — see the 2.0.42 release notes (~line 85);
-   in 2.0.42 a cross-host CDN redirect was still refused.
-3. The device refuses the whole pack on a size or SHA-256 mismatch, unpacks it under a temporary
-   sibling (rejecting path traversal), re-verifies the extracted executable's digest, and renames it
-   into `browser/current`. An existing `current` is moved aside first and moved back if the new tree
-   cannot be put in place. There is no half-installed pack at any point.
-4. A download or disk failure is reported as `Missing(<reason>)`, not silently as success. The
-   staged/updated device executable is still installed, and the previous browser tree is preserved.
-   An offline device with a correct pack is unaffected; an offline device with no pack keeps working
-   with whatever system browser discovery finds (§4), and the reason says the download failed.
-5. **2.0.43, not shipped in 2.0.42 — the post-swap / start-recheck.** Staging's answer is only a
-   snapshot: in the measured 2.0.42 transition the 23:09 check saw a correct pack (`Present`, no
-   download), the pack was moved away at 23:27, and the 23:32 launcher swap left the new version with
-   no pack and no delivery event. **In 2.0.42 there is no re-check after the swap.** The post-tag
-   (2.0.43) work adds: **every service start — the first one under a new version — re-runs the same
-   check once, unconditionally** (one exception: if `BrowserPackFetcher::new` cannot build the
-   transport client, the start logs that on stderr and no check runs). It is idempotent: a sha match
-   is still `Present` with no download; a missing or wrong pack is fetched and verified exactly as at
-   staging. Staging's call remains an early heal; the 2.0.43 start call guarantees only that the
-   delivery decision is re-checked and audited, not that a pack is on disk. The task is a detached
-   spawn, not awaited: an offline device with a missing pack ends as `Missing`, and the event can
-   appear minutes after the start. **None of this paragraph describes shipping 2.0.42 behavior.**
-
-**2.0.43, not shipped in 2.0.42:** each audited attempt appends one `browser_pack.delivery` row to
-`<data>/events.jsonl` (inside the same tail the panel shows; an append failure is logged on stderr
-and does not stop the check), for example:
+Each audited attempt appends one `browser_pack.delivery` row to `<data>/events.jsonl` (inside the
+same tail the panel shows; an append failure is logged on stderr and does not stop the check), for
+example:
 
 ```json
-{"event":"browser_pack.delivery","ts_ms":1796...,"version":"2.0.43","pack_version":"158.0.8120.0","exe_sha256":"b61a280f...","outcome":"installed","reason":null,"reason_kind":"none","run_id":null}
+{"event":"browser_pack.delivery","ts_ms":1796...,"version":"2.2.16","pack_version":"158.0.8120.0","exe_sha256":"b61a280f...","outcome":"present","reason":null,"reason_kind":"none","run_id":null}
 ```
 
-`outcome` is `present`, `installed` or `missing`; a `Missing(<reason>)` is persisted in `reason`
-with `reason_kind: "pack_delivery"`, never only on service stderr. **Known defect PB-2 in 2.0.42:**
-no `browser_pack.delivery` row is written at all, so the failure is invisible in
-`<data>/events.jsonl`; on 2.0.42 the `summrise-device: managed browser pack: ...` stderr line is the
-only trace. This is **not** a `/api/health` field (§5); it is an update-path audit row.
+`outcome` is `present` or `missing`; a missing pack persists its reason with
+`reason_kind: "pack_delivery"`. This is **not** a `/api/health` field (§5); it is an update-path
+audit row. A `browser.*` call on a missing/mismatched pack answers `browser_pack_missing` /
+`PackInvalid` with the same reason and an actionable message.
 
-**Verification of a real transition (2.0.43, not shipped in 2.0.42)** must assert all three, not just
-the version: (i) `current.txt`
-and `previous.txt` show the new and old versions; (ii) `<install>\browser\current\chrome-headless-shell.exe`
-exists and its SHA-256 equals the pinned `exe_sha256`; (iii) `events.jsonl` has a `browser_pack.delivery`
-row for the new `version` whose `ts_ms` is not earlier than `state.json`'s `service.startedAt`
-(converted to ms), whose outcome is `present` or `installed`, and whose `exe_sha256` equals
-`b61a280fd7c690eb5d1d7f28bde3473ea1286c4657e96c5696aabafda94be665`; and **no** `missing` row for
-that version at or after that start. A `browser_pack_missing` observation is an `ApiError` code
-from a `browser.*` call ([`broker.rs`](../../device/device/src/browse/broker.rs)), not a numeric
-field named `browser_pack_missing=1`. Missing any one assertion is a FAIL. **On 2.0.42 this
-verification FAILS:** the version changes but the pack stays missing (PB-1) and no
-`browser_pack.delivery` row exists (PB-2).
+**Historical (2.0.42 / 2.0.43):** the 2.0.41→2.0.42 transition on `DESKTOP-84T3LIN` changed the
+version while the pack stayed missing and wrote no delivery row (PB-1/PB-2); post-tag work added the
+start re-check and the delivery row above. Those releases tried to re-download the pack from the
+pinned mirror; 2.2.16 removed that download, so a missing pack is now a hard, audited refusal rather
+than a heal-from-network attempt.
 
-Operating constraints: the write stays under the install root, so it needs the same ACL as exe
-staging — no elevation, no user profile, no registry. Peak transient disk use is the pinned 129 MB
-zip plus the unpacked tree (~326 MB) while the old `current` is still present; a full disk is a
-fail-closed write error with the old tree intact. `UpdateConfig::deliver_browser_pack` gates the
-fetch so explicit-key/mock update paths do not contact the pack host; the device's production paths
-enable it.
+The in-service start check ([`main.rs`](../../device/device/src/main.rs)) and the start path in
+[`serve/startup.rs`](../../device/device/src/serve/startup.rs) both run the verification; hashing
+the ~225 MB executable occupies a runtime worker for seconds, with zero network traffic. The offline
+`install_verified_browser_pack` helper still verifies a locally supplied archive before staging it,
+for tests and hand-seeded installs only.
 
-**Hidden costs of the 2.0.43 start re-check (not shipped in 2.0.42).**
-`browser_pack_matches` reads the whole ~225 MB pinned
-executable and hashes it on every start ([`update.rs`](../../device/device/src/update.rs)), occupying
-one runtime worker for seconds. With an intact pack there is zero network traffic. With a missing
-pack the detached task may spend up to the 10-minute `DEFAULT_TOTAL_TIMEOUT` (10 s connect) fetching;
-serving is not blocked, but the delivery event can lag — possibly past a quick restart — and the
-task is cancelled if the process exits first. The in-service start check
-([`main.rs`](../../device/device/src/main.rs)) also enables `deliver_browser_pack`, so if it finds a
-new release at the same moment both paths may install the same pack concurrently (unique temporary
-directories, no mutex between them).
+## 4. Resolution order
 
-## 4. Discovery order
+`resolve_chrome` picks exactly one executable, in this order:
 
-`discover_chrome` picks exactly one executable, in this order:
+1. **An explicitly configured executable** — `SUMMRISE_CHROME` or `SUMMRISE_BROWSER_PATH` — but only
+   when it names an existing file. A stale value falls through, so an operator's shell variable cannot
+   hide the managed pack.
+2. **The managed pack** at `<install>/browser/current` (when the device knows its install root). The
+   pinned `chrome-headless-shell.exe` is size- and SHA-256-verified before launch.
 
-1. **`SUMMRISE_CHROME`**, but only when it names an existing file. A stale value falls through, so an
-   operator's shell variable cannot hide an installed browser.
-2. **The managed pack** at `<install>/browser/current` (when the device knows its install root).
-3. **System candidates**, first existing file wins:
-
-   - Linux: `/usr/bin/google-chrome`, `/usr/bin/google-chrome-stable`, `/usr/bin/chromium`,
-     `/usr/bin/chromium-browser`, `/snap/bin/chromium`
-   - macOS: `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`,
-     `/Applications/Chromium.app/Contents/MacOS/Chromium`
-   - Windows: `C:\Program Files\Google\Chrome\Application\chrome.exe`,
-     `C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
-     `C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
-     `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`
-
-All candidate paths are listed for all platforms; a path for another OS simply costs one `is_file`.
-Edge is a candidate because it is Chromium (same flags and CDP) and Windows 11 ships it without Chrome —
-a machine with only Edge used to answer `ChromeNotFound`, which was a missing *candidate*, not a missing
-browser.
+There is no step 3. The product never searches `/usr/bin`, `Program Files`, the registry or `PATH`
+for Chrome/Edge/Chromium. Conventional installs are used only by test builds and by the Windows
+lifecycle lane, which resolves one itself and passes it to the launcher as `SUMMRISE_CHROME` (§3).
+The broker shares this resolver; `SUMMRISE_BROWSE_ALLOW_SYSTEM_BROWSER` no longer exists.
 
 ### `SUMMRISE_CHROME` semantics
 
-It is a development override holding the **full path to the executable** (not a directory, not an
-argument string). It wins over the managed pack only if the file exists; otherwise discovery silently
-continues to the pack and system candidates. It is read from the process environment **at process
-start**, and it is not an allowlist or a production configuration mechanism.
+It is a development/test override (and the visible-browser configuration) holding the **full path to
+the executable** (not a directory, not an argument string). It wins over the managed pack only if the
+file exists; otherwise resolution silently continues to the pack. It is read from the process
+environment **at process start**, and it is not an allowlist or a production configuration mechanism.
+`SUMMRISE_BROWSER_PATH` is the equivalent spelling read after it.
 
-```powershell
-# on the device, as an administrator
-[Environment]::SetEnvironmentVariable('SUMMRISE_CHROME', 'C:\Chromium\chrome-win\chrome.exe', 'Machine')
-sc stop SummriseLaunch
-sc start SummriseLaunch
+To try a different executable on a Windows device, set the machine environment variable outside the
+product and restart the launcher through the native ops runner, for example from an elevated prompt:
+
+```text
+setx /M SUMMRISE_CHROME "C:\Chromium\chrome-win\chrome.exe"
+summrise-ops service stop --name SummriseLaunch
+summrise-ops service start --name SummriseLaunch
 ```
 
 Two measured traps:
@@ -248,30 +207,34 @@ Two measured traps:
   environment. Restarting only the app re-reads nothing.
 
 `SUMMRISE_BROWSER_VISIBLE=1` is a separate switch: any value except `0` asks for a visible browser in the
-operator's session and falls back to headless if the helper cannot start it. The default stays headless.
+operator's session. Visible mode needs an explicit executable (`SUMMRISE_CHROME` or
+`SUMMRISE_BROWSER_PATH`); the helper refuses clearly without one and the capability falls back to the
+managed headless browser. The default stays headless.
 
 ## 5. Health and failure classes
 
-The shipped 2.0.42 build **does** have a minimal `browse` block in `/api/health`:
+`/api/health` carries a `browse` block:
 `{"browse":{"mode":"off","state":"off","pid":null,"rss_mb":null,"contexts":0,"pages":0,"last_error":null}}`
-— the fields are null/zero when the broker is off. It reports the capability surface, not success:
-health still answers `ok` for the device process even when a browser call will fail. The full
-sidecar/context/takeover surface is **PENDING** (§7). Diagnose a browse failure by making a browser
-tool call (e.g. `browser.open`) and reading the typed error that comes back; the tool's error text is
-the rendered `BrowserError` from [`browser.rs`](../../device/device/src/capabilities/browser.rs).
+— the fields are null/zero when the broker is off (the default; §7). It reports the capability
+surface, not success: health still answers `ok` for the device process even when a browser call will
+fail. Diagnose a browse failure by making a browser tool call (e.g. `browser.open`) and reading the
+typed error that comes back; the tool's error text is the rendered `BrowserError` from
+[`browser.rs`](../../device/device/src/capabilities/browser.rs).
 
 | Class | What it means | Error text |
 |---|---|---|
-| `ChromeNotFound` | Neither `SUMMRISE_CHROME` nor any conventional path named an existing executable. The pack is missing *and* there is no system browser. | `no Chrome, Chromium or Edge was found; install one or set SUMMRISE_CHROME to its executable` |
+| `ChromeNotFound` | No managed pack is installed under `<install>/browser/current` and no explicit `SUMMRISE_CHROME` / `SUMMRISE_BROWSER_PATH` names an existing file. | `the managed browser pack is missing: no browser executable under <install>/browser/current. The release installer bundles it, so reinstall Summrise; for development, set SUMMRISE_CHROME to an explicit executable` |
+| `PackInvalid { reason }` | The managed pack exists but its pinned executable's size/SHA-256 does not match the release pin. | `the managed browser pack does not match the pinned release: <reason>. Reinstall Summrise; the installer bundles <install>/browser/current` |
 | `Spawn { path, message }` | The executable exists but the OS could not start it. | `cannot start <path>: <message>` |
 | `Launch` (**start failed**) | The process started but did not open its CDP debugger endpoint within the readiness window (also covers a debugger port taken between selection and bind, retried a bounded number of times). | `the browser did not start: <message>` |
 | `Timeout` / `Protocol` / `WebSocket` / `Http` / `Screenshot` / `Io` | The browser answered incorrectly or the command/profile failed after a successful start. | `... did not answer within ... ms`, `... failed: ...`, etc. |
 
-**Windows service-session Edge 1002.** Measured on `DESKTOP-14RJCR8`: Edge 156 exits **1002** when a
-SYSTEM service launches it headless, even with `--no-sandbox`, while the managed headless shell answers
-immediately. This is a `Launch` / **"browser did not start"** case, **not** `ChromeNotFound` — the
-executable was found. The remedy is to install the CI-built pack (or seed `<install>/browser/current`),
-not to keep pointing `SUMMRISE_CHROME` at Edge and adding flags.
+**Windows service-session Edge 1002 (historical).** Measured on `DESKTOP-14RJCR8`: Edge 156 exits
+**1002** when a SYSTEM service launches it headless, even with `--no-sandbox`, while the managed
+headless shell answers immediately. This is why the product does not treat a system browser as a
+fallback: an installed Edge is not a working service-session browser. A `Launch` /
+**"browser did not start"** for an explicitly configured executable is not `ChromeNotFound`; the
+remedy is to let the installer place the managed pack.
 
 **Linux sandbox abort.** A Chrome that dies with `SIGABRT` and
 `FATAL:sandbox/linux/services/credentials.cc` never reached CDP: the host gave it neither an
@@ -282,43 +245,44 @@ so set it only where you trust the pages the browser visits.
 
 Triage order:
 
-1. Confirm the install root and that `browser/current/<executable>` exists (§1).
-2. Confirm `SUMMRISE_CHROME` is not set at **Machine** level to a stale/unsuitable executable; restart
-   `SummriseLaunch` after any change (§4).
-3. Call a browser tool and read the class from its error text; `ChromeNotFound` means provision a pack,
-   "did not start" means the chosen binary cannot serve CDP from the service session.
+1. Confirm the install root and that `browser/current/chrome-headless-shell.exe` exists and matches
+   the pin (§1).
+2. Confirm `SUMMRISE_CHROME` / `SUMMRISE_BROWSER_PATH` is not set at **Machine** level to a
+   stale/unsuitable executable; restart `SummriseLaunch` through `summrise-ops service stop|start`
+   after any change (§4).
+3. Call a browser tool and read the class from its error text; `ChromeNotFound`/`PackInvalid` means
+   install or repair the pack, "did not start" means the chosen binary cannot serve CDP from the
+   service session.
 4. Check the device's process tree and logs for a browser child that exited; clean-profile/retry logic
    already handles a port race and stale profile locks boundedly.
 
-## 6. Without a pack: fallback and clean-machine recommendation
+## 6. Without a pack: refusal and clean-machine recommendation
 
-A packless (hand-built) setup discovers a system Chrome, then Chromium, then Edge; with
-`SUMMRISE_CHROME` set, that override wins. This path works on a developer's desktop with a usable Chrome
-and is convenient for debugging, but it is **not** the clean-machine story: on a Windows device whose
-only browser is Edge, a SYSTEM service gets exit 1002 and `browser did not start` instead of a working
-capability.
+There is no system-browser fallback. A setup without a pack (or an install whose
+`<install>/browser/current` is missing/corrupt) refuses browser calls with `ChromeNotFound` /
+`PackInvalid`, records a `missing` delivery row, and leaves the rest of the device serving. A
+developer's own-machine path is to point `SUMMRISE_CHROME` at an explicit executable (§4); that is
+never a clean-machine install.
 
 **Recommendation:** deploy the CI-built installer (pack always bundled), keep `<install>/browser/current`
 intact across upgrades, leave `SUMMRISE_CHROME` unset in production, and treat a missing pack as an
-install defect rather than relying on whatever browser happens to be on the machine. For an offline or
-Unix device, seed the pack with `scripts/install-browser-pack.sh` after verifying the archive hash.
+install defect. For an offline or Unix device, seed the pack with
+`scripts/install-browser-pack.sh` after verifying the archive hash.
 
-## 7. PENDING — not shipped
+## 7. Optional in-tree broker — off by default, not the supported surface
 
-The following are **proposals / in-flight work only**; none of it is available in the shipped build, and
-this document does not claim operational support for it:
+The repository also carries a broker supervisor (`device/device/src/capabilities/browser/broker/`)
+selected by `SUMMRISE_BROWSE_BROKER`: absent or any value other than `shadow`/`on` means `off`, and
+the supported product path in §1–§6 is the direct single-process capability. The broker is in-tree
+and shares the managed-pack resolver (no system-browser override), but it is not part of the
+supported operator surface:
 
-* A separate Rust `summrise-browse` broker sidecar that owns browser lifecycle and gives each MCP
-  session its own `BrowserContext` on one long-lived headless shell, with idle (60 s) and hard (15 min)
-  deadlines, a 1 GB OS-enforced limit (Windows Job Object / Linux cgroup v2), one crash restart, and a
-  per-boot loopback token (`SUMMRISE_BROWSE_BROKER` / `SUMMRISE_BROWSE_TOKEN`).
-* The **full** browse surface beyond the shipped minimal block: live `state`, `pid`, `rss_mb`,
-  `contexts`, `pages`, `last_error` values (`/api/health` ships null/zero values when the broker is
-  off), plus `browser_pack_missing` / `browse_*` journal diagnostics and sidecar-owned context
-  takeover.
-* Layered routing (`browse.fetch` / `browse.read` / session tools / `browse.attach`) with a11y snapshots
-  as the default response.
+* The broker has its own health block (`mode`, `state`, `pid`, `rss_mb`, `contexts`, `pages`,
+  `last_error`); `/api/health` always carries that object, with null/zero values when the broker is
+  off. It reports the capability surface, not success.
+* A per-boot loopback token (`SUMMRISE_BROWSE_TOKEN`) is passed in the environment, never in argv.
+* Layered routing (`browse.fetch` / `browse.read` / session tools / `browse.attach`) with a11y
+  snapshots as the default response was never merged (it sat in an isolated worktree, flag default
+  `off`); the direct capability is the shipped behaviour.
 
-The design note lived in the removed local scratch tree (deleted 2026-12-17); the layered-routing
-adapter was never merged (it sat in an isolated worktree, flag default `off`). The shipped
-behaviour is the one described in §1–§6.
+The design note lived in the removed local scratch tree (deleted 2026-12-17).
