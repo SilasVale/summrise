@@ -545,7 +545,7 @@ jobs:
             $sig = Get-AuthenticodeSignature -LiteralPath $file
             if ($sig.Status -ne 'Valid') { throw "Get-AuthenticodeSignature is $($sig.Status) for $file" }
             if ($sig.SignerCertificate.Subject -notlike '*CN=Summrise Internal Code Signing*') {
-              throw "unexpected signer for $file: $($sig.SignerCertificate.Subject)"
+              throw "unexpected signer for ${file}: $($sig.SignerCertificate.Subject)"
             }
             Write-Host "verified: $file ($($sig.SignerCertificate.Subject))"
           }
