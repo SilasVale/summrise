@@ -1529,8 +1529,8 @@ async fn fleet_token_target_checks_and_door_separation() {
 
     // D8/D11: a destructive fleet call without the token's `allow_destructive` is not a hard
     // deny at admission — the target is told `allow_destructive = false`, target authorization
-    // answers Ask, and the target's local page decides. Group policy `allow_member_destructive =
-    // false` stays a hard Deny and never reaches the target executor.
+    // answers Ask, and the target's local page decides. A fleet token keeps its own consent; the
+    // group's `member_page_destructive` policy narrows member *pages*, not fleet tokens.
     net.mutate_view(&peer, |view| {
         view.snapshot.tokens[0].device_ids = vec![peer.clone()];
         view.snapshot.tokens[0].tools = vec!["terminal.create".to_owned()];
@@ -1558,12 +1558,12 @@ async fn fleet_token_target_checks_and_door_separation() {
         "the target is told there is no standing destructive consent, so it asks"
     );
 
-    // The group policy keeps its hard Deny.
+    // Policy false + token consent true: the fleet token's own consent still admits it.
     net.mutate_view(&peer, |view| {
         view.snapshot.tokens[0].allow_destructive = true;
         view.snapshot.policy.allow_member_destructive = false;
     });
-    let err = b
+    let consented = b
         .target
         .mcp_call(
             &owner,
@@ -1574,12 +1574,44 @@ async fn fleet_token_target_checks_and_door_separation() {
             ),
         )
         .await
-        .expect_err("group policy denies member destructive tools");
-    assert_eq!(err.code, "destructive_not_permitted");
+        .expect("the fleet token's own destructive consent admits the call");
+    assert_eq!(consented["result"]["isError"], false, "{consented}");
+    let all_calls = b.executor.calls();
+    let last = all_calls
+        .last()
+        .expect("the target executed the consented call");
+    assert_eq!(last.tool.as_deref(), Some("terminal.create"));
     assert_eq!(
-        b.executor.calls().len(),
-        calls.len(),
-        "a policy-denied destructive call never reaches the executor"
+        all_calls.len(),
+        calls.len() + 1,
+        "a consenting fleet token reaches the executor once"
+    );
+
+    // Policy false + token consent false: still admitted, but the target is told there is no
+    // standing consent (its Ask is the no-approval workbench's `approval_unavailable`).
+    net.mutate_view(&peer, |view| {
+        view.snapshot.tokens[0].allow_destructive = false;
+    });
+    let unconsented = b
+        .target
+        .mcp_call(
+            &owner,
+            &make(
+                fleet(&token),
+                "fleet",
+                tool_call(29, "terminal.create", json!({})),
+            ),
+        )
+        .await
+        .expect("missing fleet consent reaches the target Ask without group policy deny");
+    assert_eq!(unconsented["result"]["isError"], false, "{unconsented}");
+    let all_calls = b.executor.calls();
+    let last = all_calls
+        .last()
+        .expect("the target executed the unconsented call through the test executor");
+    assert!(
+        !last.allow_destructive,
+        "the target still receives no destructive consent"
     );
 }
 

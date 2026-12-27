@@ -469,23 +469,20 @@ fn admit_fleet_token(
                 "this tool is not in the fleet token's scope",
             ));
         }
-        // Registry tools declare destructive explicitly; plugin tools are resolved by the
-        // device's execution gate with the same `allow_destructive` value passed below.
-        //
-        // D8/D11: only the group policy (`allow_member_destructive = false`) is a hard Deny here.
-        // A token that simply lacks `allow_destructive` reaches the target with
-        // `allow_destructive = false`: target authorization answers Ask and the target's local
-        // page decides (allow once / deny); its Ask is never bypassed by this admission.
-        // B3/F4: fail closed for plugin tools whose destructiveness the registry cannot classify
-        // (`None`): the group's `allow_member_destructive = false` denies them here, before any
-        // target Ask/pending could run them. Only a registry tool known to be non-destructive
-        // (`Some(false)`) passes this gate.
-        if summrise_core::registry::is_destructive(requested) != Some(false)
+        // Fleet tokens keep their own per-token destructive consent (D8/D11): the group's
+        // `member_page_destructive` policy narrows *member page* grants (`admit_page_grant`
+        // below), not a token's standing consent. A token that carries `allow_destructive`
+        // reaches the target with that value; one that does not carries
+        // `allow_destructive = false` and the target's authorization answers Ask (on a
+        // no-approval workbench that Ask fails fast `approval_unavailable`). Fail closed for
+        // plugin tools whose destructiveness the registry cannot classify (`None`): only a
+        // registry tool known to be non-destructive (`Some(false)`) is silently admitted here.
+        if summrise_core::registry::is_destructive(requested).is_none()
             && !view.snapshot.policy.allow_member_destructive
         {
             return Err(DirectError::new(
                 "destructive_not_permitted",
-                "this group's policy does not permit destructive tools on this target",
+                "this group's policy does not permit unclassified plugin tools on this target",
             ));
         }
     } else if method == "tools/list" {
@@ -493,8 +490,7 @@ fn admit_fleet_token(
     }
 
     let hold = DirectHold::token(record.id.clone(), peer);
-    let allow_destructive =
-        record.allow_destructive && view.snapshot.policy.allow_member_destructive;
+    let allow_destructive = record.allow_destructive;
     Ok(AdmittedCall {
         session_hint: argument_hint(&params.request, &["session", "session_id"]),
         txn_hint: argument_hint(&params.request, &["txn", "txn_id"]),

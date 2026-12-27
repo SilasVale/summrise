@@ -83,9 +83,13 @@ destructive tool on another member's machine without a per-call confirmation.
 - The page bridge keeps minting the short-lived exact-tool grant with the effective policy value
   (`group/direct_mcp/caller.rs`), and admission still hard-denies a destructive page-grant call
   unless both the grant and the group policy allow it
-  (`group/direct_mcp/admission.rs`). The target also receives `allow_destructive` and applies its
-  own authorization; on the 2.2.14+ page an Ask fails fast with `approval_unavailable`, so a
-  destructive fleet/page call that needs a per-call decision has no approval surface to ask.
+  (`group/direct_mcp/admission.rs`). **Fleet tokens keep their own per-token consent:** the policy
+  field narrows member *pages*, not a fleet token's `allow_destructive`, so a DSH fleet token
+  minted with destructive consent keeps running `runs.exec`, `terminal.*` and `files.write` while
+  the canary policy is false. The target receives the effective `allow_destructive` and applies
+  its own authorization; a fleet call whose token lacks consent reaches that Ask, which on the
+  2.2.14+ page fails fast `approval_unavailable` (no approval surface). Unclassified plugin tools
+  stay hard-denied when the policy is false.
 - Audit names the actor: page-holder rows use `page:<caller>:<page_holder>` (the caller device and
   the stable page holder), fleet rows use `token:<record>:<caller>` (plus the client-scoped
   `#<client_id>` in v2.2.16); the tool, decision and destructive refusal are on the same row.
