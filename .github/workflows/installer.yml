@@ -297,6 +297,10 @@ jobs:
             echo "no signing certificate configured; the payload exes are unsigned"
             exit 0
           fi
+          # windows-latest does not put the Windows SDK's signtool on PATH; resolve it from the Kits.
+          sdk_bin="$(ls -d '/c/Program Files (x86)/Windows Kits/10/bin/'*/x64 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -n "$sdk_bin" ]; then export PATH="$sdk_bin:$PATH"; fi
+          command -v signtool >/dev/null 2>&1 || command -v signtool.exe >/dev/null 2>&1 || { echo "::error::signtool.exe not found under Windows Kits or PATH"; exit 1; }
           pfx="$RUNNER_TEMP/signing.pfx"
           printf '%s' "$PFX_BASE64" | base64 -d > "$pfx"
           exes=()
@@ -482,6 +486,10 @@ jobs:
             echo "no signing certificate configured; the installer is unsigned"
             exit 0
           fi
+          # windows-latest does not put the Windows SDK's signtool on PATH; resolve it from the Kits.
+          sdk_bin="$(ls -d '/c/Program Files (x86)/Windows Kits/10/bin/'*/x64 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -n "$sdk_bin" ]; then export PATH="$sdk_bin:$PATH"; fi
+          command -v signtool >/dev/null 2>&1 || command -v signtool.exe >/dev/null 2>&1 || { echo "::error::signtool.exe not found under Windows Kits or PATH"; exit 1; }
           pfx="$RUNNER_TEMP/signing.pfx"
           printf '%s' "$PFX_BASE64" | base64 -d > "$pfx"
           signtool sign /f "$pfx" /p "$PFX_PASSWORD" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 \
@@ -503,6 +511,10 @@ jobs:
             Write-Host 'no signing certificate configured; signature verification skipped (unsigned build)'
             exit 0
           }
+          $kits = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if ($kits) { $env:PATH = "$($kits.DirectoryName);$env:PATH" }
+          if (-not (Get-Command signtool -ErrorAction SilentlyContinue)) { throw 'signtool.exe not found under Windows Kits or PATH' }
           $root = 'device/installer/signing/summrise-internal-root.cer'
           if (-not (Test-Path -LiteralPath $root -PathType Leaf)) { throw "the E2a root certificate is missing: $root" }
           Import-Certificate -FilePath $root -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
