@@ -1573,114 +1573,6 @@ PY2
   ok "hub-ceremony --check fails a certificate past its 7-day lifetime and a missing root anchor"
 }
 
-test_windows_scripts() {
-  # Static guards only: this host has no PowerShell, so the .ps1 files are NOT executed here.
-  # Their -DryRun/-VerifyOnly runs are Phase 1 on DESKTOP-9VH92BJ (acceptance D0/F3); never claim them as run.
-  local ps="$DEPLOY"
-  local backup="$ps/backup-console-host.ps1" restore="$ps/restore-console-host.ps1" retire="$ps/console-retire.ps1"
-  local f
-  for f in "$backup" "$restore" "$retire"; do
-    [[ -s "$f" ]] || fail "missing PowerShell script: $f"
-    contains "$f" '#requires -Version 5.1'
-    contains "$f" '[CmdletBinding()]'
-    contains "$f" 'param('
-    contains "$f" 'Set-StrictMode -Version Latest'
-    contains "$f" "ErrorActionPreference = 'Stop'"
-    contains "$f" 'bf55e3a46b720dd9623aa854e5acf8e658a560d6e5b4af2a7575d69638775303'
-    contains "$f" 'seed-free'
-    if grep -Eqi 'Write-(Host|Output|Verbose|Debug|Information).*\$(opToken|sessionToken|authBody|sess|op|token|seedContent)\b' "$f"; then
-      fail "PowerShell script $f prints a secret variable"
-    fi
-    if grep -Eqi 'Write-(Host|Output|Verbose|Debug|Information).*\$\((opToken|sessionToken|authBody|seedContent)' "$f"; then
-      fail "PowerShell script $f prints a secret subexpression"
-    fi
-  done
-
-  # backup: seed-free kit, audit export in memory only, no-BOM JSON/manifest, receipt schema matching verify-rollback-kit.py
-  for pat in '-DryRun' '-VerifyOnly' '-SkipAuditExport' '-ExportAuditOnly' '-AuditExportFile' 'ExpectedConsoleSha256' \
-             'Get-ConsoleRunningReason' 'Assert-ConsoleStopped' 'grant.seed' 'grant.key' 'subkey.seed' \
-             "ExcludedDirNames = @('page')" 'console.sha256' 'backup.json' 'audit-export.jsonl' 'Get-FileHash' \
-             'UTF8Encoding($false)' 'Remove-Variable -Name opToken, sessionToken, authBody, auth' \
-             'live_console_sha256' 'excluded_seed_files' 'SEED FILE(S) IN KIT' 'Invoke-AuditExport' 'console-console.log' \
-             '-StateOnly' '-DataDir' 'Resolve-DataRoot' 'snapshot.sha256' 'snapshot_manifest_sha256' \
-             'state_files_present' 'Get-StateSnapshotPlan' 'Copy-StateSnapshot' 'Write-ManifestFile' \
-             'C:\SummriseConsole'; do
-    contains "$backup" "$pat"
-  done
-  if grep -Fq "Join-Path \$consoleFull 'data'" "$backup"; then
-    fail "backup still hardcodes <console>\\data; real 9VH store root is C:\\SummriseConsole itself (parse --data / -DataDir)"
-  fi
-  if ! grep -Eq 'ReadAllText\(\$tokenPath\)' "$backup"; then fail "backup should read operator.token in memory via \$tokenPath for the audit auth"; fi
-  if grep -Eq 'Get-Content.*(\$tokenPath|operator\.token)' "$backup"; then fail "backup should not read operator.token through pipeline output"; fi
-  # round 4: cmd set-var expansion, bounded audit route/meta, owner-only kit ACL
-  for pat in 'Expand-CmdText' '@?set\s+' '%([A-Za-z_]' 'AuditFromMs' 'AuditToMs' 'AuditExportRoute' \
-             'audit-export.meta.json' 'invalid_range' 'range_too_large' 'icacls.exe' '/inheritance:r' \
-             '/grant:r' 'SYSTEM:(OI)(CI)F' 'BUILTIN\Administrators:(OI)(CI)F' 'acl_secured' 'Get-Acl' \
-             'Get-KitAclState' 'Set-KitAcl' 'Write-DryRunAclPlan' 'x-audit-range' 'x-audit-since'; do
-    contains "$backup" "$pat"
-  done
-  contains "$backup" "AuditExportRoute = '/audit/export?from=0&to=4102444800000'"
-  if grep -Eq "AuditExportRoute = '/audit/export'[^?]" "$backup"; then
-    fail "backup default audit route must include from/to bounds (bare /audit/export returns HTTP 400 invalid_range)"
-  fi
-
-  # restore: verifies via backup -VerifyOnly, injects holder seed from outside the kit, archives target, no seed content read
-  for pat in '-KitDir' '-SeedSource' '-DryRun' '-VerifyOnly' '-Start' '-Force' 'backup-console-host.ps1' '-VerifyOnly -KitDir' \
-             'seed source must not be inside the kit' 'icacls.exe' 'schtasks.exe /run /tn SummriseConsole' \
-             'pre-restore-' 'restored console exe sha' 'C:\ProgramData\Summrise' 'SummriseLaunch' \
-             'state-only snapshot kit is not restorable' 'the console dir itself, as on 9VH' \
-             'Expand-CmdText' '@?set\s+' '%([A-Za-z_]' 'unexpanded %VAR%'; do
-    contains "$restore" "$pat"
-  done
-  if grep -Eqi 'Get-Content.*(\$SeedSource|\$seedSrcFull|\$seedFile)' "$restore"; then fail "restore reads the seed file contents (must copy it only)"; fi
-  if grep -Eqi 'Write-(Host|Output|Verbose|Debug|Information).*\$(seedContent|seedText|seedData)' "$restore"; then fail "restore prints seed content"; fi
-
-  # backup and restore must share an identical %VAR% expansion function (real run-console.cmd sets
-  # DIR=C:\SummriseConsole and passes --data %DIR%); they are standalone scripts (no shared dot-source).
-  extract_fn() { awk -v fn="$2" 'index($0, "function " fn "(") == 1 {on=1} on {print} on && $0 == "}" {exit}' "$1"; }
-  if ! diff -u <(extract_fn "$backup" Expand-CmdText) <(extract_fn "$restore" Expand-CmdText) >/dev/null; then
-    fail "backup and restore Expand-CmdText functions differ; keep the %VAR% parser identical in both scripts"
-  fi
-  ok "PowerShell backup/restore Expand-CmdText parsers are identical"
-  local realcmd="$DEPLOY/tests/fixtures/run-console-real.cmd"
-  for pat in 'set DIR=C:\SummriseConsole' 'set EXE=%DIR%\summrise-console.exe' '--data %DIR%' \
-             '--grant-key-file %DIR%\grant.seed' '--operator-token-file %DIR%\operator.token'; do
-    contains "$realcmd" "$pat"
-  done
-  ok "run-console-real.cmd fixture carries the real set DIR / %DIR% shape"
-
-  # tailnet-only snapshot receiver (9VH has no SSH/Python): executable, token header, allowlist, caps
-  local recv="$ps/snapshot-receiver.py"
-  [[ -x "$recv" ]] || fail "snapshot-receiver.py missing or not executable: $recv"
-  for pat in 'X-Upload-Token' 'compare_digest' 'refusing wildcard' 'owner-only' 'max-file-bytes' \
-             'max-total-bytes' 'audit.db' 'snapshot.sha256' 'backup.json' 'POST' 'done'; do
-    contains "$recv" "$pat"
-  done
-  ok "snapshot-receiver.py present (tailnet-only upload receiver; behavioural tests in test-python-tools.py)"
-
-  # retire: origin hub gate, kit verify, explicit confirmation, task delete, archive outside the live path, preserve device/Electron
-  for pat in '-ConfirmRetire' '-DryRun' '-VerifyOnly' '-ArchiveDir' 'ExpectedVersion' "role -ne 'hub'" "scope -ne 'hub'" \
-             'backup-console-host.ps1' '-VerifyOnly -KitDir' 'schtasks.exe /query /tn SummriseConsole' \
-             'schtasks.exe /delete /tn SummriseConsole /f' 'retire.json' 'SummriseLaunch' 'C:\ProgramData\Summrise' \
-             'untouched_note' 'live_path_absent' 'state-only snapshot kit is not restorable'; do
-    contains "$retire" "$pat"
-  done
-  if grep -Eqi 'Remove-Item.*(SummriseLaunch|ProgramData\\\\?Summrise|SummriseConsole)' "$retire"; then fail "retire deletes preserved device/Electron paths"; fi
-  if grep -Eqi 'Stop-Process|taskkill' "$retire"; then fail "retire kills processes (must wait for quiescence)"; fi
-  if grep -Eqi 'Remove-Item.*(SummriseLaunch|ProgramData\\\\?Summrise|SummriseConsole)' "$restore"; then fail "restore deletes device/Electron or console paths"; fi
-
-  # optional real parser check if PowerShell happens to exist
-  if command -v pwsh >/dev/null 2>&1; then
-    for f in "$backup" "$restore" "$retire"; do
-      PS_FILE="$f" pwsh -NoProfile -NonInteractive -Command '$e=$null; [System.Management.Automation.Language.Parser]::ParseFile($env:PS_FILE,[ref]$null,[ref]$e)|Out-Null; if($e.Count -gt 0){$e|ForEach-Object{$_.Message}; exit 1}' >/dev/null 2>&1 \
-        || fail "pwsh parser rejected $f"
-    done
-    ok "PowerShell scripts parse cleanly with pwsh (execution of -DryRun/-VerifyOnly still belongs to 9VH)"
-  else
-    ok "PowerShell scripts: static guards only (pwsh/powershell unavailable on this host; -DryRun/-VerifyOnly are Phase 1 on DESKTOP-9VH92BJ and are NOT claimed executed here)"
-  fi
-}
-
 test_units
 test_templates
 test_install_hub
@@ -1741,7 +1633,6 @@ test_m5_drill() {
 test_hub_acceptance
 test_hub_acceptance_mesh_delta
 test_hub_ceremony
-test_windows_scripts
 test_m5_drill
 
 printf 'SHELL_TOOLS_OK\n'

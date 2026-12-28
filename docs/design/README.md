@@ -31,7 +31,8 @@ git history only and are not current instructions. Prior release and prior-state
   approval-viewer and page-component inventory, owners, deprecation date and removal gates.
 - [2026-12-28-no-powershell-runtime.md](2026-12-28-no-powershell-runtime.md) — the v2.2.16
   PowerShell-free runtime design and implementation record (Phase 1+2 implemented in 2.2.16;
-  Phase 3 optional): line-level audit of Windows command-host/runtime dependencies, the native
+  Phase 3 started in 2.2.17: test-probe migration and legacy console-kit retirement, §9.10):
+  line-level audit of Windows command-host/runtime dependencies, the native
   `summrise-ops` CLI and library, repair task/health, installer, process-tree/terminal/browser
   changes, operator-tooling migration, verification and residuals.
 - [2026-12-28-parking-lot.md](2026-12-28-parking-lot.md) — parked creative/distributed ideas,

@@ -35,34 +35,25 @@ fn require_chrome() -> PathBuf {
 ///
 /// The MCP surface exposes no pid, and `browser.list` would start a *second* browser after a
 /// `shutdown` (the registry is lazy by design), so the "process gone" proof has to come from
-/// Windows. The needle is this fixture's unique profile directory, so another test's Chrome — or
-/// the operator's — cannot match. A check that cannot run is a failure, not a skip.
+/// Windows. The process list comes from the native `summrise-ops` scan (no PowerShell or other
+/// command host, even in the test harness). The needle is this fixture's unique profile
+/// directory, so another test's Chrome — or the operator's — cannot match. A check that cannot
+/// run is a failure, not a skip.
 fn chrome_processes_naming(profile: &Path) -> Vec<u32> {
-    let powershell = system32(r"WindowsPowerShell\v1.0\powershell.exe");
-    let script = "$ErrorActionPreference = 'Stop'; \
-                  Get-CimInstance Win32_Process -Filter \"Name = 'chrome.exe'\" | \
-                  Where-Object { $_.CommandLine -and \
-                  $_.CommandLine.Contains($env:SUMMRISE_CHROME_PROFILE) } | \
-                  ForEach-Object { $_.ProcessId }";
-    let output = Command::new(&powershell)
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .env("SUMMRISE_CHROME_PROFILE", profile)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap_or_else(|error| panic!("cannot run {}: {error}", powershell.display()));
-    assert!(
-        output.status.success(),
-        "the process check failed; {} exited with {}:\n{}",
-        powershell.display(),
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout)
-        .split_whitespace()
-        .map(|pid| {
-            pid.parse::<u32>()
-                .unwrap_or_else(|_| panic!("the process check printed {pid:?}, not a pid"))
+    let processes = summrise_ops::proc::processes().unwrap_or_else(|error| {
+        panic!(
+            "the native process list failed ({}): {}",
+            error.code, error.message
+        )
+    });
+    let needle = profile.to_string_lossy();
+    processes
+        .iter()
+        .filter(|process| {
+            process.name.eq_ignore_ascii_case("chrome.exe")
+                && process.cmdline.contains(needle.as_ref())
         })
+        .map(|process| process.pid)
         .collect()
 }
 

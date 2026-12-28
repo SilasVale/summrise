@@ -530,7 +530,7 @@ def cmd_backup(args) -> int:
         "notes": [
             "The kit is secret (custody seeds, operator token, refresh hashes, node identity): keep 0700/0600, never in the repo or chat.",
             "control/refresh.json (C5c-1 hub-only, hash-only browser refresh rows) is preserved; control/login.code is transient (<=2 min) and is not copied — re-mint with --login-link after a restore.",
-            "import/ and evidence/ are excluded; the console rollback kit is a separate object (backup-console-host.ps1).",
+            "import/ and evidence/ are excluded; the legacy console rollback kit was retired from the tree in 2.2.17 (git history holds it).",
             "No root seed is present (root seed stays with the offline holder and is never on the hub).",
         ],
     }

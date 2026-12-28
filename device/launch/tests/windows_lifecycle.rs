@@ -47,8 +47,9 @@
 //!
 //! The browser lane's shutdown proof is the test's, not the MCP surface's: `browser.list` is lazy
 //! by design (a call after `shutdown` starts a second Chrome), and no verb exposes the pid. The
-//! lane therefore reads the `chrome.exe` command lines with `Get-CimInstance` and requires every
-//! process naming the fixture's unique profile directory to be gone. A real SCM *restart* after a
+//! lane therefore reads the `chrome.exe` command lines through the native `summrise-ops` process
+//! scan and requires every process naming the fixture's unique profile directory to be gone. A
+//! real SCM *restart* after a
 //! supervisor crash is not triggered here (the restart policy is read back with `sc qfailure`
 //! instead): forcing it would mean crashing the SCM's own service under the runner. The swap's
 //! time-of-check/time-of-use re-hash and the path-injection refusals are unit tests in the crates.

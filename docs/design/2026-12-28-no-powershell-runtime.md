@@ -337,7 +337,9 @@ The 8 PowerShell steps in `installer.yml` are CI-only and stay out of scope for 
 rule; the current verify step is fixed (`${file}`) and the release can continue. Later, the
 signature/install-smoke steps can call `summrise-ops` (`trust verify`, `service`, `acl`,
 `page`) to exercise the same code on the runner; build steps (NSIS install, archive, browser
-pack) remain CI tooling. Tests and docs finish cleaning up PowerShell probes in Phase 3.
+pack) remain CI tooling. In 2.2.17 the test probe was migrated and the legacy console kit was
+retired (§9.10); the `installer.yml` steps themselves are unchanged, because migrating them
+needs an installer-CI run and the build steps remain CI tooling by design.
 
 ## 5. Packaging, bootstrap and integration impact
 
@@ -397,8 +399,9 @@ pack) remain CI tooling. Tests and docs finish cleaning up PowerShell probes in 
 - **Phase 2 — implemented in v2.2.16 (§9.7).** Migrated the evidence/release scripts and
   D2/rollback/cleanup/operator/probe/browser paths to `summrise-ops`; retired the PS1 operator
   scripts; updated the runbook and docs; proved the migrated scripts issue no PowerShell.
-- **Phase 3 — optional, not in 2.2.16.** CI PowerShell steps to ops/bash where useful; test
-  probes and doc examples; legacy console kit retirement.
+- **Phase 3 — optional, started in 2.2.17 (§9.10).** Test probes migrated (the lifecycle browser
+  probe uses native `summrise-ops`), the legacy console kit retired, docs checked; the
+  CI PowerShell steps stay CI-only (build/sign/install smoke) for a later installer-CI change.
 
 **Operator scope decision (2026-12-28): option B.** The release is held until Phase 1 and Phase 2
 are implemented, gated, green in CI and the tag is moved; the choice is recorded in the release
@@ -579,9 +582,10 @@ shipped shape; the release evidence root holds the raw logs and run ids.
   WinVerifyTrust, ACL set/read, Toolhelp/ntdll, WinHTTP, repair spawn, the installer's ops calls and
   the Job Object tree kill — is proven on `windows-latest` CI and the 2.2.16 rollout, not on Linux;
   local `cargo xwin check` is compile-only.
-- **Test harness only (not shipped):** `device/launch/tests/windows_lifecycle/**` still uses
-  PowerShell for test process inspection and `sc.exe`/`icacls`/`taskkill` in some Windows test
-  setup, and `device/helper/tests/fixtures/run-helper-fixture.ps1` remains a Windows test harness;
+- **Test harness only (not shipped):** `device/launch/tests/windows_lifecycle/**` uses
+  `sc.exe`/`icacls`/`taskkill` in some Windows test setup, and
+  `device/helper/tests/fixtures/run-helper-fixture.ps1` remains a Windows test harness; the
+  browser lane's process probe now uses the native `summrise-ops` scan (§9.10);
   `device/installer/runtime-stop-fixture.nsi` is a test fixture. `installer.yml`'s build/verify
   steps still use PowerShell on the CI runner (build-stage, excluded). Caller-requested programs
   (`runs.exec` argv, `shell:true`, terminal caller/configured shell, plugins, SSH/serial) are not
@@ -590,3 +594,22 @@ shipped shape; the release evidence root holds the raw logs and run ids.
   producers but still fails for pre-existing fixture reasons. `scripts/check.sh` replays only the
   single-line CI steps; multi-line CI fixtures and the Windows/macOS jobs run in CI. The operator
   scripts' real execution proof is the 2.2.16 rollout, recorded in the evidence root.
+
+### 9.10 Phase 3 cleanup (started in v2.2.17)
+
+- **Test probe.** `device/launch/tests/windows_lifecycle/browser.rs` reads the `chrome.exe`
+  process list from `summrise_ops::proc::processes()` — the same native scan the product uses —
+  instead of a PowerShell `Get-CimInstance Win32_Process` probe, so the lifecycle harness starts
+  no PowerShell. The remaining `sc.exe`/`icacls` helpers stay test-only.
+- **Legacy console kit retired.** `scripts/deploy/backup-console-host.ps1`,
+  `restore-console-host.ps1`, `console-retire.ps1`, `test-ps-parse.ps1`,
+  `verify-rollback-kit.py`, `snapshot-receiver.py` and the `run-console-real.cmd` fixture were
+  removed, together with their static guards in `test-shell-tools.sh` and `test-python-tools.py`.
+  Git history holds the old 9VH console migration kit; current hub backup/restore is
+  `hub-state.py` + `deploy-hub.sh`. `docs/MAINTENANCE.md` records the retirement.
+- **Docs.** Current operations docs carry no PowerShell command examples; remaining mentions are
+  this audit record and history.
+- **CI.** The 8 PowerShell steps in `installer.yml` are unchanged: they are Windows-runner
+  build/sign/install-smoke infrastructure, and moving the signature/install-smoke steps to
+  `summrise-ops` needs an installer-CI run; the build steps (NSIS install, archive, browser pack)
+  remain CI tooling.
