@@ -34,7 +34,7 @@ semantics kept, tokens must be re-issued after a policy change) — and starting
 (native lifecycle browser probe; legacy 9VH console kit retired). The 2.2.16 rules stand:
 client headers (`X-Summrise-Client-Id/Name/Version`) and `task.begin` required before
 non-ambient AI work; audit rows carry client identity, `task_id`/`run_id`/`session_id`/`txn_id`;
-one-task/settings/overlay page; scoped short-lived page access invites; E2a internal trust
+one-task/settings page (the desktop workbench is only the Advanced debug view); scoped short-lived page access invites; E2a internal trust
 only (E2b public trust OWNER/open); operator-only plugin mutations; `member_page_destructive=false`
 on `Local`. Hub on 2.2.17 `role: node`, oracle target `100.85.163.159:40589` -> `100.85.163.159:51698`,
 group `Local` 3/3; 9VH/84T on 2.2.17, `previous=2.2.16`; backup `/var/backups/summrise-pre-2.2.17-20261228T064105Z`; cleanup: 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; page 200 and panel 2.2.17; receiver stopped and probe token revoked; no MCP target call after
@@ -68,10 +68,12 @@ The 2.2.15 A1/A2/A3/D1-D4 rules stand. **Hard contract:** AI doors `/mcp` and `/
 non-ambient call (`client_identity_required` / `task_required` before side effects; ambient reads
 are exempt; `task.begin` title is required, plan optional); current status: **enforced (headers + task required; live A7 checks and the R-3 DSH run)**.
 **E2a** is internal trust only: the committed internal root is imported on 9VH/84T and the signed
-payload/Setup are verified there; no public-trust or SmartScreen claim is made. **Page:** the
-one-task home/settings/overlay page is the operator surface; the overlay is the retained 2.2.14
-read-only workbench and still renders no pause/approval/takeover/end controls and no CUA; the
-local page declares `approval_ui=0` and an Ask fails fast. **Device rollback** is per device
+payload/Setup are verified there; no public-trust or SmartScreen claim is made. **Page (amended 2026-12-28):** the
+one-task home/settings page is the operator surface; the workbench body is the task-thread record
+plus a `本机工具` drawer ([docs/design/2026-12-28-foolproof-pages.md](docs/design/2026-12-28-foolproof-pages.md)).
+The old 2.2.14 read-only desktop workbench is retained only behind 设置 → 高级 → 旧版桌面视图（调试）
+and still renders no pause/approval/takeover/end controls and no CUA; the local page declares
+`approval_ui=0` and an Ask fails fast. **Device rollback** is per device
 through the local page/API; a roll-forward after a rollback re-runs the verified Setup (the
 2.2.15 build has no rollback endpoint). **OWNER items are not claimed done:** E2b public trust,
 B4 external pilot, E1 landing deploy, E3 macOS, E4 cadence.
@@ -195,17 +197,16 @@ rejects the dark tile and the legacy sunrise/terracotta palette. It runs in CI's
 - `npm run gate:local` in `device/console-page/web` (the script is
   `device/console-page/web/scripts/gate-local.mjs`) — the **local-origin real-browser gate** for the
   landed local-first page:
-  onboarding → Use this machine only → AI 工作台 (the 2.2.14 read-only desktop workbench: idle
-  Dock, live task, main Run/Browser/Terminal window, live strip, execution film, 窗口总览,
-  failure/disconnect/idle states) → 本机 工具/机器 pages → 群组 overview/machines/activity (joined)
-  → 接入与策略 (always; inline page, never a sheet) → local-tools right drawer → remote read-only
-  本机 page → narrow window/390 rail, with no login, cookie, public origin or `/fleet*` reads on
-  the local leg. It needs the built
+  onboarding (use-alone, create-group guidance) → AI 工作台 task-thread workbench (empty/connect,
+  running/paused/disconnected/failure states, `本机工具` drawer) → 高级 legacy debug overlay →
+  设置 tabs AI 接入 / 更新 / 设备与群组 / 高级 (update check, restart and rollback; folded
+  device/group details; group-management panel) → remote read-only machine → narrow window/390
+  rail, with no login, cookie, public origin or `/fleet*` reads on the local leg. It needs the built
   `dist/index.html` and a Chromium, runs against a fixture backend; CI's `console-web` job runs it
   after the page build. The optional `--device-bin <summrise-device>` real-device leg boots a real
   local-role device and drives the same page against it (run on Linux in slice 1; not part of the CI
-  command). The fixture run has seven legs (`local, ai, states, layout, access, remote, en`), all
-  seven passed in 2.2.14 and 2.2.15; the real-process `device/device/tests/group_e2e.rs` proves the group path
+  command). The fixture run has eight legs (`local, home, states, layout, access, update, devices,
+  en`), all eight passed on 2026-12-28; the real-process `device/device/tests/group_e2e.rs` proves the group path
   end to end. The 2.2.15 hardening evidence is in `/mnt/build/lanes24/lf-evidence/2.2.15-hardening/`; the
   2.2.14 evidence is in `/mnt/build/lanes24/lf-evidence/2.2.14-release/`; the navigation redesign's evidence is in
   `/mnt/build/lanes24/lf-evidence/nav-redesign-20261221/` (its EVIDENCE.md and `gate-full/`); earlier
@@ -240,6 +241,19 @@ rejects the dark tile and the legacy sunrise/terracotta palette. It runs in CI's
 - `node scripts/layout-gate.mjs <pages-dir> <width…>` — CI runs it on `landing/public`
   (390, 768, 1280); a page that scrolls sideways fails. The rendered device panel that used to be
   its second subject retired with Panel S4.
+
+**2026-12-28 FOOLPROOF-PAGES AMENDMENT (supersedes the page-shape statements below):** the rail is
+**工作台** / **设置**; 设置 has tabs **AI 接入**, **更新**, **设备与群组** and **高级**. The AI 工作台 body
+is the task-thread record (no `展开实时画面` entry, no live-view overlay, no `复制任务 ID`); `本机工具`
+opens this machine's Terminal/Files/Runs/Screen drawer directly. The 2.2.14 read-only desktop
+workbench is retained only under 高级 → 旧版桌面视图（调试）. 更新 owns update check, restart and
+restore-previous; device/group technical fields fold behind explicit details; the group-management
+panel folds technical info and secondary actions and renders proposal kinds/states in plain
+language with local timestamps. The design record and evidence are
+[docs/design/2026-12-28-foolproof-pages.md](docs/design/2026-12-28-foolproof-pages.md) and
+`/home/zss/lf-evidence/foolproof-pages-20261228/`. Where the paragraphs below describe the
+four-destination rail, the 本机/群组/接入与策略 inline pages, the old approval/pause/takeover cards,
+or the 2.2.14 desktop workbench as the primary workbench, they are earlier surfaces.
 
 **2.2.14 PAGE AMENDMENT:** the AI 工作台 body is the read-only desktop workbench
 (`docs/design/2026-12-26-desktop-workbench.md`): a 320px read-only operations sidebar, a main

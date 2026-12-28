@@ -1,5 +1,11 @@
 # Desktop AI workbench: read-only observation, live strip and honest failure states (2.2.14)
 
+> **Superseded as the primary workbench surface (2026-12-28):** this read-only desktop
+> workbench is retained only as 高级 → 旧版桌面视图（调试） and is opened explicitly. The main
+> workbench is the task-thread record plus a `本机工具` drawer; see
+> [2026-12-28-foolproof-pages.md](2026-12-28-foolproof-pages.md). The read-only and no-human-control
+> rules below still describe the retained debug view.
+
 > **Status: implemented in v2.2.14 (2026-12-26; canary release record in `docs/RELEASE.md`).** The desktop AI workbench is the operator's
 > read-only observation surface for the Tasks an AI client runs on this machine. The operator
 > observes, switches the view and opens local tools; the AI is automatic. The workbench renders no

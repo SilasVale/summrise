@@ -27,6 +27,17 @@
 > E3 macOS, E4 cadence. Evidence: `/home/zss/lf-evidence/2.2.17-release/`.
 
 
+> **Unreleased page pass (2026-12-28, on `main` after v2.2.17).** The foolproof-pages pass
+> state: the AI 工作台 body is the task-thread record plus a `本机工具` drawer; the 2.2.14 desktop
+> workbench is retained only under 高级 → 旧版桌面视图（调试）. 更新 holds update check, restart and
+> rollback; 设备与群组 folds ID/anchor technical details; the group-management panel folds
+> technical info/more actions and renders proposals in plain language with local times. Design
+> record: [2026-12-28-foolproof-pages.md](2026-12-28-foolproof-pages.md). Local page gates:
+> typecheck, 213 files / 4939 passed / 2 expected fail, build, gate:local 8/8, build-web.sh
+> --check; evidence `/home/zss/lf-evidence/foolproof-pages-20261228/` (gate screenshots under
+> `gate-local/`, before-state audit under `page-audit-20261228/`). The v2.2.17 release block
+> below remains the release truth.
+
 > **Prior state (2026-12-26, v2.2.14 read-only desktop workbench release; retained as history).** `v2.2.14` is published and the
 > live canary pointer: source `main` `1880701cb7155795e4af8eae15ee64a863bed5de`, tag `v2.2.14`, release
 > `498361205` (prerelease, 22 assets, unsigned R1/D2), source CI `51937736578` (attempt 1, all five jobs success, 10:56:44–11:21:59Z, run completed 11:22:10Z), installer

@@ -1,5 +1,11 @@
 # 界面简化设计：一个任务，一条线程（2026-12-27，v2.2.16）
 
+> **Amended 2026-12-28:** the `展开实时画面` entry and the read-only workbench overlay are
+> superseded by [2026-12-28-foolproof-pages.md](2026-12-28-foolproof-pages.md). The workbench
+> body is the task-thread record plus a `本机工具` drawer; the 2.2.14 desktop workbench is retained
+> only under 高级 → 旧版桌面视图（调试）. The rest of this record (one task/one thread, page-managed
+> connect, AI client hard contract) stands.
+
 **状态：** 已确认；作为 **v2.2.16 单版本**的一部分实施（页面 + 接入 + AI 硬契约 + 调用方体验）。
 前 2.2.8 / 2.2.14 的四 rail 导航与驾驶舱工作台被本设计替换：首页是一个任务一条线程，现有
 只读工作台保留为“展开实时画面”。相关计划：[2026-12-28-phase2-iteration-plan.md](2026-12-28-phase2-iteration-plan.md)

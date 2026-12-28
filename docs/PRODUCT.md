@@ -10,19 +10,25 @@
 > and hostless group rules remain. The navigation shape is amended by
 > [design/2026-12-21-navigation-redesign.md](design/2026-12-21-navigation-redesign.md).
 >
-> **Current page shape (2.2.16 one-task page; AI access amended 2026-12-28 on `main`, unreleased):** the rail is
-> **工作台** / **设置**; 设置 has tabs **AI 接入**, **更新与回滚**, **设备与群组** and **高级**
-> ([design/2026-12-28-one-task-one-thread.md](design/2026-12-28-one-task-one-thread.md)). The
+> **Current page shape (2.2.16 one-task page; AI access and foolproof-pages amended 2026-12-28 on `main`, unreleased):** the rail is
+> **工作台** / **设置**; 设置 has tabs **AI 接入**, **更新**, **设备与群组** and **高级**
+> ([design/2026-12-28-one-task-one-thread.md](design/2026-12-28-one-task-one-thread.md),
+> [design/2026-12-28-foolproof-pages.md](design/2026-12-28-foolproof-pages.md)). The
 > AI access interaction below follows
 > [design/2026-12-28-ai-access-connect.md](design/2026-12-28-ai-access-connect.md), which
 > supersedes §5.1 of that record (one-button connection, merged connected list, advanced
-> temporary/manual/reference). Earlier paragraphs in this file that describe the 2.2.8
-> four-destination rail, 本机/群组/接入与策略 as inline pages and the old approval/policy cards
-> describe the pre-2.2.16 page and are not the current navigation.
+> temporary/manual/reference). The workbench's primary body is the task-thread record plus a
+> `本机工具` drawer; update check, restart and rollback are in 更新; program/device technical
+> facts fold behind explicit details. The 2.2.14 desktop workbench behind `展开实时画面` and the
+> live-view entry are no longer on the first level: that view remains only under 高级 →
+> 旧版桌面视图（调试）. Earlier paragraphs in this file that describe the 2.2.8
+> four-destination rail, 本机/群组/接入与策略 as inline pages, the old approval/policy cards or
+> the 2.2.14 workbench as the primary workbench describe earlier surfaces and are not the
+> current page.
 >
 > **2026-12-28 v2.2.17 patch update — rollback fixed, attribution gaps closed, Phase 3 started.**
-> On top of 2.2.16 (one-task/one-thread page with settings and the read-only workbench behind
-> 展开实时画面; client headers + running task before AI work; audit attribution of
+> On top of 2.2.16 (one-task/one-thread page with settings and the task-thread workbench; the
+> old desktop workbench is only the Advanced debug view; client headers + running task before AI work; audit attribution of
 > client/task/run/session; scoped, short-lived, revocable page access invites; E2a
 > **internal-trust signing only**, E2b public trust OWNER/open), 2.2.17 fixes the device
 > rollback page action (`POST /api/local/update/rollback` now restores the previous retained
@@ -473,7 +479,7 @@ one is a constraint on a change, not a mood.
     (NOT RUN — separate gate). Landing is `scripts/layout-gate.mjs`. The
     local page's real-browser proof is `device/console-page/web/scripts/gate-local.mjs`, run by
     `npm run gate:local` in CI's `console-web` job (7 legs in the 2.2.14 and 2.2.15 releases;
-    evidence paths are in `AGENTS.md`). The real-process `device/device/tests/group_e2e.rs` covers the group path; the
+    8 legs since 2026-12-28; evidence paths are in `AGENTS.md`). The real-process `device/device/tests/group_e2e.rs` covers the group path; the
     hostless cutover was executed on 2026-12-20 (vm2 `role: node`, group `Local` 3/3). The old
     five-surface screenshot and legacy gate scripts are retired with the hub page and are not
     current proof; the fixture capture and earlier audit are baseline evidence only. A change that
@@ -583,9 +589,14 @@ public listener.
 - `docs/design/2026-12-18-mcp-api.md` — the final MCP/UI design and contract home: Task language,
   Task API, events and connections, lean tool profiles, approvals, observation,
   pause/takeover/handover, the page direction and the delivery boundary.
+- `docs/design/2026-12-28-foolproof-pages.md` — the 2026-12-28 first-level simplification pass:
+  one task-thread workbench + `本机工具`, the onboarding recommendation and create-group guidance,
+  the consolidated 更新 page (check/restart/rollback), folded device/group details, the group
+  management panel and plain proposal labels, and the residual legacy/debug surfaces.
 - `docs/design/2026-12-26-desktop-workbench.md` — the 2.2.14 read-only desktop workbench record:
   the A/B/C boards, the operations sidebar, live strip, execution film, Dock, follow/pin, the
-  removal of every human-control entry from the workbench, and the C1b/C2 data decisions.
+  removal of every human-control entry from the workbench, and the C1b/C2 data decisions. Since
+  2026-12-28 this view is retained only as 高级 → 旧版桌面视图（调试）.
 - `docs/design/2026-12-19-final-ui-mcp-acceptance.md` — the historical 2.2.1 closeout final
   acceptance checklist (local `PASS`/`PARTIAL`, `[R]` rows `NOT RUN`; overall PARTIAL / NOT
   RELEASABLE; the 2.2.1 canary did not re-verify any row). The later 2026-12-20 acceptance is
