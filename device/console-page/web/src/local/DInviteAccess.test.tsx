@@ -210,6 +210,7 @@ describe("AI 接入 — invite another client", () => {
     const server = makeServer({});
     render(<DInviteAccess {...BASE_PROPS} fetchFn={server.fetchFn} />);
     expect(document.querySelector("[data-lf-invite-needs-group]")?.textContent ?? "").toContain("加入群组后可用");
+    expect(document.querySelector("[data-lf-invite-policy-note]")?.textContent ?? "").toContain("群组策略变更");
     expect(document.querySelector("[data-lf-invite-name]")).toBeNull();
     expect(document.querySelector("[data-lf-invite-mint]")).toBeNull();
     await waitFor(() => expect(document.querySelector("[data-lf-invite-clients]")).toBeTruthy());

@@ -29,6 +29,7 @@
 use std::sync::{Arc, OnceLock, RwLock};
 
 pub mod client;
+mod fence_response;
 pub mod fencebuild;
 pub mod node;
 pub mod protocol;

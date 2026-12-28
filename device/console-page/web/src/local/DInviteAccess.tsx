@@ -528,6 +528,12 @@ export function DInviteAccess(props: DInviteAccessProps) {
           </div>
           <span className="dinv-tag">{groupName !== null && groupName !== "" ? `${tr("群组", "Group")} · ${groupName}` : tr("群组", "Group")}</span>
         </div>
+        <p className="dinv-note" data-lf-invite-policy-note="true">
+          {tr(
+            "群组策略变更会撤销所有既有 AI 接入 token（包括已生成的二维码邀请和已连接的 DSH）；变更后请重新生成邀请或重新连接 DSH。",
+            "Changing the group policy revokes every existing AI access token (including issued QR invites and connected DSH clients); after a change, mint a new invite or reconnect DSH."
+          )}
+        </p>
         {!joined ? (
           <p className="dinv-note" data-lf-invite-needs-group="true">
             {tr(

@@ -79,8 +79,9 @@ any changes or invites carried by the retracted change are dropped and must be r
 admin, removing or losing that admin needs the anchor; with two admins, every admin change needs
 both and neither can remove the other without the anchor; with three or more admins, the other
 admins can remove one lost or compromised admin without the anchor. A rogue admin quorum cannot
-rotate the anchor. Removing an admin or an admin leaving advances the token epoch, so existing
-fleet tokens must be re-minted; removing a non-admin member tombstones the tokens scoped to that
+rotate the anchor. Removing an admin or an admin leaving, a policy change or an explicit epoch
+bump advances the token epoch, so existing fleet tokens (and QR invite tokens) must be
+re-minted/re-onboarded; removing a non-admin member tombstones the tokens scoped to that
 machine. A removed machine keeps its local data and local tabs, shows a removed notice, and can
 re-join only with a fresh invite from an admin. **Admin changes** and **Recovery** are sheets in
 the group panel. A recovery prepared on a removed or offline machine must start from the canonical
@@ -273,8 +274,9 @@ credential and is read at device startup. The page has no revoke for it. Group f
 minted and revoked in **接入与策略** by a group admin: the next request with a revoked token is
 `401` from the target, and the value is never shown again (create a new token and update the
 client's configuration). A peer that has not yet merged a revocation or removal may still accept
-the old credential until it syncs. Removing an admin or an admin leaving advances the token epoch
-and all existing fleet tokens must be re-minted.
+the old credential until it syncs. Removing an admin or an admin leaving, a policy change or an
+explicit epoch bump advances the token epoch and all existing fleet tokens (and QR invite tokens)
+must be re-minted/re-onboarded; after a policy change the page's AI 接入 note says the same.
 
 ## 8. Local only: this machine's own door
 

@@ -516,8 +516,10 @@ remote Tasks read-only and cannot act on them.
   (or the group panel), scoped to an explicit non-empty list of group machines, a tool
   set, destructive consent and optional expiry. Shown once; stored only as a hash; the target
   verifies it from its merged group state on every call. Removing a machine tombstones tokens
-  scoped to it; an admin removal or leave advances the token epoch and all old fleet tokens must be
-  re-minted. `last_used` is not tracked per call: Access says "Not tracked — see Activity", and
+  scoped to it; an admin removal or leave, a **policy change** or an explicit epoch bump advances
+  the token epoch, and all old fleet tokens (including short-lived QR invite tokens) must be
+  re-minted/re-onboarded. The policy response carries `tokens_revoked`/`revokes_fleet_tokens` and a
+  `warning` that says so. `last_used` is not tracked per call: Access says "Not tracked — see Activity", and
   Activity rows can be searched by token name (`credential_name`) when the row was written after
   2.2.12. **A token's `tools` list is a snapshot from its mint time.** A page-minted token without
   an explicit list gets the *current default*: the 57 advertised AI tools — the 64-tool registry

@@ -25,6 +25,7 @@ use crate::group::fence::{
 };
 
 use super::client::Transport;
+use super::fence_response::{epoch_bump_response, tokens_revoked_notice};
 use super::fencebuild::{self, CandidateState, FenceChange};
 use super::protocol::{
     self, build_invite_token, build_invite_uri, decode_blob, encode_blob, frame_meta, is_hex_id,
@@ -3591,7 +3592,7 @@ impl HostlessNode {
                 None,
             )
             .await?;
-        Ok(epoch_bump_response(result))
+        Ok(tokens_revoked_notice(result))
     }
 
     /// `POST /api/group/compact`.
@@ -3658,7 +3659,7 @@ impl HostlessNode {
                 None,
             )
             .await?;
-        Ok(epoch_bump_response(result))
+        Ok(tokens_revoked_notice(result))
     }
 
     /// `POST /api/group/tokens`: mint one fleet token (explicit non-empty `device_ids`).
@@ -6537,25 +6538,6 @@ fn co_sign_response(
         "collected_signers": candidate.collected_signers,
         "missing_signers": candidate.missing_signers,
         "target_accepted": target_accepted,
-        "applied": applied,
-    })
-}
-
-fn epoch_bump_response(result: Value) -> Value {
-    let proposal = result.get("proposal").cloned().unwrap_or(Value::Null);
-    let applied = result
-        .get("applied")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    json!({
-        "proposal_id": proposal.get("proposal_id"),
-        "kind": proposal.get("kind"),
-        "state": if applied { "applied" } else { proposal.get("state").and_then(Value::as_str).unwrap_or("pending_signatures") },
-        "required_signers": proposal.get("required_signers"),
-        "collected_signers": proposal.get("collected_signers"),
-        "missing_signers": proposal.get("missing_signers"),
-        "token_epoch": proposal.get("token_epoch"),
-        "proposal": proposal,
         "applied": applied,
     })
 }

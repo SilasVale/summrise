@@ -4,6 +4,7 @@
 //! each test now asserts the corrected outcome so the fixes stay pinned in the ordinary suite.
 
 use super::client::{HostlessFuture, Transport};
+use super::fence_response::tokens_revoked_notice;
 use super::node::{CanonicalView, Clock, HostlessNode};
 use super::{fencebuild, protocol, HostlessError};
 use crate::group::fence::{
@@ -2849,4 +2850,44 @@ async fn p1_recovery_pending_acceptance_preserves_ops_after_ops_head() {
         "accepted recovery lost the head tombstone"
     );
     assert!(fv.snapshot.members.contains(&fresh_id));
+}
+
+/// A policy/epoch fence advances `token_epoch` and drops every live fleet token (and QR invite
+/// token). The response must say so, both while the proposal is pending and once it is applied.
+#[test]
+fn policy_and_epoch_fence_responses_warn_that_fleet_tokens_are_revoked() {
+    let pending = tokens_revoked_notice(json!({
+        "applied": false,
+        "proposal": {
+            "proposal_id": "p1",
+            "kind": "policy",
+            "state": "pending_signatures",
+            "token_epoch": 3,
+        }
+    }));
+    assert_eq!(pending["tokens_revoked"], false, "{pending}");
+    assert_eq!(pending["revokes_fleet_tokens"], true, "{pending}");
+    assert_eq!(pending["token_epoch"], 3, "{pending}");
+    let warning = pending["warning"].as_str().unwrap_or_default();
+    assert!(
+        warning.contains("re-issue an invite/QR or reconnect DSH"),
+        "pending warning names the re-onboarding step: {warning}"
+    );
+
+    let applied = tokens_revoked_notice(json!({
+        "applied": true,
+        "proposal": {
+            "proposal_id": "p1",
+            "kind": "policy",
+            "state": "applied",
+            "token_epoch": 3,
+        }
+    }));
+    assert_eq!(applied["tokens_revoked"], true, "{applied}");
+    assert_eq!(applied["state"], "applied", "{applied}");
+    assert_eq!(applied["token_epoch"], 3, "{applied}");
+    assert_eq!(
+        applied["warning"], pending["warning"],
+        "the same re-onboarding warning survives the applied transition"
+    );
 }

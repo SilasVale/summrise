@@ -94,6 +94,13 @@ destructive tool on another member's machine without a per-call confirmation.
   the stable page holder), fleet rows use `token:<record>:<caller>` (plus the client-scoped
   `#<client_id>` in v2.2.16); the tool, decision and destructive refusal are on the same row.
   The page still shows the policy as "Allowed on the page" / "Not allowed on the page".
+- **Applying a policy fence revokes existing fleet tokens.** The policy change advances
+  `token_epoch` and drops every live fleet token — long-lived DSH tokens and outstanding QR invite
+  tokens included — so the page's AI 接入 panel warns that a policy change needs a fresh invite/QR
+  or a DSH reconnect, and `POST /api/group/policy` (and the epoch-bump route) returns
+  `revokes_fleet_tokens: true`, `tokens_revoked` (applied or not) and a `warning` naming that
+  re-onboarding step. The revocation is deliberate: a policy change is an admin boundary, and old
+  standing tokens must not outlive it. (2.2.17)
 - The remote machine page is read-only observation; the local workbench overlay and the page's
   own tools are for this machine. Stop/resume AI work remains local (tray, application menu,
   `scripts/operator-stop`), not a remote page control.
