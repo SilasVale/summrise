@@ -167,6 +167,16 @@ pub fn list_document(processes: &[ProcessInfo]) -> Value {
     ok(serde_json::json!({ "processes": rows }))
 }
 
+/// Decode the `length` UTF-16 code units Windows wrote into `buffer`.
+///
+/// `LookupAccountSidW` and the WTS string queries report the number of characters written
+/// **excluding** the terminating NUL on success, so the count is used as-is, clamped to the
+/// allocation. Subtracting one here dropped the last character of every account name
+/// (`DESKTOP-9VH92BJ\13122` came back as `DESKTOP-9VH92B\1312`).
+fn utf16_prefix(buffer: &[u16], length: u32) -> String {
+    String::from_utf16_lossy(&buffer[..(length as usize).min(buffer.len())])
+}
+
 #[cfg(windows)]
 mod windows_impl {
     use super::*;
@@ -377,14 +387,8 @@ mod windows_impl {
             )
         }
         .ok()?;
-        let name = String::from_utf16_lossy(
-            &name_buffer[..(name_len as usize).saturating_sub(1).min(name_buffer.len())],
-        );
-        let domain = String::from_utf16_lossy(
-            &domain_buffer[..(domain_len as usize)
-                .saturating_sub(1)
-                .min(domain_buffer.len())],
-        );
+        let name = utf16_prefix(&name_buffer, name_len);
+        let domain = utf16_prefix(&domain_buffer, domain_len);
         Some((domain, name))
     }
 
@@ -790,6 +794,24 @@ mod tests {
         assert_eq!(rows[0]["path"], serde_json::json!(""));
         assert!(rows[0].get("owner").is_none());
         assert_eq!(rows[1]["owner"], serde_json::json!("DOMAIN\\user"));
+    }
+
+    #[test]
+    fn utf16_prefix_keeps_the_full_reported_name() {
+        // `LookupAccountSidW` success lengths exclude the NUL terminator: the old
+        // saturating_sub(1) turned `13122` into `1312` and `Administrator` into `Administrato`.
+        let name: Vec<u16> = "13122".encode_utf16().collect();
+        let domain: Vec<u16> = "DESKTOP-9VH92BJ".encode_utf16().collect();
+        assert_eq!(utf16_prefix(&name, 5), "13122");
+        assert_eq!(utf16_prefix(&domain, 15), "DESKTOP-9VH92BJ");
+        let admin: Vec<u16> = "Administrator".encode_utf16().collect();
+        assert_eq!(utf16_prefix(&admin, 13), "Administrator");
+        assert_eq!(
+            utf16_prefix(&name, 99),
+            "13122",
+            "a length past the buffer is clamped"
+        );
+        assert_eq!(utf16_prefix(&[], 0), "");
     }
 
     #[cfg(not(windows))]
