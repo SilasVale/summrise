@@ -199,7 +199,7 @@ export function LocalApp({
   const [snapshot, setSnapshot] = useState<LocalSnapshot | null>(null);
   // Settings → 设备与群组: the selected group sub-page (总览/机器/活动) and the overlay state.
   const [groupPage, setGroupPage] = useState<FleetPage>("overview");
-  // `展开实时画面`: the existing 2.2.14 read-only workbench mounts in a full-screen overlay,
+  // Advanced → 旧版桌面视图（调试）: the retained 2.2.14 read-only workbench mounts in a full-screen overlay,
   // hidden by default. Closing it returns to the one-task thread.
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [onboarded, setOnboarded] = useState<boolean>(() => readOnboarded());
@@ -789,7 +789,7 @@ export function LocalApp({
       tab === "access"
         ? tr("AI 接入", "AI access")
         : tab === "update"
-          ? tr("更新与回滚", "Update & rollback")
+          ? tr("更新", "Update")
           : tab === "devices"
             ? tr("设备与群组", "Devices & groups")
             : tr("高级", "Advanced");
@@ -1327,7 +1327,7 @@ export function LocalApp({
   }, [follow, selected.remote, selectedTaskId]);
 
   // Local tools are the machine's own interactive surface, outside the task window strip. They
-  // stay in the right-side drawer inside the 展开实时画面 overlay (the one-task thread stays read-only).
+  // stay in the right-side drawer at the page root (the one-task thread stays read-only; no live view).
   const openLocalTool = useCallback(
     (tab: DLocalTool, options?: { runId?: string | null }) => {
       if (selected.remote) return;
@@ -1338,7 +1338,6 @@ export function LocalApp({
         : preferred;
       lastLocalTool.current = resolved;
       setMissionOpen(false);
-      setOverlayOpen(true);
       setLocalTools({ tab: resolved, runId: resolved === "runs" ? (options?.runId ?? null) : null });
     },
     [selected.remote, taskForPage?.state]
@@ -1436,7 +1435,7 @@ export function LocalApp({
   }, [endDialogOpen, endBusy, missionOpen, localTools, panel, selected.remote, follow, overlayOpen]);
 
   // Navigation: two rail destinations (工作台 / 设置). The workbench keeps the task/window state;
-  // settings holds AI 接入, 更新与回滚, 设备与群组 and 高级 (the old 本机/群组/接入与策略 pages).
+  // settings holds AI 接入, 更新, 设备与群组 and 高级 (the old 本机/群组/接入与策略 pages are legacy).
   const goWorkbench = useCallback(() => {
     setMissionOpen(false);
     setEndDialogOpen(false);
@@ -1694,12 +1693,12 @@ export function LocalApp({
   const groupDesc =
     groupMemberCount !== null
       ? tr(
-          `${groupMemberCount} 台机器通过你的私有网络直连。群组页面只读观察；要停止或恢复 AI，请用任务所在机器的桌面托盘 Stop/Resume AI Work 或 scripts/operator-stop。`,
-          `${groupMemberCount} machine${groupMemberCount === 1 ? "" : "s"} connected directly over your private network. Group pages are read-only: to stop or resume AI use the task machine's desktop tray Stop/Resume AI Work or scripts/operator-stop.`
+          `${groupMemberCount} 台电脑在同一个群组里。这里只读查看；要停止或恢复 AI，请到任务所在电脑的桌面托盘操作。`,
+          `${groupMemberCount} computer${groupMemberCount === 1 ? " is" : "s are"} in this group. This page is read-only; to stop or resume the AI, use the desktop tray on the computer running the task.`
         )
       : tr(
-          "群组页面只读观察；暂停与恢复只在任务所在机器的本机页面、桌面托盘或 CLI 操作。",
-          "Group pages are read-only: pause and resume happen only on the task machine's local page, desktop tray or CLI."
+          "群组页面只读；要停止或恢复 AI，请到任务所在电脑的桌面托盘操作。",
+          "Group pages are read-only; to stop or resume the AI, use the desktop tray on the computer running the task."
         );
   const remoteNotice = selected.remote ? (
     <section className="dinv-card" data-lf-machine-remote-notice="true" aria-labelledby="ds-remote-title">
@@ -1708,8 +1707,8 @@ export function LocalApp({
           <h2 id="ds-remote-title">{tr("这是群组里的远端机器", "This is a remote group machine")}</h2>
           <p className="dinv-sub">
             {tr(
-              `「${selected.name}」上的 AI 任务只读观察；要停止或恢复 AI，请用目标机器的桌面托盘 Stop/Resume AI Work 或 scripts/operator-stop，本页没有暂停、审批或结束入口。`,
-              `AI tasks on “${selected.name}” are observed read-only; to stop or resume AI use the target machine's desktop tray Stop/Resume AI Work or scripts/operator-stop, and this page has no pause, approval or end control.`
+              `「${selected.name}」上的 AI 任务只能只读查看；要停止或恢复 AI，请用那台电脑的桌面托盘 Stop/Resume AI Work。本页没有暂停或结束入口。`,
+              `AI tasks on “${selected.name}” are read-only here; to stop or resume AI use that computer's desktop tray Stop/Resume AI Work. This page has no pause or end control.`
             )}
           </p>
         </div>
@@ -1732,54 +1731,53 @@ export function LocalApp({
     <section className="dinv-card" data-lf-device-info="true" aria-labelledby="ds-device-info-title">
       <div className="dinv-card-head">
         <div>
-          <h2 id="ds-device-info-title">{tr("机器名与主机信息", "Machine name & host facts")}</h2>
+          <h2 id="ds-device-info-title">{tr("这台电脑", "This computer")}</h2>
           <p className="dinv-sub">
-            {tr(
-              "机器名、版本、页面地址与数据目录以本机实际状态为准；进程、日志与更多机器事实在「高级」。",
-              "The machine name, version, page URL and data directory come from this machine; processes, logs and more machine facts are under Advanced."
-            )}
+            {tr("电脑名、应用版本和所属群组。", "Name, app version and group.")}
           </p>
         </div>
-        <button type="button" className="dh-btn" data-lf-device-advanced="true" onClick={() => goSettings("advanced")}>
-          {tr("进程与日志 →", "Processes & logs →")}
-        </button>
       </div>
       <dl className="ds-facts" data-lf-device-facts="true">
         <div>
-          <dt>{tr("机器名", "Machine name")}</dt>
+          <dt>{tr("电脑名", "Computer name")}</dt>
           <dd data-lf-device-name="true">{facts.name}</dd>
-        </div>
-        <div>
-          <dt>{tr("机器 ID", "Machine ID")}</dt>
-          <dd>
-            <code data-lf-device-id="true">{thisId}</code>
-          </dd>
         </div>
         <div>
           <dt>{tr("应用版本", "App version")}</dt>
           <dd data-lf-device-version="true">{facts.version ?? snapshot?.version ?? tr("未知", "Unknown")}</dd>
         </div>
         <div>
-          <dt>{tr("页面地址", "Page URL")}</dt>
-          <dd>
-            <code>{window.location.origin}</code>
-          </dd>
-        </div>
-        <div>
-          <dt>{tr("数据目录", "Data directory")}</dt>
-          <dd>
-            <code data-lf-device-data-dir="true">{snapshot?.dataDir ?? tr("未知", "Unknown")}</code>
-          </dd>
-        </div>
-        <div>
           <dt>{tr("群组", "Group")}</dt>
           <dd data-lf-device-group="true">
             {hasGroup
-              ? `${groupName ?? "group"} · ${groupMemberCount ?? status?.members.length ?? 0} ${tr("台机器", "machines")}`
+              ? `${groupName ?? "group"} · ${groupMemberCount ?? status?.members.length ?? 0} ${tr("台电脑", "computers")}`
               : tr("未加入群组", "No group")}
           </dd>
         </div>
       </dl>
+      <details className="ds-more" data-lf-device-details="true">
+        <summary>{tr("技术信息（机器 ID、页面地址、数据目录）", "Technical details (machine ID, page URL, data directory)")}</summary>
+        <dl className="ds-facts">
+          <div>
+            <dt>{tr("机器 ID", "Machine ID")}</dt>
+            <dd>
+              <code data-lf-device-id="true">{thisId}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>{tr("页面地址", "Page URL")}</dt>
+            <dd>
+              <code>{window.location.origin}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>{tr("数据目录", "Data directory")}</dt>
+            <dd>
+              <code data-lf-device-data-dir="true">{snapshot?.dataDir ?? tr("未知", "Unknown")}</code>
+            </dd>
+          </div>
+        </dl>
+      </details>
     </section>
   );
   const groupPageButtons: { key: FleetPage; label: string }[] = [
@@ -1794,8 +1792,8 @@ export function LocalApp({
           <h2 id="ds-group-title">{tr("群组", "Group")}</h2>
           <p className="dinv-sub">
             {tr(
-              "这台机器还没有加入群组。只用本机不需要群组；加入后可以创建或加入自己的私有机器组，邀请机器与 AI 客户端接入，并只读查看群组成员、机器与活动。",
-              "This machine has not joined a group. A group is not needed to use it alone; once joined you can create or join your own private group, invite machines and AI clients, and view members, machines and activity read-only."
+              "这台电脑还没有加入群组。只用本机不需要群组；加入后可以把自己的几台电脑连在一起。",
+              "This computer has not joined a group. A group is not needed to use it alone; joining connects a few of your own computers."
             )}
           </p>
         </div>
@@ -1811,8 +1809,8 @@ export function LocalApp({
       </div>
       <p className="dinv-note">
         {tr(
-          "加入群组需要管理员给出的邀请链接或邀请码；远程机器从顶栏的机器选择进入只读线程。",
-          "Joining needs an invite link or code from an admin; remote machines open as a read-only thread from the topbar machine selector."
+          "加入群组需要管理员发来的邀请链接或邀请码。",
+          "Joining a group needs an invite link or code from an admin."
         )}
       </p>
     </section>
@@ -1887,7 +1885,12 @@ export function LocalApp({
       onChanged={refreshAfterChange}
     />
   );
-  const updateTab = <DUpdateRollback fetchFn={fetchFn} />;
+  const updateTab = (
+    <DUpdateRollback
+      fetchFn={fetchFn}
+      restartFn={selected.remote ? undefined : () => callTool(grant, "host.restart", {})}
+    />
+  );
   const devicesTab = (
     <div className="d-stack" data-lf-devices="true">
       {remoteNotice}
@@ -1926,6 +1929,27 @@ export function LocalApp({
         groupName={groupName}
         onGroup={hasGroup ? () => goFleet("overview") : undefined}
       />
+      <section className="dinv-card" data-lf-legacy-workbench-card="true">
+        <div className="dinv-card-head">
+          <div>
+            <h2>{tr("旧版桌面视图（调试）", "Legacy desktop view (debug)")}</h2>
+            <p className="dinv-sub">
+              {tr(
+                "旧版多窗口观察视图，仅供排查问题；日常请用工作台的只读记录和「本机工具」。",
+                "The old multi-window observation view, kept for troubleshooting only; use the workbench record and Local tools for daily work."
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="dh-btn"
+            data-lf-open-legacy-workbench="true"
+            onClick={() => setOverlayOpen(true)}
+          >
+            {tr("打开旧版视图", "Open legacy view")}
+          </button>
+        </div>
+      </section>
     </div>
   );
   const settingsTab: SettingsTab = route.kind === "settings" ? route.tab : "access";
@@ -1952,7 +1976,7 @@ export function LocalApp({
       remote={selected.remote}
       nowMs={nowMs}
       onOpenAccess={goAccess}
-      onOpenLive={() => setOverlayOpen(true)}
+      onOpenTools={() => openLocalTool("terminal")}
     />
   );
   const homeStat = homeStatus({
@@ -2069,15 +2093,15 @@ export function LocalApp({
       data-lf-overlay="true"
       role="dialog"
       aria-modal="true"
-      aria-label={tr("实时画面 · 只读工作台", "Live view · read-only workbench")}
+      aria-label={tr("旧版桌面视图", "Legacy desktop view")}
     >
       <header className="dh-overlay-head">
         <div>
-          <p className="dh-eyebrow">{tr("实时画面 · 只读工作台", "Live view · read-only workbench")}</p>
+          <p className="dh-eyebrow">{tr("旧版桌面视图（调试）", "Legacy desktop view (debug)")}</p>
           <span className="dh-overlay-note">
             {tr(
-              "现有 2.2.14 只读工作台；这里没有暂停、审批、接手或结束控件，停止/恢复请用桌面托盘或 scripts/operator-stop。",
-              "The existing 2.2.14 read-only workbench; there are no pause, approval, takeover or end controls here — stop/resume from the desktop tray or scripts/operator-stop."
+              "旧版多窗口只读观察视图；没有暂停、审批、接手或结束控件。停止或恢复 AI 请用桌面托盘 Stop/Resume AI Work。",
+              "The old multi-window read-only observation view; no pause, approval, takeover or end controls. Stop or resume AI from the desktop tray with Stop/Resume AI Work."
             )}
           </span>
         </div>
@@ -2090,30 +2114,31 @@ export function LocalApp({
             setOverlayOpen(false);
           }}
         >
-          {tr("关闭实时画面", "Close live view")}
+          {tr("关闭旧版视图", "Close legacy view")}
         </button>
       </header>
       <div className="body dx-body dh-live-body" data-lf-body="true" data-lf-desktop="true">
         <DDesktopOps {...desktopProps} />
         <DDesktopStage {...desktopProps} />
       </div>
-      {localTools !== null && (
-        <DLocalToolsDrawer
-          handedOver={taskForPage?.state === "handed_over"}
-          activeTab={localTools.tab}
-          onSelectTab={selectLocalTool}
-          onClose={closeLocalTools}
-          runsCount={null}
-        >
-          {localTools.tab === "terminal" && taskForPage?.state !== "handed_over" && interactiveTerminal}
-          {localTools.tab === "files" && embeddedFiles}
-          {localTools.tab === "runs" && embeddedRuns}
-          {localTools.tab === "screen" && embeddedScreen}
-        </DLocalToolsDrawer>
-      )}
     </div>
   ) : null;
 
+
+  const localToolsDrawer = localTools !== null ? (
+    <DLocalToolsDrawer
+      handedOver={taskForPage?.state === "handed_over"}
+      activeTab={localTools.tab}
+      onSelectTab={selectLocalTool}
+      onClose={closeLocalTools}
+      runsCount={null}
+    >
+      {localTools.tab === "terminal" && taskForPage?.state !== "handed_over" && interactiveTerminal}
+      {localTools.tab === "files" && embeddedFiles}
+      {localTools.tab === "runs" && embeddedRuns}
+      {localTools.tab === "screen" && embeddedScreen}
+    </DLocalToolsDrawer>
+  ) : null;
 
   const goSettingsFromRail = () => goSettings(route.kind === "settings" ? route.tab : "access");
   return (
@@ -2146,6 +2171,7 @@ export function LocalApp({
         {route.kind === "settings" ? settingsNode : homeNode}
       </DShell>
       {liveOverlay}
+      {localToolsDrawer}
       {bannerNodes}
 
       {refreshing && (

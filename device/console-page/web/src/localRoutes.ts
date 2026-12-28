@@ -43,7 +43,7 @@ export const FLEET_PAGE_LABELS: Record<FleetPage, string> = {
 export const SETTINGS_TABS: readonly SettingsTab[] = ["access", "update", "devices", "advanced"];
 export const SETTINGS_TAB_LABELS: Record<SettingsTab, string> = {
   access: "AI 接入",
-  update: "更新与回滚",
+  update: "更新",
   devices: "设备与群组",
   advanced: "高级"
 };
@@ -120,7 +120,7 @@ const UNKNOWN: ResolvedHash = { known: false, route: null, canonical: null };
 /**
  * Read a fragment against the current membership.
  *
- * The AI 接入 / 更新与回滚 / 高级 tabs are local page settings and are never gated on group
+ * The AI 接入 / 更新 / 高级 tabs are local page settings and are never gated on group
  * membership. The group sub-pages (`#fleet/<page>`) redirect to 设备与群组 while joined; while not
  * joined they redirect to the same settings tab, where the join/create entry lives. Unknown
  * fragments are `known: false` so a scroll anchor such as `#updates` does not move the page.

@@ -6,8 +6,8 @@
  * args, reasons); no user-prompt bubble is fabricated because the protocol records no prompt,
  * and a call without a frame has no invented output. The page stays read-only: there is no
  * pause/approval/takeover/end/retry control here; stopping/resuming is the desktop tray
- * (Stop/Resume AI Work) or `scripts/operator-stop`. `展开实时画面` opens the existing 2.2.14
- * read-only workbench as an overlay (rendered by LocalApp), default hidden.
+ * (Stop/Resume AI Work); the script break-glass path lives in advanced material. `本机工具` opens the
+ * local Terminal/Files/Runs/Screen drawer; the page has no separate live-workbench surface.
  */
 import { useEffect, useState } from "react";
 import { useLocale, useTr } from "./locale";
@@ -19,13 +19,11 @@ import {
   formatDuration,
   otherRunningCount,
   recentTaskMeta,
-  taskIdForCopy,
   taskOriginLabel,
   taskStateLabel,
   threadEntries,
   type ThreadEntry
 } from "./dHomeModel";
-import { copyText } from "./clipboard";
 
 export type DHomeProps = {
   machineName: string;
@@ -41,8 +39,8 @@ export type DHomeProps = {
   nowMs: number;
   /** Open 设置 → AI 接入 (the empty/connect CTA). */
   onOpenAccess: () => void;
-  /** Open the `展开实时画面` overlay that mounts the existing 2.2.14 read-only workbench. */
-  onOpenLive: () => void;
+  /** Open the local tools drawer (this machine's Terminal/Files/Runs/Screen). */
+  onOpenTools: () => void;
 };
 
 const DONE_MARK = "✓";
@@ -127,11 +125,9 @@ export function DHome(props: DHomeProps) {
   const { tasks, selectedTask, selectedView, observation, remote, nowMs } = props;
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [imageOpen, setImageOpen] = useState<{ src: string; alt: string } | null>(null);
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   useEffect(() => {
     setExpanded({});
     setImageOpen(null);
-    setCopyState("idle");
   }, [selectedTask?.id]);
   useEffect(() => {
     if (imageOpen === null) return;
@@ -149,13 +145,6 @@ export function DHome(props: DHomeProps) {
   const disconnected = selectedTask !== null && selectedTask.state === "running" && selectedTask.aiDetached;
 
   const toggle = (key: string) => setExpanded((current) => ({ ...current, [key]: !current[key] }));
-  const copyTaskId = async () => {
-    const id = taskIdForCopy(selectedTask);
-    if (id === "") return;
-    const ok = await copyText(id);
-    setCopyState(ok ? "copied" : "failed");
-  };
-
   const recentColumn = (
     <aside className="dh-tasks" data-lf-recent-tasks="true" aria-label={tr("最近任务", "Recent tasks")}>
       <div className="dh-tasks-head">
@@ -164,7 +153,7 @@ export function DHome(props: DHomeProps) {
       </div>
       {tasks.length === 0 ? (
         <p className="dh-tasks-empty" data-lf-recent-empty="true">
-          {tr("还没有任务。AI 客户端通过 MCP 发起任务后，会出现在这里。", "No tasks yet. Tasks started by an AI client over MCP appear here.")}
+          {tr("还没有任务。连接 AI 后，它做的事会显示在这里。", "No tasks yet. Connect an AI and the work it does will appear here.")}
         </p>
       ) : (
         <ul className="dh-task-list" data-lf-recent-list="true">
@@ -194,9 +183,9 @@ export function DHome(props: DHomeProps) {
         </ul>
       )}
       <p className="dh-tasks-foot">
-        {tr("任务由 DSH 发起，这里只读展示。", "Tasks are started by DSH; this page shows them read-only.")}
+        {tr("这里只读显示 AI 做了什么。", "This page only shows what the AI did.")}
         <br />
-        {tr("点一条任务可以回看它的记录。", "Pick a task to review its record.")}
+        {tr("点一条任务可以回看记录。", "Pick a task to review its record.")}
       </p>
     </aside>
   );
@@ -210,26 +199,28 @@ export function DHome(props: DHomeProps) {
           <section className="dh-connect" data-lf-home-empty="true" aria-labelledby="dh-connect-title">
             {noTasks ? (
               <>
-                <p className="dh-eyebrow">{tr("开始使用 · 本机已就绪", "Getting started · this machine is ready")}</p>
+                <p className="dh-eyebrow">{tr("开始使用", "Getting started")}</p>
                 <h1 id="dh-connect-title">{tr("让 AI 可以操作这台电脑", "Let AI work on this computer")}</h1>
                 <p className="dh-lede">
                   {tr(
-                    "本机 AI 直接连接；也可以邀请别的 AI 客户端接入。MCP 仍在底层，但不需要手动填写端点和令牌。你始终可以在这台机器上停止 AI。",
-                    "Connect the local AI directly, or invite another AI client. MCP is still underneath, but you do not have to fill in endpoints and tokens by hand. You can always stop the AI on this machine."
+                    "点「连接 AI」，把连接码发给 AI，它就能查看和操作这台电脑。不用填地址或密码。随时可以在桌面托盘停止 AI。",
+                    "Click Connect AI, send the code to the AI, and it can view and operate this computer. No addresses or passwords to fill in. You can stop the AI from the desktop tray at any time."
                   )}
                 </p>
                 <div className="dh-connect-actions">
                   <button type="button" className="dh-btn ink" data-lf-home-connect="true" onClick={props.onOpenAccess}>
-                    {tr("查看接入方式", "Connect an AI client")}
+                    {tr("连接 AI", "Connect AI")}
                   </button>
-                  <button type="button" className="dh-btn" data-lf-home-live="true" onClick={props.onOpenLive}>
-                    {tr("展开实时画面", "Open live view")}
-                  </button>
+                  {!props.remote && (
+                    <button type="button" className="dh-btn" data-lf-home-tools="true" onClick={props.onOpenTools}>
+                      {tr("本机工具", "Local tools")}
+                    </button>
+                  )}
                 </div>
                 <p className="dh-note">
                   {tr(
-                    "只用本机，不需要登录；之后可以在「设置 → 设备与群组」创建或加入群组。",
-                    "This machine alone needs no sign-in; create or join a group later in Settings → Devices & groups."
+                    "只用这台电脑不需要登录或群组；以后可以在「设置 → 设备与群组」创建或加入群组。",
+                    "Using this computer alone needs no sign-in or group; create or join one later in Settings → Devices & groups."
                   )}
                 </p>
               </>
@@ -239,17 +230,19 @@ export function DHome(props: DHomeProps) {
                 <h1 id="dh-connect-title">{tr("当前没有 AI 任务", "No AI task right now")}</h1>
                 <p className="dh-lede">
                   {tr(
-                    "没有任务正在运行。最近的任务在左侧；点一条可以回看它的只读记录。",
-                    "Nothing is running. Recent tasks are on the left; pick one to review its read-only record."
+                    "没有任务正在运行。最近的任务在左侧；点一条可以回看它的记录。",
+                    "Nothing is running. Recent tasks are on the left; pick one to review its record."
                   )}
                 </p>
                 <div className="dh-connect-actions">
                   <button type="button" className="dh-btn ink" data-lf-home-connect="true" onClick={props.onOpenAccess}>
-                    {tr("查看接入方式", "Connect an AI client")}
+                    {tr("连接 AI", "Connect AI")}
                   </button>
-                  <button type="button" className="dh-btn" data-lf-home-live="true" onClick={props.onOpenLive}>
-                    {tr("展开实时画面", "Open live view")}
-                  </button>
+                  {!props.remote && (
+                    <button type="button" className="dh-btn" data-lf-home-tools="true" onClick={props.onOpenTools}>
+                      {tr("本机工具", "Local tools")}
+                    </button>
+                  )}
                 </div>
               </>
             )}
@@ -325,12 +318,12 @@ export function DHome(props: DHomeProps) {
             </svg>
             {remote
               ? tr(
-                  "群组里的 AI 任务只读观察；暂停与恢复只在任务所在机器的本机页面、桌面托盘或 CLI 操作。",
-                  "Group tasks are observed read-only; pause and resume happen only on the task machine's local page, desktop tray or CLI."
+                  "这是群组里另一台电脑上的任务，只能只读查看。要停止或恢复 AI，请到那台电脑的桌面托盘操作。",
+                  "This task is on another computer in the group; it is read-only here. To stop or resume the AI, use the desktop tray on that computer."
                 )
               : tr(
-                  "只读记录，输入与对话仍在 DSH 中 · 停止 AI：桌面托盘 Stop AI Work（或 scripts/operator-stop）",
-                  "Read-only record — input and conversation stay in DSH · Stop AI: desktop tray Stop AI Work (or scripts/operator-stop)"
+                  "这里只读查看 AI 做了什么；要继续对话请到 DSH。停止 AI：桌面托盘 Stop AI Work。",
+                  "Read-only view of what the AI did; continue the conversation in DSH. Stop the AI from the desktop tray with Stop AI Work."
                 )}
           </p>
 
@@ -339,8 +332,8 @@ export function DHome(props: DHomeProps) {
               <strong>{tr("实时连接中断 · 正在重连", "Live connection lost · Reconnecting")}</strong>
               <span>
                 {tr(
-                  "以下保留最后一帧；恢复连接后自动继续更新。最后已知状态不代表正在运行。",
-                  "The last frame is kept below; updates resume when the connection returns. The last known state does not mean it is still running."
+                  "下面显示的是断开前的内容；重连后会自动刷新。",
+                  "Below is the content from before the connection dropped; it refreshes after reconnecting."
                 )}
               </span>
             </div>
@@ -350,8 +343,8 @@ export function DHome(props: DHomeProps) {
               <strong>{tr("AI 已断开", "AI disconnected")}</strong>
               <span>
                 {tr(
-                  "AI 客户端已断开连接；最后状态保留，不假装还在跑。重连后任务记录继续出现。",
-                  "The AI client disconnected; the last state is kept and is not shown as still running. The record continues after it reconnects."
+                  "AI 客户端已断开；下面显示的是断开前的内容，重连后会自动继续更新。",
+                  "The AI client disconnected; this is the content from before it dropped, and it updates after reconnecting."
                 )}
               </span>
             </div>
@@ -367,7 +360,6 @@ export function DHome(props: DHomeProps) {
               </span>
               <span className="dh-banner-how">
                 {tr("恢复：桌面托盘 Resume AI Work", "Resume: desktop tray Resume AI Work")}
-                <code>scripts/operator-stop resume</code>
               </span>
             </div>
           )}
@@ -484,8 +476,8 @@ export function DHome(props: DHomeProps) {
                       {entry.state === "waiting" && (
                         <p className="dh-wait-note" data-lf-thread-waiting={entry.trace ?? entry.key}>
                           {tr(
-                            "此版本没有逐次审批入口；需要确认的调用会立即失败（approval_unavailable）。",
-                            "This build has no approval card; a call that needs confirmation fails immediately (approval_unavailable)."
+                            "这一步需要你确认；此版本没有逐次确认，因此没有执行。",
+                            "This step needs your confirmation; this build has no per-call confirmation, so it did not run."
                           )}
                         </p>
                       )}
@@ -524,22 +516,16 @@ export function DHome(props: DHomeProps) {
           )}
 
           <footer className="dh-thread-foot">
-            <button type="button" className="dh-btn" data-lf-home-live="true" onClick={props.onOpenLive}>
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              {tr("展开实时画面", "Open live view")}
-            </button>
-            <button type="button" className="dh-btn" data-lf-home-copy-id="true" onClick={() => void copyTaskId()}>
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                <rect x="9" y="9" width="11" height="11" rx="2" />
-                <path d="M5 15V6a2 2 0 0 1 2-2h9" strokeLinecap="round" />
-              </svg>
-              {copyState === "copied" ? tr("已复制任务 ID", "Task ID copied") : tr("复制任务 ID", "Copy task ID")}
-            </button>
-            <span className="dh-foot-note" data-lf-home-copy-state={copyState}>
-              {copyState === "failed" ? tr("复制失败，请手动选择任务 ID", "Copy failed — select the task ID manually") : tr("只读工作台", "Read-only workbench")}
-            </span>
+            {!props.remote && (
+              <button type="button" className="dh-btn" data-lf-home-tools="true" onClick={props.onOpenTools}>
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+                  <path d="M7 9.5l3 2.5-3 2.5M12.5 14.5H17" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                {tr("本机工具", "Local tools")}
+              </button>
+            )}
+            <span className="dh-foot-note">{tr("只读记录", "Read-only record")}</span>
           </footer>
         </section>
       </div>

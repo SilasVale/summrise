@@ -955,6 +955,9 @@ body { overflow: hidden; }
 .d-group-form textarea, .d-recovery-input{font-family:'JetBrains Mono',ui-monospace,monospace; font-size:11px; resize:vertical}
 .d-group-form input:focus, .d-group-form textarea:focus, .d-recovery-input:focus{outline:2px solid #121318; outline-offset:1px}
 .d-group-hint{font-size:10.5px; line-height:1.55}
+.d-group-command{display:flex; align-items:center; gap:8px; flex-wrap:wrap; border:1px solid #e7e8ee; border-radius:9px; padding:7px 9px; background:#fafbfc}
+.d-group-command code{flex:1 1 260px; min-width:0; font-family:'JetBrains Mono',ui-monospace,monospace; font-size:10.5px; color:#2c303a; overflow-wrap:anywhere}
+.d-group-command .d-mini{flex:0 0 auto}
 .d-invite-form{border:1px solid #eef0f3; border-radius:11px; padding:10px 12px; background:#fcfcfd}
 .d-invite-row{display:flex; align-items:flex-end; gap:10px; flex-wrap:wrap}
 .d-invite-row label{flex:1 1 180px}

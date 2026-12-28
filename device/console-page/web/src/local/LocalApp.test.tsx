@@ -530,7 +530,7 @@ describe("the one-task workbench shell", () => {
     // Local-only idle state: no client yet, the connect CTA, and the 2.2.14 live workbench NOT mounted.
     await waitFor(() => expect(document.querySelector('[data-lf-home-idle="true"]')).toBeTruthy());
     expect(document.querySelector("[data-lf-home-empty]")?.textContent ?? "").toContain("让 AI 可以操作这台电脑");
-    expect(document.querySelector("[data-lf-home-connect]")?.textContent ?? "").toContain("查看接入方式");
+    expect(document.querySelector("[data-lf-home-connect]")?.textContent ?? "").toContain("连接 AI");
     // Without a live SSE stream in jsdom the honest status is reconnecting/connecting; with the
     // real stream and no tasks it is 等待 AI 客户端 (waiting). Never a fake running state.
     expect(["waiting", "connecting", "reconnecting"]).toContain(

@@ -579,8 +579,10 @@ describe("removed, left, checking and read-failed states", () => {
     const notice = hook("[data-lf-removed-notice]");
     expect(notice).toHaveTextContent(/This machine was removed from group Local/);
     expect(notice).toHaveTextContent(/Local data is kept\. Re-joining needs a fresh invite from an admin\./);
-    const removedAt = new Date(NOW_MS - 60_000).toISOString().replace("T", " ").slice(0, 16);
-    expect(notice).toHaveTextContent(`at ${removedAt} UTC`);
+    const removed = new Date(NOW_MS - 60_000);
+    const pad = (value: number): string => String(value).padStart(2, "0");
+    const removedAt = `${removed.getFullYear()}-${pad(removed.getMonth() + 1)}-${pad(removed.getDate())} ${pad(removed.getHours())}:${pad(removed.getMinutes())}`;
+    expect(notice).toHaveTextContent(`at ${removedAt}`);
     expect(screen.getByRole("button", { name: "Join a group" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create a group" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Import signed recovery change" })).toBeInTheDocument();

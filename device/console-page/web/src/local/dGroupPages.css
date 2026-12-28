@@ -1872,3 +1872,45 @@
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* Group details (2026-12-28): ID/status/anchor fold behind a summary; alerts stay visible. */
+.d-group-more {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid #f0f1f5;
+}
+.d-group-more > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: #121318;
+  list-style-position: inside;
+}
+.d-group-more[open] > summary {
+  margin-bottom: 10px;
+}
+.d-group-anchor-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 0;
+  border-top: 1px solid #f0f1f5;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #3c404b;
+}
+.d-group-anchor-row strong {
+  font-weight: 600;
+  color: #121318;
+}
+
+/* Group management panel: secondary actions and technical details fold under "More". */
+.d-group-actions > .d-group-more {
+  flex-basis: 100%;
+  margin-top: 4px;
+}
+.d-group-actions .d-group-actions {
+  margin-top: 8px;
+}

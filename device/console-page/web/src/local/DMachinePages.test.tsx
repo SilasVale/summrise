@@ -759,19 +759,19 @@ describe("DMachineSystemPage", () => {
     expect(byAttr('[data-lf-system-stat="update"]')?.textContent).not.toContain("已是最新");
     expect(byAttr('[data-lf-system-stat="update"]')?.textContent).not.toContain("尚未检查");
     expect(byAttr('[data-lf-app-card="true"]')?.textContent).not.toContain("已是最新");
-    expect(byAttr('[data-lf-update-detail="true"]')?.textContent).toBe("正在读取本机状态与更新信息…");
+    expect(byAttr('[data-lf-app-update-hint="true"]')?.textContent).toContain("设置 → 更新");
     expect(byAttr('[data-lf-network-state="mcp"]')?.textContent).toBe("读取中…");
     expect(byAttr('[data-lf-network-mcp-url="true"]')?.textContent).toBe("读取中…");
     expect(byAttr('[data-lf-recent-card="true"]')?.textContent).not.toContain("还没有本机操作记录");
     release();
     await waitFor(() => expect(byAttr('[data-lf-system-stat-value="service"]')?.textContent).toContain("运行中"));
     await waitFor(() => expect(byAttr('[data-lf-system-stat-value="update"]')?.textContent).toBe("尚未检查"));
-    expect(byAttr('[data-lf-update-kind="never"]')).not.toBeNull();
+    expect(byAttr('[data-lf-system-update-kind="never"]')).not.toBeNull();
     expect(byAttr('[data-lf-app-card="true"]')?.textContent).not.toContain("已是最新");
     view.unmount();
   });
 
-  it("renders the four real status cards, app/update facts, processes, restart, network and recent operations", async () => {
+  it("renders the four real status cards, versions, processes, network and recent operations", async () => {
     mockSystemTool();
     const now = Date.now();
     const events = [
@@ -797,7 +797,7 @@ describe("DMachineSystemPage", () => {
     const { server } = renderSystem({ panel: () => panel });
     await screen.findByText("chrome.exe");
     await waitFor(() => expect(byAttr('[data-lf-fact="hostname"]')).not.toBeNull());
-    await waitFor(() => expect(byAttr('[data-lf-update-kind="up-to-date"]')).not.toBeNull());
+    await waitFor(() => expect(byAttr('[data-lf-system-update-kind="up-to-date"]')).not.toBeNull());
 
     // Four status cards, all from real reads.
     const service = byAttr('[data-lf-system-stat="service"]')?.textContent ?? "";
@@ -817,15 +817,13 @@ describe("DMachineSystemPage", () => {
     expect(group).toContain("已连接 home");
     expect(group).toContain("2 / 2 台机器在线 · 直连");
 
-    // App & updates card: one update answer, the real last check and the amber restart hint.
+    // Versions card: version + page snapshot only; update/restart actions live on the Update tab.
     expect(byAttr('[data-lf-app-version="true"]')?.textContent).toBe("2.2.7");
-    expect(byAttr('[data-lf-update-status="true"]')?.textContent).toBe("已是最新");
-    expect(byAttr('[data-lf-update-kind="up-to-date"]')).not.toBeNull();
-    expect(byAttr('[data-lf-app-last-check="true"]')?.textContent).toContain("定时或手动");
-    expect(byAttr('[data-lf-update-detail="true"]')?.textContent).toContain("没有报告待应用的更新");
-    expect(byAttr('[data-lf-machine-restart-hint="true"]')?.textContent).toContain("重启会中断");
-    // No duplicate CTAs: one 查看接入与策略, one 查看群组, no body 返回 AI 工作台, no related-links card.
-    expect(document.querySelectorAll('[data-lf-system-access="true"]')).toHaveLength(1);
+    expect(byAttr('[data-lf-app-snapshot="true"]')?.textContent).toBe("2.2.7");
+    expect(byAttr('[data-lf-app-update-hint="true"]')?.textContent).toContain("设置 → 更新");
+    expect(byAttr('[data-lf-update-check="true"]')).toBeNull();
+    expect(byAttr('[data-lf-machine-restart="true"]')).toBeNull();
+    // No duplicate CTAs: one 查看群组, no body 返回 AI 工作台, no related-links card.
     expect(document.querySelectorAll('[data-lf-system-group="true"]')).toHaveLength(1);
     expect(byAttr('[data-lf-machine-system="true"]')?.textContent).not.toContain("返回 AI 工作台");
     expect(byAttr(".d-machine-link-list")).toBeNull();
@@ -883,121 +881,10 @@ describe("DMachineSystemPage", () => {
     );
     expect(mocks.callTool).toHaveBeenCalledWith(GRANT, "system.process_kill", { pid: 9312 });
 
-    // Restart: warning, confirmation, then a disabled button and honest status.
-    click('[data-lf-machine-restart="true"]');
-    expect(byAttr('[data-lf-machine-restart-panel="true"]')?.textContent).toContain(
-      "重启会中断这台机器上的终端、浏览器页面和进行中的 AI 任务"
-    );
-    click('[data-lf-machine-restart-confirm="true"]');
-    await waitFor(() => expect(byAttr('[data-lf-machine-restart-status="true"]')).not.toBeNull());
-    expect(byAttr('[data-lf-machine-restart-status="true"]')?.textContent).toContain("已请求重启；应用恢复后需要刷新页面。");
-    expect(mocks.callTool).toHaveBeenCalledWith(GRANT, "host.restart", {});
-    expect((byAttr('[data-lf-machine-restart="true"]') as HTMLButtonElement).disabled).toBe(true);
     expect(server.getCalls("/api/panel")).toBeGreaterThanOrEqual(1);
   });
 
-  it("checks for updates: one POST, bounded poll, confirmed record and honest timeout/unconfigured states", async () => {
-    mockSystemTool();
-    const now = Date.now();
-    let current = panelBody();
-    let mutated = false;
-    const server = makeServer({
-      panel: () => current,
-      onPost: () => {
-        mutated = true;
-        const checkAt = Date.now() - 6_000;
-        const state = current.state as Record<string, unknown>;
-        state.update = {
-          phase: "idle",
-          to: null,
-          outcome: null,
-          lastResultAtMs: null,
-          lastCheck: { atMs: checkAt, trigger: "schedule" }
-        };
-        current = panelBody({ state, events: [checkEvent(checkAt)], updateEvents: [checkEvent(checkAt)] });
-      }
-    });
-    const view = render(
-      systemPage({ fetchFn: server.fetchFn, updateCheckWaitMs: 400, updateCheckPollMs: 10 })
-    );
-    await screen.findByText("chrome.exe");
-    await waitFor(() => expect(byAttr('[data-lf-update-kind="never"]')).not.toBeNull());
-    expect(byAttr('[data-lf-system-stat-value="update"]')?.textContent).toBe("尚未检查");
-
-    fireEvent.click(byAttr('[data-lf-update-check="true"]') as HTMLButtonElement);
-    await waitFor(() => expect(byAttr('[data-lf-update-result="recorded"]')).not.toBeNull());
-    expect(mutated).toBe(true);
-    expect(byAttr('[data-lf-update-note="true"]')?.textContent).toBe("本机已记录这次更新检查。");
-    expect(byAttr('[data-lf-update-kind="up-to-date"]')).not.toBeNull();
-    expect(byAttr('[data-lf-update-status="true"]')?.textContent).toBe("已是最新");
-    expect(server.calls.filter((call) => call.url === "/api/panel/update")).toHaveLength(1);
-    // A check that lands only 1 s ago is 已检查, not 已是最新 (the settle rule).
-    expect(now).toBeGreaterThan(0);
-    // A fresh check (1 s old) never claims up to date.
-    const freshAt = Date.now() - 1_000;
-    const freshState = panelBody().state as Record<string, unknown>;
-    freshState.update = {
-      phase: "idle",
-      to: null,
-      outcome: null,
-      lastResultAtMs: null,
-      lastCheck: { atMs: freshAt, trigger: "schedule" }
-    };
-    current = panelBody({ state: freshState, events: [checkEvent(freshAt)], updateEvents: [checkEvent(freshAt)] });
-    fireEvent.click(byAttr('[data-lf-recent-refresh="true"]') as HTMLButtonElement);
-    await waitFor(() =>
-      expect(byAttr('[data-lf-app-last-check="true"]')?.textContent ?? "").toMatch(/\d{2}:\d{2}/)
-    );
-    await waitFor(() => expect(byAttr('[data-lf-update-kind="checked"]')).not.toBeNull());
-    expect(byAttr('[data-lf-system-stat-value="update"]')?.textContent).toBe("已检查");
-    expect(byAttr('[data-lf-system-stat="update"]')?.textContent).not.toContain("已是最新");
-    expect(byAttr('[data-lf-update-detail="true"]')?.textContent).toContain("还不能确认已是最新");
-    view.unmount();
-
-    // 400 no source: honest failure, no polling, buttons usable again.
-    const unconfigured = makeServer({
-      update: {
-        status: 400,
-        body: "<html><body><h1>No update source is configured on this device.</h1></body></html>"
-      }
-    });
-    const unconfView = render(systemPage({ fetchFn: unconfigured.fetchFn, updateCheckWaitMs: 200, updateCheckPollMs: 10 }));
-    await screen.findByText("chrome.exe");
-    fireEvent.click(byAttr('[data-lf-update-check="true"]') as HTMLButtonElement);
-    await waitFor(() =>
-      expect(byAttr('[data-lf-update-error="true"]')?.textContent).toContain("本机没有配置更新源")
-    );
-    // One mount read + one fresh baseline before the POST; a refusal starts no poll.
-    expect(unconfigured.getCalls("/api/panel")).toBe(2);
-    expect((byAttr('[data-lf-update-check="true"]') as HTMLButtonElement).disabled).toBe(false);
-    unconfView.unmount();
-
-    // 500: the device's own reason is shown; no fake success.
-    const broken = makeServer({
-      update: { status: 500, body: "<html><body><p>The update source could not be read: denied.</p></body></html>" }
-    });
-    const brokenView = render(systemPage({ fetchFn: broken.fetchFn, updateCheckWaitMs: 200, updateCheckPollMs: 10 }));
-    await screen.findByText("chrome.exe");
-    fireEvent.click(byAttr('[data-lf-update-check="true"]') as HTMLButtonElement);
-    await waitFor(() =>
-      expect(byAttr('[data-lf-update-error="true"]')?.textContent).toContain("The update source could not be read: denied.")
-    );
-    expect(byAttr('[data-lf-update-note="true"]')).toBeNull();
-    brokenView.unmount();
-
-    // Request accepted but the device records nothing within the bound: honest pending note.
-    const silent = makeServer({ update: "redirect" });
-    const silentView = render(systemPage({ fetchFn: silent.fetchFn, updateCheckWaitMs: 60, updateCheckPollMs: 10 }));
-    await screen.findByText("chrome.exe");
-    fireEvent.click(byAttr('[data-lf-update-check="true"]') as HTMLButtonElement);
-    await waitFor(() => expect(byAttr('[data-lf-update-result="pending"]')).not.toBeNull());
-    expect(byAttr('[data-lf-update-note="true"]')?.textContent).toContain("没有看到新的检查记录");
-    expect(byAttr('[data-lf-update-kind="never"]')).not.toBeNull();
-    expect(byAttr('[data-lf-system-stat-value="update"]')?.textContent).not.toContain("已是最新");
-    silentView.unmount();
-  });
-
-  it("locks both buttons while an update is in flight and shows the real result states", async () => {
+  it("shows real in-flight and result update states without duplicate controls in Advanced", async () => {
     mockSystemTool();
     const now = Date.now();
     const stagedState = panelBody().state as Record<string, unknown>;
@@ -1010,21 +897,18 @@ describe("DMachineSystemPage", () => {
     };
     const staged = renderSystem({ panel: () => panelBody({ state: stagedState }) });
     await screen.findByText("chrome.exe");
-    await waitFor(() => expect(byAttr('[data-lf-update-kind="updating"]')).not.toBeNull());
+    await waitFor(() => expect(byAttr('[data-lf-system-update-kind="updating"]')).not.toBeNull());
     expect(byAttr('[data-lf-system-stat-value="update"]')?.textContent).toBe("更新中 → v2.2.8");
-    expect((byAttr('[data-lf-update-check="true"]') as HTMLButtonElement).disabled).toBe(true);
-    expect((byAttr('[data-lf-machine-restart="true"]') as HTMLButtonElement).disabled).toBe(true);
-    expect(byAttr('[data-lf-update-detail="true"]')?.textContent).toContain("检查更新与重启应用已锁定");
-    fireEvent.click(byAttr('[data-lf-machine-restart="true"]') as HTMLButtonElement);
-    expect(byAttr('[data-lf-machine-restart-panel="true"]')).toBeNull();
+    expect(byAttr('[data-lf-update-check="true"]')).toBeNull();
+    expect(byAttr('[data-lf-machine-restart="true"]')).toBeNull();
     expect(staged.server.calls.filter((call) => call.url === "/api/panel/update")).toHaveLength(0);
     staged.view.unmount();
 
-    const states: [string, string, string][] = [
-      ["rolled_back", "已回滚", "上次更新失败并已回滚"],
-      ["refused", "更新被拒绝", "上次更新被拒绝"]
+    const states: [string, string][] = [
+      ["rolled_back", "已回滚"],
+      ["refused", "更新被拒绝"]
     ];
-    for (const [outcome, short, detail] of states) {
+    for (const [outcome, short] of states) {
       const state = panelBody().state as Record<string, unknown>;
       state.update = {
         phase: "idle",
@@ -1046,10 +930,11 @@ describe("DMachineSystemPage", () => {
       ];
       const rendered = renderSystem({ panel: () => panelBody({ state, events, updateEvents: events }) });
       await screen.findByText("chrome.exe");
-      await waitFor(() => expect(byAttr('[data-lf-update-kind="up-to-date"]')).toBeNull());
+      await waitFor(() => expect(byAttr('[data-lf-system-update-kind="up-to-date"]')).toBeNull());
       expect(byAttr('[data-lf-system-stat-value="update"]')?.textContent).toBe(short);
-      expect(byAttr('[data-lf-update-detail="true"]')?.textContent).toContain(detail);
+      expect(byAttr('[data-lf-system-stat-note="update"]')?.textContent).toContain("当前版本 v2.2.7");
       expect(byAttr('[data-lf-system-stat-value="update"]')?.textContent).not.toContain("已是最新");
+      expect(byAttr('[data-lf-update-detail="true"]')).toBeNull();
       rendered.view.unmount();
     }
   });
@@ -1062,9 +947,9 @@ describe("DMachineSystemPage", () => {
     delete bareState.update;
     const unknown = renderSystem({ panel: () => panelBody({ state: bareState }) });
     await screen.findByText("chrome.exe");
-    await waitFor(() => expect(byAttr('[data-lf-update-kind="unknown"]')).not.toBeNull());
+    await waitFor(() => expect(byAttr('[data-lf-system-update-kind="unknown"]')).not.toBeNull());
     expect(byAttr('[data-lf-system-stat-value="update"]')?.textContent).toBe("未知");
-    expect(byAttr('[data-lf-update-detail="true"]')?.textContent).toContain("没有报告更新信息");
+    expect(byAttr('[data-lf-system-stat="update"]')?.textContent).not.toContain("已是最新");
     unknown.view.unmount();
 
     // A check record without a state.update document cannot prove idle: 已检查, still not 已是最新.
@@ -1072,7 +957,7 @@ describe("DMachineSystemPage", () => {
       panel: () => panelBody({ state: bareState, events: [checkEvent(now - 60_000)], updateEvents: [checkEvent(now - 60_000)] })
     });
     await screen.findByText("chrome.exe");
-    await waitFor(() => expect(byAttr('[data-lf-update-kind="checked"]')).not.toBeNull());
+    await waitFor(() => expect(byAttr('[data-lf-system-update-kind="checked"]')).not.toBeNull());
     expect(byAttr('[data-lf-system-stat="update"]')?.textContent).not.toContain("已是最新");
     stateLost.view.unmount();
 
@@ -1089,7 +974,7 @@ describe("DMachineSystemPage", () => {
       panel: () => panelBody({ state: targetState, events: [checkEvent(now - 60_000)], updateEvents: [checkEvent(now - 60_000)] })
     });
     await screen.findByText("chrome.exe");
-    await waitFor(() => expect(byAttr('[data-lf-update-kind="checked"]')).not.toBeNull());
+    await waitFor(() => expect(byAttr('[data-lf-system-update-kind="checked"]')).not.toBeNull());
     expect(byAttr('[data-lf-system-stat-value="update"]')?.textContent).toBe("已检查");
     expect(byAttr('[data-lf-system-stat="update"]')?.textContent).not.toContain("已是最新");
     target.view.unmount();
@@ -1317,43 +1202,10 @@ describe("DMachineSystemPage", () => {
     expect(byAttr('[data-lf-system-stat="update"]')?.textContent).toContain("未知");
     expect(byAttr('[data-lf-system-stat="group"]')?.textContent).toContain("未加入");
     expect(byAttr('[data-lf-processes-offline="true"]')?.textContent).toContain("这台机器当前离线");
-    expect(byAttr('[data-lf-restart-offline="true"]')?.textContent).toContain("检查更新与重启应用不可用");
-    expect((byAttr('[data-lf-machine-restart="true"]') as HTMLButtonElement).disabled).toBe(true);
-    expect((byAttr('[data-lf-update-check="true"]') as HTMLButtonElement).disabled).toBe(true);
+    expect(byAttr('[data-lf-machine-restart="true"]')).toBeNull();
+    expect(byAttr('[data-lf-update-check="true"]')).toBeNull();
+    expect(byAttr('[data-lf-app-update-hint="true"]')?.textContent).toContain("设置 → 更新");
     expect(byAttr('[data-lf-panel-error="true"]')).not.toBeNull();
-  });
-
-  it("does not claim a restart when the call fails or does not return restarting: true", async () => {
-    mocks.callTool.mockImplementation(async (_grant: unknown, name: string) => {
-      if (name === "system.process_list") return "[]";
-      if (name === "host.restart") throw new Error("connection dropped");
-      throw new Error(`unexpected tool ${name}`);
-    });
-    const { view } = renderSystem();
-    await screen.findByText("没有可显示的进程");
-    click('[data-lf-machine-restart="true"]');
-    click('[data-lf-machine-restart-confirm="true"]');
-    await waitFor(() =>
-      expect(byAttr('[data-lf-machine-restart-error="true"]')?.textContent).toContain("没有确认到重启：connection dropped")
-    );
-    expect(byAttr('[data-lf-machine-restart-status="true"]')).toBeNull();
-    expect((byAttr('[data-lf-machine-restart-confirm="true"]') as HTMLButtonElement).disabled).toBe(false);
-    expect((byAttr('[data-lf-machine-restart="true"]') as HTMLButtonElement).disabled).toBe(true);
-    view.unmount();
-
-    mocks.callTool.mockImplementation(async (_grant: unknown, name: string) => {
-      if (name === "system.process_list") return "[]";
-      if (name === "host.restart") return JSON.stringify({ restarting: false });
-      throw new Error(`unexpected tool ${name}`);
-    });
-    renderSystem();
-    await screen.findByText("没有可显示的进程");
-    click('[data-lf-machine-restart="true"]');
-    click('[data-lf-machine-restart-confirm="true"]');
-    await waitFor(() =>
-      expect(byAttr('[data-lf-machine-restart-error="true"]')?.textContent).toContain("restarting: true")
-    );
-    expect(byAttr('[data-lf-machine-restart-status="true"]')).toBeNull();
   });
 
   it("shows a process-list failure with retry, and a protected-process title", async () => {
@@ -1393,11 +1245,12 @@ describe("DMachineSystemPage", () => {
     const events = [checkEvent(now - 60_000), { event: "operator.paused", ts_ms: now - 30_000, scope: "all" }];
     renderSystem({ panel: () => panelBody({ state, events, updateEvents: [checkEvent(now - 60_000)] }) });
     await screen.findByText("chrome.exe");
-    await waitFor(() => expect(byAttr('[data-lf-update-kind="up-to-date"]')).not.toBeNull());
+    await waitFor(() => expect(byAttr('[data-lf-system-update-kind="up-to-date"]')).not.toBeNull());
     const text = byAttr('[data-lf-machine-system="true"]')?.textContent ?? "";
     expect(text).toContain("Service status");
     expect(text).toContain("Up to date");
-    expect(text).toContain("App & updates");
+    expect(text).toContain("Versions");
+    expect(text).toContain("Settings → Update");
     expect(text).toContain("Network & reachability");
     expect(text).toContain("Recent operations");
     expect(text).toContain("You paused all AI operations");

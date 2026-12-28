@@ -1,5 +1,5 @@
 /**
- * The 2026-12-27 settings surface: one inline page with four tabs — AI 接入 / 更新与回滚 /
+ * The 2026-12-27 settings surface: one inline page with four tabs — AI 接入 / 更新 /
  * 设备与群组 / 高级. It replaces the old 本机 / 群组 / 接入与策略 rail destinations; each tab
  * renders existing functionality (DInviteAccess, DUpdateRollback, machine/group pages, the
  * machine tools page and token list). No approval policy editor, no pending pill, no back
@@ -44,7 +44,7 @@ export function DSettings(props: DSettingsProps) {
       case "access":
         return tr("AI 接入", "AI access");
       case "update":
-        return tr("更新与回滚", "Update & rollback");
+        return tr("更新", "Update");
       case "devices":
         return tr("设备与群组", "Devices & groups");
       default:
@@ -62,8 +62,8 @@ export function DSettings(props: DSettingsProps) {
             <h1>{tr("设置", "Settings")}</h1>
             <p className="ds-lede">
               {tr(
-                "接入 AI 客户端、更新与回滚、设备与群组；工具目录、插件、内存和进程等高级选项都收在这里。",
-                "Connect AI clients, update and roll back, manage devices and groups; tools, plugins, memory and processes live here too."
+                "连接 AI、更新版本、管理电脑与群组；工具、插件、内存和进程等高级选项收在这里。",
+                "Connect AI, update, manage computers and groups; tools, plugins, memory and processes are under Advanced."
               )}
             </p>
           </div>

@@ -499,11 +499,11 @@ describe("TerminalWorkspace tab names", () => {
     const alert = await screen.findByRole("alert");
     // The page names the read that failed; the fault path's own sentence is the line's title.
     expect(alert).toHaveTextContent(
-      "Could not read this machine's sessions. Try again, or reload and sign in again if it keeps failing."
+      "Could not read this machine's sessions. Try again, or reload the page if it keeps failing."
     );
     expect(alert).toHaveAttribute(
       "title",
-      "The console session expired before the call reached the machine. Reload and sign in again."
+      "The session expired before the call reached the machine. Reload the page."
     );
     expect(alert).not.toHaveTextContent("this device's sessions");
   });

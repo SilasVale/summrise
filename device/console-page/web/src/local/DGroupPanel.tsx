@@ -94,11 +94,57 @@ function inviteStateWord(state: string): string {
 }
 
 function proposalStateWord(proposal: HostlessProposal): string {
-  if (proposal.state === "applied" || proposal.state === "published") return tr("已生效", "Applied");
-  if (proposal.state === "pending") return tr("等待签署", "Waiting for signatures");
-  if (proposal.state === "accepted") return tr("已接受", "Accepted");
-  if (proposal.state === "rejected" || proposal.state === "declined") return tr("已拒绝", "Declined");
-  return proposal.state !== "" ? proposal.state : "—";
+  switch (proposal.state) {
+    case "applied":
+    case "published":
+      return tr("已生效", "Applied");
+    case "pending":
+    case "pending_signatures":
+      return tr("等待共同签署", "Waiting for co-signatures");
+    case "pending_acceptance":
+      return tr("等待目标接受", "Waiting for target acceptance");
+    case "ready_to_publish":
+      return tr("待生效", "Ready to apply");
+    case "accepted":
+      return tr("已接受", "Accepted");
+    case "rejected":
+    case "declined":
+      return tr("已拒绝", "Declined");
+    case "expired":
+      return tr("已过期", "Expired");
+    case "revoked":
+    case "closed":
+      return tr("已撤销", "Revoked");
+    default:
+      return proposal.state !== "" ? proposal.state : "—";
+  }
+}
+
+/** Human title for a pending change; unknown kinds fall back to the server summary. */
+function proposalKindWord(proposal: HostlessProposal): string {
+  const target = proposal.targetName ?? (proposal.targetDeviceId !== null ? proposal.targetDeviceId.slice(0, 12) : "");
+  switch (proposal.kind.trim().toLowerCase()) {
+    case "admin_add":
+      return target !== "" ? tr(`将 ${target} 提升为管理员`, `Promote ${target} to admin`) : tr("添加管理员", "Add an admin");
+    case "admin_remove":
+      return target !== "" ? tr(`移除管理员 ${target}`, `Remove ${target} from the admins`) : tr("移除管理员", "Remove an admin");
+    case "admin_leave":
+      return target !== "" ? tr(`${target} 离开管理员角色`, `${target} leaves the admin role`) : tr("离开管理员角色", "Leave the admin role");
+    case "policy":
+      return tr("更改群组策略", "Change the group policy");
+    case "epoch_bump":
+      return tr("推进令牌世代", "Advance the token epoch");
+    case "compact":
+      return tr("清理过期令牌", "Compact expired tokens");
+    case "recovery":
+      return tr("锚点恢复", "Anchor recovery");
+    case "genesis":
+      return tr("创建群组", "Create the group");
+    case "rename":
+      return tr("重命名群组", "Rename the group");
+    default:
+      return proposal.summary !== "" ? proposal.summary : proposal.kind;
+  }
 }
 
 function recoveryReasonWord(reason: string | null): string {
@@ -127,7 +173,7 @@ export function DGroupPanel(props: DGroupPanelProps) {
     group: tr("群组面板", "Group panel"),
     create: tr("创建群组", "Create group"),
     join: tr("加入群组", "Join group"),
-    mcp: tr("接入与策略", "Access & policy"),
+    mcp: tr("AI 接入", "AI access"),
     add: tr("邀请机器", "Invite a machine"),
     promote: tr("提升成员", "Promote member"),
     pair: tr("配对管理员", "Pair admin"),
@@ -324,8 +370,8 @@ export function DGroupPanel(props: DGroupPanelProps) {
       if (!isAnchorPubkey(trimmedAnchor)) {
         setError(
           tr(
-            "恢复锚点公钥必须是 64 位十六进制字符串（离线生成，只填公钥）。",
-            "The Recovery Anchor public key must be a 64-character hex string (generated offline; enter only the public key)."
+            "恢复密钥公钥必须是 64 位十六进制字符串（离线生成，只填公钥）。",
+            "The recovery key public key must be a 64-character hex string (generated offline; enter only the public key)."
           )
         );
         return;
@@ -754,10 +800,6 @@ export function DGroupPanel(props: DGroupPanelProps) {
             <b data-lf-group-name="true">{groupName ?? "group"}</b>
           </div>
           <div>
-            <span>{tr("群组 ID", "Group ID")}</span>
-            <code data-lf-group-id="true">{status.group?.id ?? "—"}</code>
-          </div>
-          <div>
             <span>{tr("本机角色", "This machine's role")}</span>
             <b>{roleOf(status.role)}</b>
           </div>
@@ -770,22 +812,6 @@ export function DGroupPanel(props: DGroupPanelProps) {
               )}
             </span>
           </div>
-          <div>
-            <span>{tr("同步", "Sync")}</span>
-            <span data-lf-panel-sync="true">{dSyncLine(status)}</span>
-          </div>
-          <div>
-            <span>{tr("令牌世代", "Token epoch")}</span>
-            <code>{status.tokenEpoch ?? "—"}</code>
-          </div>
-          <div>
-            <span>{tr("恢复锚点", "Recovery Anchor")}</span>
-            <span data-lf-anchor-state="true">{dAnchorLine(status)}</span>
-          </div>
-          <div>
-            <span>{tr("状态", "Status")}</span>
-            <span>{dGroupPhaseLabel(groupView ?? null)}</span>
-          </div>
         </div>
         <div className="d-group-members" data-lf-group-members="true">
           <div className="d-history-title">{tr("成员", "Members")}</div>
@@ -794,83 +820,115 @@ export function DGroupPanel(props: DGroupPanelProps) {
               <b>{member.name || member.id.slice(0, 12)}</b>
               {member.isSelf && <span className="d-tag ink">{tr("本机", "This machine")}</span>}
               <span className="d-tag">{roleOf(member.role)}</span>
-              <code className="d-muted">{member.id.slice(0, 16)}</code>
             </div>
           ))}
         </div>
-        <div className="d-group-endpoints" data-lf-group-endpoints="true">
-          <div className="d-history-title">{tr("MCP 端点", "MCP endpoints")}</div>
-          <div className="d-kv">
-            <span>{tr("本机 /mcp", "Local /mcp")}</span>
-            <code data-lf-mcp-local="true">{props.localEndpoint ?? status.mcp.local ?? "—"}</code>
-            <button type="button" className="d-mini" onClick={() => void copy("local", props.localEndpoint ?? status.mcp.local ?? "")}>
-              {copied === "local" ? tr("已复制", "Copied") : tr("复制", "Copy")}
-            </button>
+        <details className="d-group-more" data-lf-panel-details="true">
+          <summary>{tr("技术信息", "Technical details")}</summary>
+          <div className="d-group-facts" data-lf-panel-tech="true">
+            <div>
+              <span>{tr("群组 ID", "Group ID")}</span>
+              <code data-lf-group-id="true">{status.group?.id ?? "—"}</code>
+            </div>
+            <div>
+              <span>{tr("同步", "Sync")}</span>
+              <span data-lf-panel-sync="true">{dSyncLine(status)}</span>
+            </div>
+            <div>
+              <span>{tr("令牌世代", "Token epoch")}</span>
+              <code>{status.tokenEpoch ?? "—"}</code>
+            </div>
+            <div>
+              <span>{tr("恢复锚点", "Recovery Anchor")}</span>
+              <span data-lf-anchor-state="true">{dAnchorLine(status)}</span>
+            </div>
+            <div>
+              <span>{tr("状态", "Status")}</span>
+              <span>{dGroupPhaseLabel(groupView ?? null)}</span>
+            </div>
           </div>
-          <div className="d-kv">
-            <span>{tr("群组 /mcp/all", "Group /mcp/all")}</span>
-            <code data-lf-mcp-group="true">{props.groupEndpoint ?? status.mcp.group ?? "—"}</code>
-            <button type="button" className="d-mini" onClick={() => void copy("group", props.groupEndpoint ?? status.mcp.group ?? "")}>
-              {copied === "group" ? tr("已复制", "Copied") : tr("复制", "Copy")}
-            </button>
+          <div className="d-group-endpoints" data-lf-group-endpoints="true">
+            <div className="d-history-title">{tr("MCP 端点", "MCP endpoints")}</div>
+            <div className="d-kv">
+              <span>{tr("本机 /mcp", "Local /mcp")}</span>
+              <code data-lf-mcp-local="true">{props.localEndpoint ?? status.mcp.local ?? "—"}</code>
+              <button type="button" className="d-mini" onClick={() => void copy("local", props.localEndpoint ?? status.mcp.local ?? "")}>
+                {copied === "local" ? tr("已复制", "Copied") : tr("复制", "Copy")}
+              </button>
+            </div>
+            <div className="d-kv">
+              <span>{tr("群组 /mcp/all", "Group /mcp/all")}</span>
+              <code data-lf-mcp-group="true">{props.groupEndpoint ?? status.mcp.group ?? "—"}</code>
+              <button type="button" className="d-mini" onClick={() => void copy("group", props.groupEndpoint ?? status.mcp.group ?? "")}>
+                {copied === "group" ? tr("已复制", "Copied") : tr("复制", "Copy")}
+              </button>
+            </div>
+            <p className="d-muted">
+              {tr("AI 客户端用这些地址连接；群组里的其他电脑由本机一跳直达。", "AI clients connect through these addresses; other computers in the group are reached from this machine in one hop.")}
+            </p>
           </div>
-          <p className="d-muted">
-            {tr("远程机器的页面调用由本机通过 ", "Remote machine page calls go directly from this machine to the target in one hop through ")}
-            <code>POST /api/group/mcp</code>
-            {tr(" 一跳直达目标，不使用舰队令牌；舰队令牌只给 AI 客户端。", " without a fleet token; fleet tokens are only for AI clients.")}
-          </p>
-        </div>
+        </details>
         <div className="d-group-actions" data-lf-admin-actions={isAdmin ? "true" : "false"}>
           {isAdmin ? (
             <>
               <button type="button" className="d-btn primary" data-lf-group-add="true" onClick={() => go("add")}>
                 {tr("邀请机器", "Invite a machine")}
               </button>
-              <button type="button" className="d-btn" data-lf-group-promote="true" onClick={() => go("promote")}>
-                {tr("提升成员", "Promote member")}
-              </button>
-              <button type="button" className="d-btn" data-lf-group-remove="true" onClick={() => go("remove")}>
-                {tr("移除机器", "Remove machine")}
-              </button>
-              <button type="button" className="d-btn" data-lf-group-rename="true" onClick={() => go("rename")}>
-                {tr("重命名", "Rename")}
-              </button>
-              <button type="button" className="d-btn" data-lf-group-leave="true" onClick={() => go("leave")}>
-                {tr("离开群组", "Leave group")}
-              </button>
-              <button type="button" className="d-btn" data-lf-group-sync="true" disabled={busy !== null} onClick={() => void submitSync()}>
-                {busy === "sync" ? tr("同步中…", "Syncing…") : tr("立即同步", "Sync now")}
-              </button>
               <button type="button" className="d-mini" data-lf-group-proposals="true" onClick={() => go("proposals")}>
                 {tr("待处理变更", "Pending changes")}
               </button>
               <button type="button" className="d-mini" data-lf-group-recovery="true" onClick={() => go("recovery")}>
                 {tr("恢复", "Recovery")}
               </button>
-              <button type="button" className="d-mini" data-lf-group-pair="true" onClick={() => go("pair")}>
-                {tr("配对管理员", "Pair admin")}
-              </button>
+              <details className="d-group-more" data-lf-panel-more-actions="true">
+                <summary>{tr("更多管理操作", "More actions")}</summary>
+                <div className="d-group-actions">
+                  <button type="button" className="d-btn" data-lf-group-promote="true" onClick={() => go("promote")}>
+                    {tr("提升成员", "Promote member")}
+                  </button>
+                  <button type="button" className="d-btn" data-lf-group-remove="true" onClick={() => go("remove")}>
+                    {tr("移除机器", "Remove machine")}
+                  </button>
+                  <button type="button" className="d-btn" data-lf-group-rename="true" onClick={() => go("rename")}>
+                    {tr("重命名", "Rename")}
+                  </button>
+                  <button type="button" className="d-btn" data-lf-group-sync="true" disabled={busy !== null} onClick={() => void submitSync()}>
+                    {busy === "sync" ? tr("同步中…", "Syncing…") : tr("立即同步", "Sync now")}
+                  </button>
+                  <button type="button" className="d-btn" data-lf-group-pair="true" onClick={() => go("pair")}>
+                    {tr("配对管理员", "Pair admin")}
+                  </button>
+                  <button type="button" className="d-btn" data-lf-group-leave="true" onClick={() => go("leave")}>
+                    {tr("离开群组", "Leave group")}
+                  </button>
+                </div>
+              </details>
             </>
           ) : (
             <>
               <div className="d-access-gate" data-lf-gated-note="true">
                 {tr("邀请、提升、移除与重命名仅管理员可用；成员可以离开群组、输入配对码，以及查看待处理变更与恢复状态。", "Invites, promotion, removal and renaming are admin-only. Members can leave the group, enter a pairing code, and view pending changes and recovery status.")}
               </div>
-              <button type="button" className="d-btn" data-lf-group-leave="true" onClick={() => go("leave")}>
-                {tr("离开群组", "Leave group")}
-              </button>
-              <button type="button" className="d-btn" data-lf-group-pair="true" onClick={() => go("pair")}>
-                {tr("配对管理员", "Pair admin")}
-              </button>
-              <button type="button" className="d-btn" disabled={busy !== null} onClick={() => void submitSync()}>
-                {busy === "sync" ? tr("同步中…", "Syncing…") : tr("立即同步", "Sync now")}
-              </button>
               <button type="button" className="d-mini" data-lf-group-proposals="true" onClick={() => go("proposals")}>
                 {tr("待处理变更", "Pending changes")}
               </button>
               <button type="button" className="d-mini" data-lf-group-recovery="true" onClick={() => go("recovery")}>
                 {tr("恢复", "Recovery")}
               </button>
+              <details className="d-group-more" data-lf-panel-more-actions="true">
+                <summary>{tr("更多操作", "More actions")}</summary>
+                <div className="d-group-actions">
+                  <button type="button" className="d-btn" data-lf-group-leave="true" onClick={() => go("leave")}>
+                    {tr("离开群组", "Leave group")}
+                  </button>
+                  <button type="button" className="d-btn" data-lf-group-pair="true" onClick={() => go("pair")}>
+                    {tr("配对管理员", "Pair admin")}
+                  </button>
+                  <button type="button" className="d-btn" disabled={busy !== null} onClick={() => void submitSync()}>
+                    {busy === "sync" ? tr("同步中…", "Syncing…") : tr("立即同步", "Sync now")}
+                  </button>
+                </div>
+              </details>
             </>
           )}
         </div>
@@ -882,8 +940,8 @@ export function DGroupPanel(props: DGroupPanelProps) {
     <>
       <p className="d-muted">
         {tr(
-          "创建群组后，这台机器成为第一位管理员。请先在本机离线生成恢复锚点密钥对（私钥只留在离线目录，页面只填写公钥）；管理员变更与恢复用这把离线密钥签署。",
-          "When you create a group, this machine becomes the first admin. Generate a Recovery Anchor key pair offline on this machine first (the private key stays in the offline directory; the page only takes the public key); admin changes and recovery are signed with this offline key."
+          "创建群组后，这台电脑就是第一位管理员。开始前需要一把离线恢复密钥：先在这台电脑上用下面的命令生成，私钥留在离线目录，只把公钥填在下面。只是让 AI 操作这台电脑的话，不需要创建群组。",
+          "After you create a group, this computer is the first admin. You need an offline recovery key first: run the command below on this computer, keep the private key in the offline directory, and enter only the public key here. If you only want AI to work on this computer, you do not need a group."
         )}
       </p>
       <form
@@ -898,24 +956,34 @@ export function DGroupPanel(props: DGroupPanelProps) {
           <input data-lf-create-name="true" value={name} maxLength={64} placeholder={tr("例如 home", "e.g. home")} onChange={(event) => setName(event.target.value)} disabled={busy !== null} />
         </label>
         <label>
-          <span>{tr("恢复锚点公钥（64 位十六进制）", "Recovery Anchor public key (64 hex characters)")}</span>
+          <span>{tr("恢复密钥公钥（64 位十六进制）", "Recovery key public key (64 hex characters)")}</span>
           <textarea
             data-lf-create-anchor="true"
             value={anchorKey}
             rows={3}
             spellCheck={false}
-            placeholder="64-hex anchor public key"
+            placeholder={tr("粘贴 64 位十六进制公钥", "Paste the 64-character hex public key")}
             onChange={(event) => setAnchorKey(event.target.value)}
             disabled={busy !== null}
           />
         </label>
         <p className="d-muted d-group-hint">
-          {tr("离线生成：", "Generate offline: ")}
-          <code>summrise-device hostless-genesis anchor-keygen --out &lt;offline-dir&gt;</code>
-          {tr("；公钥形如 ", "; the public key looks like ")}
-          <code>{"a".repeat(8)}…</code>
-          {tr("。页面不会接触私钥。", ". The page never touches the private key.")}
+          {tr(
+            "在这台电脑上运行下面的命令生成恢复密钥。私钥留在离线目录，这里只填 64 位十六进制的公钥。",
+            "Run the command below on this computer to generate the recovery key. Keep the private key in the offline directory and enter only the 64-character hex public key here."
+          )}
         </p>
+        <div className="d-group-command">
+          <code>summrise-device hostless-genesis anchor-keygen --out &lt;offline-dir&gt;</code>
+          <button
+            type="button"
+            className="d-mini"
+            data-lf-create-anchor-command-copy="true"
+            onClick={() => void copy("anchor-command", "summrise-device hostless-genesis anchor-keygen --out <offline-dir>")}
+          >
+            {copied === "anchor-command" ? tr("已复制", "Copied") : tr("复制命令", "Copy command")}
+          </button>
+        </div>
         <div className="d-access-row">
           <button type="submit" className="d-btn primary" data-lf-create-submit="true" disabled={busy !== null}>
             {busy === "create" ? tr("正在创建…", "Creating…") : tr("创建群组", "Create group")}
@@ -932,8 +1000,8 @@ export function DGroupPanel(props: DGroupPanelProps) {
     <>
       <p className="d-muted">
         {tr(
-          "粘贴管理员发来的邀请链接或一次性邀请码。加入后本机仍保留自己的数据；群组中的 AI 任务只读观察。要停止或恢复 AI，请用任务所在机器的桌面托盘 Stop/Resume AI Work 或 scripts/operator-stop；页面没有审批或接管入口。",
-          "Paste the invite link or one-time invite code from an admin. After joining, this machine keeps its own data; AI tasks in the group are observed read-only on remote machines, and confirmation and takeover happen only on the local page of the machine running the task."
+          "粘贴管理员发来的邀请链接或一次性邀请码。加入后这台电脑仍保留自己的数据；群组里其他电脑上的 AI 任务只能只读查看。要停止或恢复 AI，请到任务所在电脑的桌面托盘操作。",
+          "Paste the invite link or one-time invite code from an admin. After joining, this computer keeps its own data; AI tasks on other computers in the group are read-only here. To stop or resume AI, use the desktop tray on the computer running the task."
         )}
       </p>
       <form
@@ -1129,7 +1197,7 @@ export function DGroupPanel(props: DGroupPanelProps) {
             <div key={proposal.proposalId} className="d-proposal-row" data-lf-proposal-row={proposal.proposalId} data-lf-proposal-kind={proposal.kind}>
               <div className="d-proposal-main">
                 <div className="d-proposal-title">
-                  <b>{proposal.kind}</b>
+                  <b>{proposalKindWord(proposal)}</b>
                   <span className="d-tag">{proposalStateWord(proposal)}</span>
                   {target !== null && <span className="d-muted">{tr(`目标 ${target}`, `Target ${target}`)}</span>}
                   {mine && <span className="d-tag ink">{tr("本机发起", "From this machine")}</span>}

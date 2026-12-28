@@ -1,5 +1,5 @@
 /**
- * 设置 → 更新与回滚: the launcher's current/previous version facts and the supported
+ * 设置 → 更新: the launcher's current/previous version facts and the supported
  * "restore the previous version" handoff.
  *
  * `GET /api/local/update` is the only truth for the versions and rollback eligibility. The
@@ -25,6 +25,8 @@ export type UpdateState = {
 
 export type DUpdateRollbackProps = {
   fetchFn?: FetchLike;
+  /** Restart the desktop app through the local tool door; when absent the restart card is hidden. */
+  restartFn?: () => Promise<string>;
   /** Test seam: interval for the post-handoff re-check. */
   pollMs?: number;
   /** Test seam: number of post-handoff re-checks. */
@@ -40,7 +42,7 @@ type PanelUpdate = {
 };
 
 const REASON_TEXT: Record<string, { zh: string; en: string }> = {
-  no_previous_version: { zh: "这台机器没有记录上一版，无法恢复。", en: "No previous version is recorded on this machine, so there is nothing to restore." },
+  no_previous_version: { zh: "没有可恢复的上一版。更新后会自动保留上一版，出了问题可以一键恢复。", en: "No previous version to restore. After an update, the previous version is kept so you can restore it in one click." },
   previous_pointer_unusable: { zh: "上一版指针不可用，无法恢复。", en: "The previous-version pointer is unusable; nothing can be restored." },
   previous_sidecar_unreadable: { zh: "上一版的签名信息读不出来，无法恢复。", en: "The previous version's signed facts could not be read; nothing can be restored." },
   previous_sidecar_mismatch: { zh: "上一版的签名信息不匹配，无法恢复。", en: "The previous version's signed facts do not match; nothing can be restored." },
@@ -116,6 +118,11 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
   const [rollbackMessage, setRollbackMessage] = useState<string | null>(null);
   const [rollbackError, setRollbackError] = useState<string | null>(null);
   const [versionBefore, setVersionBefore] = useState<string | null>(null);
+  const [restartOpen, setRestartOpen] = useState(false);
+  const [restartBusy, setRestartBusy] = useState(false);
+  const [restartDone, setRestartDone] = useState(false);
+  const [restartError, setRestartError] = useState<string | null>(null);
+  const restartLife = useRef(0);
   const timerRef = useRef<number | null>(null);
   useEffect(
     () => () => {
@@ -311,6 +318,77 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
     }
   };
 
+  // ── Restart app ────────────────────────────────────────────────────────────────────────────
+  const updateInFlight =
+    panelUpdate?.phase === "downloading" ||
+    panelUpdate?.phase === "verifying" ||
+    panelUpdate?.phase === "staged" ||
+    panelUpdate?.phase === "applying";
+  const restartLocked = restartOpen || restartBusy || restartDone || updateInFlight;
+
+  useEffect(() => {
+    const mine = ++restartLife.current;
+    setRestartOpen(false);
+    setRestartBusy(false);
+    setRestartDone(false);
+    setRestartError(null);
+    return () => {
+      if (restartLife.current === mine) restartLife.current += 1;
+    };
+  }, []);
+
+  const openRestart = () => {
+    if (restartLocked) return;
+    setRestartError(null);
+    setRestartOpen(true);
+  };
+
+  const cancelRestart = () => {
+    if (restartBusy) return;
+    setRestartOpen(false);
+    setRestartError(null);
+  };
+
+  const confirmRestart = async () => {
+    if (props.restartFn === undefined || restartBusy || restartDone) return;
+    const mine = restartLife.current;
+    setRestartBusy(true);
+    setRestartError(null);
+    try {
+      const text = await props.restartFn();
+      if (mine !== restartLife.current) return;
+      let restarting: unknown;
+      try {
+        const parsed: unknown = JSON.parse(text);
+        restarting =
+          parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+            ? (parsed as { restarting?: unknown }).restarting
+            : undefined;
+      } catch {
+        restarting = undefined;
+      }
+      if (restarting !== true) {
+        setRestartError(
+          tr(
+            "没有确认到重启：机器没有返回 restarting: true。",
+            "Restart not confirmed: the machine did not answer restarting: true."
+          )
+        );
+        return;
+      }
+      setRestartOpen(false);
+      setRestartDone(true);
+      setRestartError(null);
+    } catch (cause) {
+      if (mine !== restartLife.current) return;
+      const detail =
+        cause instanceof Error && cause.message.trim() !== "" ? cause.message.trim() : tr("机器没有说明原因。", "The machine gave no reason.");
+      setRestartError(tr("没有确认到重启：", "Restart not confirmed: ") + detail);
+    } finally {
+      if (mine === restartLife.current) setRestartBusy(false);
+    }
+  };
+
   const current = state?.current ?? null;
   const previousVersion = previousVersionOf(state);
   const rollbackLabel = previousVersion !== null ? previousVersion : tr("上一版", "the previous version");
@@ -355,15 +433,16 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
           <div>
             <h2 id="dup-current-title">{tr("当前版本", "Current version")}</h2>
             <p className="dinv-sub">
-              {tr(
-                "版本号、通道与是否有上一版以本机实际状态为准。",
-                "The version, channel and whether a previous version exists come from this machine."
-              )}
+              {tr("这台电脑上安装的版本。", "The version installed on this computer.")}
             </p>
           </div>
           {current?.channel !== null && current?.channel !== undefined && (
             <span className="dinv-tag">
-              {tr("通道", "Channel")} · {current.channel}
+              {current.channel === "canary"
+                ? tr("测试版 (canary)", "Test build (canary)")
+                : current.channel === "stable"
+                  ? tr("稳定版", "Stable")
+                  : current.channel}
             </span>
           )}
         </div>
@@ -378,10 +457,7 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
           </span>
         </div>
         <p className="dinv-note">
-          {tr(
-            "更新会先下载并校验，再在下次应用时切换；如果应用失败，会自动回到上一版。检查更新通常需要几秒。",
-            "An update is downloaded and verified first, then switched in on the next apply; a failed apply returns to the previous version. An update check usually takes a few seconds."
-          )}
+          {tr("检查更新通常需要几秒；更新失败会自动回到上一版。", "An update check usually takes a few seconds; a failed update returns to the previous version automatically.")}
         </p>
         <div className="dup-actions">
           <button type="button" className="dh-btn" data-lf-update-check="true" disabled={checkBusy} onClick={() => void checkUpdates()}>
@@ -400,67 +476,135 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
         </div>
       </section>
 
-      <section className="dinv-card" data-lf-update-section="rollback" aria-labelledby="dup-rollback-title">
-        <div className="dinv-card-head">
-          <div>
-            <h2 id="dup-rollback-title">{tr("回到上一版", "Back to the previous version")}</h2>
-            <p className="dinv-sub">
+      {state?.canRollback === true ? (
+        <section className="dinv-card" data-lf-update-section="rollback" aria-labelledby="dup-rollback-title">
+          <div className="dinv-card-head">
+            <div>
+              <h2 id="dup-rollback-title">{tr("回到上一版", "Back to the previous version")}</h2>
+              <p className="dinv-sub">
+                {tr(
+                  "恢复会重启桌面应用。工作区、令牌与群组数据保留；AI 任务不会自动重跑。",
+                  "Restoring restarts the desktop app. Workspace, tokens and group data are kept; AI tasks do not re-run."
+                )}
+              </p>
+            </div>
+            <span className="dinv-tag">{tr("可恢复", "Restorable")}</span>
+          </div>
+          <div className="dup-version-row">
+            <span className="dup-version" data-lf-update-previous="true">
+              {previousVersion ?? tr("上一版", "the previous version")}
+            </span>
+            <span className="dup-version-sub" data-lf-update-rollback-version={state.rollbackVersion ?? ""}>
+              {tr(`上一版仍在，可恢复到 ${rollbackLabel}`, `The previous version is still here and can be restored (${rollbackLabel})`)}
+            </span>
+          </div>
+          <div className="dup-actions">
+            <button
+              type="button"
+              className="dh-btn ink"
+              data-lf-update-rollback="true"
+              disabled={busy}
+              title={previousVersion !== null ? tr(`恢复到 ${previousVersion}`, `Restore ${previousVersion}`) : undefined}
+              onClick={() => void rollback()}
+            >
+              {busy ? tr("正在请求恢复…", "Requesting restore…") : tr("恢复到上一版", "Restore previous version")}
+            </button>
+            <span className="dinv-status" role="status" data-lf-update-message={rollbackState} data-lf-update-message-text="true">
+              {rollbackMessage}
+            </span>
+          </div>
+          {rollbackError !== null && (
+            <p className="dinv-error" role="alert" data-lf-update-error="true">
+              {rollbackError}
+            </p>
+          )}
+          <p className="dinv-note" data-lf-update-record="true">
+            {tr(
+              "恢复只切换程序版本；任务记录、令牌、群组数据和工作区都保留。如果有 AI 任务正在运行，请先在桌面托盘用 Stop AI Work 停止。",
+              "Restore only switches the program version; task records, tokens, group data and the workspace are kept. If AI work is running, stop it first from the desktop tray with Stop AI Work."
+            )}
+          </p>
+        </section>
+      ) : (
+        <section className="dinv-card" data-lf-update-section="rollback" aria-labelledby="dup-rollback-title">
+          <div className="dinv-card-head">
+            <div>
+              <h2 id="dup-rollback-title">{tr("回到上一版", "Back to the previous version")}</h2>
+              <p className="dinv-sub" data-lf-update-reason={state?.reason ?? ""}>
+                {reasonText ?? (loading ? tr("读取中…", "Reading…") : tr("没有可恢复的上一版。", "There is no previous version to restore."))}
+              </p>
+            </div>
+            <span className="dinv-tag">{tr("不可恢复", "Not restorable")}</span>
+          </div>
+        </section>
+      )}
+      {props.restartFn !== undefined && (
+        <section className="dinv-card" data-lf-update-section="restart" aria-labelledby="dup-restart-title">
+          <div className="dinv-card-head">
+            <div>
+              <h2 id="dup-restart-title">{tr("重启应用", "Restart app")}</h2>
+              <p className="dinv-sub">
+                {tr(
+                  "重启会中断这台电脑上的终端、浏览器页面和进行中的 AI 任务；建议在任务结束后操作。",
+                  "Restarting interrupts terminals, browser pages and in-progress AI tasks on this computer; do this after tasks finish."
+                )}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="dh-btn"
+              data-lf-update-restart="true"
+              disabled={restartLocked}
+              onClick={openRestart}
+            >
+              {restartBusy ? tr("正在请求重启…", "Requesting restart…") : tr("重启应用", "Restart app")}
+            </button>
+          </div>
+          {restartOpen && !restartDone && (
+            <div className="d-machine-confirm" role="status" aria-live="polite" data-lf-update-restart-panel="true">
+              <p className="d-machine-warn" data-lf-update-restart-warning="true">
+                {tr(
+                  "重启会中断这台电脑上的终端、浏览器页面和进行中的 AI 任务；建议在任务结束后操作。",
+                  "Restarting interrupts terminals, browser pages and in-progress AI tasks on this computer; do this after tasks finish."
+                )}
+              </p>
+              <div className="d-machine-actions">
+                <button
+                  type="button"
+                  className="dh-btn ink"
+                  data-lf-update-restart-confirm="true"
+                  disabled={restartBusy}
+                  onClick={() => void confirmRestart()}
+                >
+                  {restartBusy ? tr("正在请求重启…", "Requesting restart…") : tr("确认重启", "Confirm restart")}
+                </button>
+                <button
+                  type="button"
+                  className="dh-btn"
+                  data-lf-update-restart-cancel="true"
+                  disabled={restartBusy}
+                  onClick={cancelRestart}
+                >
+                  {tr("取消", "Cancel")}
+                </button>
+              </div>
+            </div>
+          )}
+          {restartError !== null && (
+            <p className="dinv-error" role="alert" data-lf-update-restart-error="true">
+              {restartError}
+            </p>
+          )}
+          {restartDone && (
+            <p className="dinv-note" role="status" data-lf-update-restart-status="true">
               {tr(
-                "恢复会重启桌面应用。工作区、令牌与群组数据保留；AI 任务不会自动重跑。",
-                "Restoring restarts the desktop app. Workspace, tokens and group data are kept; AI tasks do not re-run."
+                "已请求重启；应用恢复后需要刷新页面。",
+                "Restart requested; refresh this page once the app is back."
               )}
             </p>
-          </div>
-          <span className="dinv-tag">{state?.canRollback === true ? tr("保留上一版", "Previous version kept") : tr("不可恢复", "Not restorable")}</span>
-        </div>
-        <div className="dup-version-row">
-          <span className="dup-version" data-lf-update-previous="true">
-            {previousVersion ?? tr("无", "None")}
-          </span>
-          <span className="dup-version-sub" data-lf-update-rollback-version={state?.rollbackVersion ?? ""}>
-            {state?.canRollback === true
-              ? tr(`上一版仍在，可随时恢复（恢复到 ${rollbackLabel}）`, `The previous version is still here and can be restored (${rollbackLabel})`)
-              : reasonText ?? (loading ? tr("读取中…", "Reading…") : tr("上一版不可用", "The previous version is not available"))}
-          </span>
-        </div>
-        {!state?.canRollback && reasonText !== null && (
-          <p className="dinv-note is-warn" data-lf-update-reason={state?.reason ?? ""}>
-            {reasonText}
-          </p>
-        )}
-        <div className="dup-actions">
-          <button
-            type="button"
-            className="dh-btn ink"
-            data-lf-update-rollback="true"
-            disabled={busy || state?.canRollback !== true}
-            title={previousVersion !== null ? tr(`恢复到 ${previousVersion}`, `Restore ${previousVersion}`) : undefined}
-            onClick={() => void rollback()}
-          >
-            {busy ? tr("正在请求恢复…", "Requesting restore…") : tr("恢复到上一版", "Restore previous version")}
-          </button>
-          <span className="dinv-status" role="status" data-lf-update-message={rollbackState} data-lf-update-message-text="true">
-            {rollbackMessage}
-          </span>
-        </div>
-        {rollbackError !== null && (
-          <p className="dinv-error" role="alert" data-lf-update-error="true">
-            {rollbackError}
-          </p>
-        )}
-        <p className="dinv-note" data-lf-update-record="true">
-          {tr(
-            "更新与恢复只切换程序版本；任务记录、令牌、群组数据和工作区都保留。恢复前如果有 AI 任务正在运行，请先用桌面托盘 Stop AI Work 停止。",
-            "Update and restore only switch the program version; task records, tokens, group data and the workspace are kept. Before restoring with AI work running, stop it with the desktop tray Stop AI Work."
           )}
-        </p>
-        {state?.installRoot !== null && state?.installRoot !== undefined && (
-          <p className="dinv-note" data-lf-update-install-root="true">
-            {tr("安装位置：", "Install root: ")}
-            <code>{state.installRoot}</code>
-          </p>
-        )}
-      </section>
+        </section>
+      )}
       {versionBefore !== null && rollbackState === "switching" && (
         <p className="dinv-note" role="status" data-lf-update-switching="true">
           {tr(`切换前版本：${versionBefore}。`, `Version before the switch: ${versionBefore}.`)}

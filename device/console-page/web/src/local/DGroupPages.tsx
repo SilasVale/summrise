@@ -714,7 +714,6 @@ function OverviewBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
     [status, proposals, selfName, thisName]
   );
   const pendingCount = Math.max(pendingStatusCount, pendingItems.length);
-  const maxRequired = pendingItems.reduce((max, item) => Math.max(max, item.required), 0);
 
   const audit = auditState.read !== null && auditState.read.kind === "ok" ? auditState.read.value : null;
   const auditError =
@@ -765,12 +764,6 @@ function OverviewBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
   }
 
   const roleValue = D_ROLE[status.role] ?? (status.role !== "" ? status.role : "—");
-  const pendingSub =
-    pendingCount === 0
-      ? tr("当前没有待确认变更", "No pending changes")
-      : maxRequired > 0
-        ? tr(`需要 ${maxRequired} 位管理员共同确认`, `Needs ${maxRequired} admin${maxRequired === 1 ? "" : "s"} to co-sign`)
-        : tr("等待管理员确认或机器接受", "Waiting for admin confirmation or machine acceptance");
   const anchorBadge = recoveryNeeded ? (
     <Tag tone="amber">{tr("需要恢复", "Recovery needed")}</Tag>
   ) : status.anchor.configured ? (
@@ -830,34 +823,6 @@ function OverviewBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
           sub={tr(`这台机器 ${selfName}`, `This machine: ${selfName}`)}
           hook="role"
           valueHook="role"
-        />
-        <StatCard
-          icon="clock"
-          label={tr("待确认变更", "Pending changes")}
-          value={<span data-lf-group-pending-count="true">{pendingCount}</span>}
-          badge={
-            pendingCount > 0 ? (
-              <Tag tone="amber">{tr("等待确认", "Awaiting approval")}</Tag>
-            ) : (
-              <Tag tone="gray">{tr("无", "None")}</Tag>
-            )
-          }
-          sub={pendingSub}
-          hook="pending"
-          valueHook="pending"
-        />
-        <StatCard
-          icon="anchor"
-          label={tr("恢复锚点", "Recovery anchor")}
-          value={
-            <span data-lf-group-anchor-stat={anchorStat}>
-              {status.anchor.configured ? tr("已配置", "Configured") : tr("未配置", "Not configured")}
-            </span>
-          }
-          badge={anchorBadge}
-          sub={anchorSub}
-          hook="anchor"
-          valueHook="anchor"
         />
       </div>
 
@@ -1001,7 +966,7 @@ function OverviewBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
             sub={tr("管理员共同确认后才会生效。", "Admin changes take effect only after co-signing.")}
             actions={
               <Tag tone={pendingCount > 0 ? "amber" : "gray"} hook="pending-card-count">
-                {pendingCount > 0 ? tr(`${pendingCount} 项`, `${pendingCount} pending`) : tr("0 项", "0")}
+                <span data-lf-group-pending-count="true">{pendingCount}</span>
               </Tag>
             }
           />
@@ -1046,9 +1011,6 @@ function OverviewBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
               {!proposalsState.loading && pendingItems.length === 0 && pendingCount === 0 && proposalsError === null && canRead && (
                 <div className="d-group-empty is-compact" data-lf-group-pending-empty="true">
                   <p className="d-group-empty-title">{tr("当前没有待确认变更", "No pending changes")}</p>
-                  <p className="d-group-empty-text">
-                    {tr("需要共同签署的管理员操作会出现在这里。", "Admin actions that need co-signing appear here.")}
-                  </p>
                 </div>
               )}
               {!proposalsState.loading && pendingItems.length === 0 && pendingCount > 0 && (
@@ -1192,66 +1154,9 @@ function OverviewBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
           <CardHead
             icon="shield"
             id="dgp-info-title"
-            title={tr("群组信息", "Group information")}
-            sub={tr("这个群组的身份与恢复设置。", "This group's identity and recovery settings.")}
+            title={tr("群组详情", "Group details")}
+            sub={tr("群组 ID、状态、成员与恢复设置。", "Group ID, status, members and recovery settings.")}
           />
-          <dl className="d-group-kv">
-            <div>
-              <dt>{tr("群组名称", "Group name")}</dt>
-              <dd data-lf-group-name="true" data-lf-group-info-name="true">
-                {groupName}
-              </dd>
-            </div>
-            <div>
-              <dt>{tr("群组 ID", "Group ID")}</dt>
-              <dd>
-                <code
-                  className="d-group-code is-inline"
-                  data-lf-group-id="true"
-                  data-lf-group-info-id="true"
-                  title={groupId ?? undefined}
-                >
-                  {groupId ?? "—"}
-                </code>
-              </dd>
-            </div>
-            <div>
-              <dt>{tr("状态", "Status")}</dt>
-              <dd data-lf-group-sync="true" data-lf-group-info-sync="true">
-                <span className="d-group-sync">{D_SYNC[status.sync.state] ?? status.sync.state}</span>
-                {status.tokenEpoch !== null && <span className="d-group-tag is-gray">{`epoch ${status.tokenEpoch}`}</span>}
-                {view.outOfSync && <span className="d-group-tag is-amber">{tr("待同步", "Pending sync")}</span>}
-              </dd>
-            </div>
-            <div>
-              <dt>{tr("成员", "Members")}</dt>
-              <dd data-lf-group-info-members="true">
-                {tr(
-                  `${status.members.length} 台 · ${status.admins.length} 位管理员`,
-                  `${status.members.length} machine${status.members.length === 1 ? "" : "s"} · ${status.admins.length} admin${status.admins.length === 1 ? "" : "s"}`
-                )}
-              </dd>
-            </div>
-            <div>
-              <dt>{tr("恢复锚点", "Recovery anchor")}</dt>
-              <dd data-lf-group-anchor-line="true" data-lf-group-info-anchor="true">
-                {status.anchor.configured ? (
-                  <>
-                    <span className="d-group-tag is-green">{tr("已配置", "Configured")}</span>{" "}
-                    {status.anchor.fingerprint !== null ? (
-                      <code className="d-group-code is-inline" data-lf-group-anchor-fingerprint="true">
-                        {status.anchor.fingerprint}
-                      </code>
-                    ) : (
-                      <span className="d-group-muted">{tr("无指纹", "No fingerprint")}</span>
-                    )}
-                  </>
-                ) : (
-                  <span className="d-group-tag is-amber">{tr("未配置", "Not configured")}</span>
-                )}
-              </dd>
-            </div>
-          </dl>
           {view.outOfSync && (
             <Notice tone="amber" hook="out-of-sync" role="status" flag="out-of-sync">
               {tr(
@@ -1288,17 +1193,82 @@ function OverviewBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
               </button>
             </Notice>
           )}
-          <p className="d-group-info-note" data-lf-group-anchor-note="true">
-            {status.anchor.configured
-              ? tr(
-                  "移除管理员或离开群组需要离线保存的恢复锚点；日常变更由管理员共同确认。",
-                  "Removing an admin or leaving the group needs the offline recovery anchor; routine changes are co-signed by admins."
-                )
-              : tr(
-                  "恢复锚点未配置：需要锚点签名的管理员变更与恢复无法完成。请联系管理员在「群组管理」中配置离线锚点公钥。",
-                  "The recovery anchor is not configured: admin changes and recovery that need an anchor signature cannot complete. Ask an admin to configure the offline anchor public key in Group management."
+          <details className="d-group-more" data-lf-group-details="true">
+            <summary>{tr("查看群组详情", "Show group details")}</summary>
+            <dl className="d-group-kv">
+              <div>
+                <dt>{tr("群组名称", "Group name")}</dt>
+                <dd data-lf-group-name="true" data-lf-group-info-name="true">
+                  {groupName}
+                </dd>
+              </div>
+              <div>
+                <dt>{tr("群组 ID", "Group ID")}</dt>
+                <dd>
+                  <code
+                    className="d-group-code is-inline"
+                    data-lf-group-id="true"
+                    data-lf-group-info-id="true"
+                    title={groupId ?? undefined}
+                  >
+                    {groupId ?? "—"}
+                  </code>
+                </dd>
+              </div>
+              <div>
+                <dt>{tr("状态", "Status")}</dt>
+                <dd data-lf-group-sync="true" data-lf-group-info-sync="true">
+                  <span className="d-group-sync">{D_SYNC[status.sync.state] ?? status.sync.state}</span>
+                  {status.tokenEpoch !== null && <span className="d-group-tag is-gray">{`epoch ${status.tokenEpoch}`}</span>}
+                  {view.outOfSync && <span className="d-group-tag is-amber">{tr("待同步", "Pending sync")}</span>}
+                </dd>
+              </div>
+              <div>
+                <dt>{tr("成员", "Members")}</dt>
+                <dd data-lf-group-info-members="true">
+                  {tr(
+                    `${status.members.length} 台 · ${status.admins.length} 位管理员`,
+                    `${status.members.length} machine${status.members.length === 1 ? "" : "s"} · ${status.admins.length} admin${status.admins.length === 1 ? "" : "s"}`
+                  )}
+                </dd>
+              </div>
+            </dl>
+            <div className="d-group-anchor-row" data-lf-group-stat="anchor">
+              <strong>{tr("恢复锚点", "Recovery anchor")}</strong>
+              <span data-lf-group-anchor-stat={anchorStat}>
+                {status.anchor.configured ? tr("已配置", "Configured") : tr("未配置", "Not configured")}
+              </span>
+              {anchorBadge}
+              <span data-lf-group-anchor-line="true" data-lf-group-info-anchor="true">
+                {status.anchor.configured ? (
+                  <>
+                    <span className="d-group-tag is-green">{tr("已配置", "Configured")}</span>{" "}
+                    {status.anchor.fingerprint !== null ? (
+                      <code className="d-group-code is-inline" data-lf-group-anchor-fingerprint="true">
+                        {status.anchor.fingerprint}
+                      </code>
+                    ) : (
+                      <span className="d-group-muted">{tr("无指纹", "No fingerprint")}</span>
+                    )}
+                  </>
+                ) : (
+                  <span className="d-group-tag is-amber">{tr("未配置", "Not configured")}</span>
                 )}
-          </p>
+              </span>
+              <span className="d-group-muted">{anchorSub}</span>
+            </div>
+            <p className="d-group-info-note" data-lf-group-anchor-note="true">
+              {status.anchor.configured
+                ? tr(
+                    "移除管理员或离开群组需要离线保存的恢复锚点；日常变更由管理员共同确认。",
+                    "Removing an admin or leaving the group needs the offline recovery anchor; routine changes are co-signed by admins."
+                  )
+                : tr(
+                    "恢复锚点未配置：需要锚点签名的管理员变更与恢复无法完成。请联系管理员在「群组管理」中配置离线锚点公钥。",
+                    "The recovery anchor is not configured: admin changes and recovery that need an anchor signature cannot complete. Ask an admin to configure the offline anchor public key in Group management."
+                  )}
+            </p>
+          </details>
           <div className="d-group-card-foot">
             <span className="d-group-foot-text">
               {tr("邀请机器、管理员与恢复设置", "Invites, admins and recovery settings")}
@@ -2137,8 +2107,8 @@ function MachinesBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
         </span>
         <span>
           {tr(
-            "群组页面只读观察；本页不能暂停、审批或结束远程任务。要停止或恢复 AI，请用任务所在机器的桌面托盘 Stop/Resume AI Work 或 scripts/operator-stop。打开其他机器会切换顶栏当前机器，用于查看它的只读线程。",
-            "Group pages are read-only: pause, takeover, approval and ending a task happen only on the task machine's local page. Opening another machine switches the topbar's current machine so you can view its tasks and tools."
+            "群组页面只读；这里不能暂停、审批或结束远程任务。要停止或恢复 AI，请到任务所在电脑的桌面托盘操作。打开其他电脑会切换顶栏当前电脑，用于查看它的任务。",
+            "Group pages are read-only: pause, approval and ending a task happen on the computer running the task. Opening another computer switches the topbar's current computer so you can view its tasks."
           )}
         </span>
       </div>
@@ -2442,8 +2412,8 @@ function ExplainerCard(): JSX.Element {
           <dt>{tr("来源", "Source")}</dt>
           <dd>
             {tr(
-              "来自群组内直接调用的审计：操作者与凭据、目标机器、工具与结果。令牌、策略与成员变更在「接入与策略」或「群组管理」中查看；完整审计留在各自机器的本机。",
-              "The audit of direct calls inside the group: actor and credential, target machine, tool and result. Token, policy and membership changes are viewed under Access & policy or Group management; the complete audit stays on each machine."
+              "来自群组内直接调用的审计：操作者与凭据、目标机器、工具与结果。令牌、策略与成员变更在「AI 接入」或「群组管理」中查看；完整审计留在各自电脑上。",
+              "The audit of direct calls inside the group: actor and credential, target machine, tool and result. Token, policy and membership changes are viewed under AI access or Group management; the complete audit stays on each machine."
             )}
           </dd>
         </div>
@@ -2453,8 +2423,8 @@ function ExplainerCard(): JSX.Element {
           </dt>
           <dd>
             {tr(
-              "这里不能暂停或结束任务；请用任务所在机器的桌面托盘 Stop/Resume AI Work 或 scripts/operator-stop。",
-              "Tasks cannot be paused, taken over or confirmed here; go to the local page of the machine running the task."
+              "这里不能暂停或结束任务；请到任务所在电脑的桌面托盘操作。",
+              "Tasks cannot be paused, taken over or confirmed here; use the desktop tray on the computer running the task."
             )}
           </dd>
         </div>

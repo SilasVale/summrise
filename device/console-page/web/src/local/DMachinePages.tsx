@@ -51,17 +51,11 @@ import { useLocale, useTr } from "./locale";
 import {
   deriveUpdateStatus,
   effectiveVersion,
-  newestCheckAtMs,
-  newestUpdateEventTs,
   panelLogLines,
-  panelOperations,
   readPanelSnapshot,
-  requestUpdateCheck,
+  panelOperations,
   PANEL_LOG_LIMIT,
   RECENT_OPERATION_LIMIT,
-  UPDATE_CHECK_POLL_MS,
-  UPDATE_CHECK_WAIT_MS,
-  UPDATE_SETTLE_MS,
   type PanelSnapshot,
   type RecentOp,
   type UpdateStatus
@@ -99,9 +93,9 @@ export type DMachinePageCommonProps = {
   remote: boolean;
   /** Go to the AI workbench. */
   onBack: () => void;
-  /** Go to the Access & policy page. */
+  /** Go to the AI access page. */
   onAccess: () => void;
-  /** Transport for `/api/panel`, the update check and group reads; defaults to the global fetch. */
+  /** Transport for `/api/panel` and group reads; defaults to the global fetch. */
   fetchFn?: FetchLike;
 };
 
@@ -119,9 +113,6 @@ export type DMachineSystemPageProps = DMachinePageCommonProps & {
   groupName: string | null;
   /** Go to the group overview; only present when the machine has joined a group. */
   onGroup?: () => void;
-  /** Test seam: bounds for the bounded update-check confirmation poll. */
-  updateCheckWaitMs?: number;
-  updateCheckPollMs?: number;
 };
 
 /** Some sentence for a thrown error: the Error's message, or the value as text. */
@@ -129,10 +120,6 @@ function errorText(cause: unknown): string {
   if (cause instanceof Error && cause.message.trim() !== "") return cause.message.trim();
   const text = String(cause ?? "").trim();
   return text;
-}
-
-function errorDetail(cause: unknown, tr: Tr): string {
-  return errorText(cause) || tr("机器没有说明原因。", "The machine gave no reason.");
 }
 
 /** `v2.2.7` from `2.2.7`; an already prefixed value is kept as it is. */
@@ -269,7 +256,7 @@ function MachineRemoteNotice(props: {
             data-lf-machine-remote-access="true"
             onClick={props.onAccess}
           >
-            {tr("查看接入与策略", "View access & policy")}
+            {tr("查看 AI 接入", "View AI access")}
           </button>
         </div>
       </section>
@@ -654,8 +641,8 @@ function ToolsCatalogueCard({ catalogue }: { catalogue: ReturnType<typeof useToo
 
       <p className="d-machine-footnote" data-lf-tools-footnote="true">
         {tr(
-          "标签为默认策略下的典型动作：只读 / 修改 / 需确认（默认询问 terminal.write、runs.exec、files.write、files.mkdir、host.restart；浏览器动作默认允许）。core 38 个默认下发，full 另加 19 个管理工具；实际以「接入与策略」为准。",
-          "Tags are typical actions under the default policy: read-only / modify / needs approval (by default the page asks for terminal.write, runs.exec, files.write, files.mkdir and host.restart; browser actions are allowed by default). Core ships 38 by default and full adds 19 management tools; the actual policy in Access & policy applies."
+          "标签为默认策略下的典型动作：只读 / 修改 / 需确认（默认询问 terminal.write、runs.exec、files.write、files.mkdir、host.restart；浏览器动作默认允许）。core 38 个默认下发，full 另加 19 个管理工具；实际以「AI 接入」为准。",
+          "Tags are typical actions under the default policy: read-only / modify / needs approval (by default the page asks for terminal.write, runs.exec, files.write, files.mkdir and host.restart; browser actions are allowed by default). Core ships 38 by default and full adds 19 management tools; the actual policy in AI access applies."
         )}
       </p>
     </section>
@@ -2252,68 +2239,6 @@ function updateShortLabel(status: UpdateStatus, tr: Tr): string {
   }
 }
 
-/** The one-sentence explanation under the app card's update fields; never asserts more than the data. */
-function updateDetail(status: UpdateStatus, tr: Tr): string {
-  const target = status.resultTarget !== null ? withV(status.resultTarget) : null;
-  const current = status.current !== null ? withV(status.current) : null;
-  switch (status.kind) {
-    case "updating":
-      if (status.phase === "staged") {
-        return target !== null
-          ? tr(`更新进行中：${target} 已暂存，等待应用；检查更新与重启应用已锁定。`, `Update in progress: ${target} is staged and waiting to apply; check and restart are locked.`)
-          : tr("更新进行中：更新已暂存，等待应用；检查更新与重启应用已锁定。", "Update in progress: the update is staged and waiting to apply; check and restart are locked.");
-      }
-      if (status.phase === "applying") {
-        return target !== null
-          ? tr(`更新进行中：正在应用 ${target}；检查更新与重启应用已锁定。`, `Update in progress: applying ${target}; check and restart are locked.`)
-          : tr("更新进行中：正在应用更新；检查更新与重启应用已锁定。", "Update in progress: applying the update; check and restart are locked.");
-      }
-      return target !== null
-        ? tr(`更新进行中：正在下载 ${target}；检查更新与重启应用已锁定。`, `Update in progress: downloading ${target}; check and restart are locked.`)
-        : tr("更新进行中：正在下载更新；检查更新与重启应用已锁定。", "Update in progress: downloading the update; check and restart are locked.");
-    case "checking":
-      return tr("已发送检查请求，正在等待本机记录结果。", "The check request was sent; waiting for the machine to record the result.");
-    case "up-to-date":
-      return current !== null
-        ? tr(`最近一次检查没有报告待应用的更新；当前版本 ${current}。`, `The latest check reported no update to apply; current version ${current}.`)
-        : tr("最近一次检查没有报告待应用的更新。", "The latest check reported no update to apply.");
-    case "checked":
-      return current !== null
-        ? tr(`已检查，但还不能确认已是最新；当前版本 ${current}。`, `Checked, but this page cannot confirm the machine is up to date yet; current version ${current}.`)
-        : tr("已检查，但还不能确认已是最新。", "Checked, but this page cannot confirm the machine is up to date yet.");
-    case "applied":
-      return target !== null
-        ? tr(`上次更新已应用到 ${target}。`, `The last update was applied: ${target}.`)
-        : tr("上次更新已应用。", "The last update was applied.");
-    case "rolled-back":
-      return target !== null
-        ? tr(`上次更新失败并已回滚（${target}）。`, `The last update failed and was rolled back (${target}).`)
-        : tr("上次更新失败并已回滚。", "The last update failed and was rolled back.");
-    case "refused":
-      return target !== null
-        ? tr(`上次更新被拒绝，未安装新版本（${target}）。`, `The last update was refused; the new version was not installed (${target}).`)
-        : tr("上次更新被拒绝，未安装新版本。", "The last update was refused; the new version was not installed.");
-    case "never":
-      return tr("本机还没有更新检查记录。", "This machine has no update-check record yet.");
-    default:
-      return tr("本机状态没有报告更新信息；更新状态未知。", "The local state reports no update information; update status is unknown.");
-  }
-}
-
-/** `start` / `channel` / `schedule` in words; an unknown trigger is shown as reported. */
-function updateTriggerLabel(trigger: string, tr: Tr): string {
-  switch (trigger) {
-    case "start":
-      return tr("本机启动", "machine start");
-    case "channel":
-      return tr("通道恢复", "channel resumed");
-    case "schedule":
-      return tr("定时或手动", "scheduled or manual");
-    default:
-      return trigger;
-  }
-}
-
 /** Factual sentence for one mapped recent operation. */
 function recentOpSentence(op: RecentOp, tr: Tr): string {
   switch (op.kind) {
@@ -2476,7 +2401,7 @@ function processServiceLabel(name: string): string | null {
 
 function DMachineSystemBody(props: DMachineSystemPageProps) {
   const tr = useTr();
-  const { device, version, snapshotVersion, joined, groupName, onGroup, onAccess } = props;
+  const { device, version, snapshotVersion, joined, groupName, onGroup } = props;
   const online = props.deviceOnline !== false;
   const offline = !online;
   const fetchFn = props.fetchFn ?? defaultFetch;
@@ -2524,7 +2449,6 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
   // ── Local panel facts (/api/panel): service, update, network endpoints, event tails ────────
   const pageLife = useRef(0);
   const panelTicket = useRef(0);
-  const sleepCancelRef = useRef<(() => void) | null>(null);
   const [panel, setPanel] = useState<PanelSnapshot | null>(null);
   const [panelLoading, setPanelLoading] = useState(true);
   const [panelError, setPanelError] = useState<string | null>(null);
@@ -2578,34 +2502,6 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
     }
   }, [fetchFn]);
 
-  // ── Update check (bounded poll for the device's confirmation) ──────────────────────────────
-  const [updateChecking, setUpdateChecking] = useState(false);
-  const [updateError, setUpdateError] = useState<string | null>(null);
-  const [updateNotice, setUpdateNotice] = useState<string | null>(null);
-  const [updateResult, setUpdateResult] = useState<"recorded" | "pending" | "error" | null>(null);
-  const updateCheckingRef = useRef(false);
-
-  const sleep = useCallback(
-    (ms: number) =>
-      new Promise<boolean>((resolve) => {
-        let done = false;
-        let timer: ReturnType<typeof setTimeout> | null = null;
-        const finish = (ok: boolean) => {
-          if (done) return;
-          done = true;
-          if (timer !== null) clearTimeout(timer);
-          resolve(ok);
-        };
-        const cancel = () => finish(false);
-        sleepCancelRef.current = cancel;
-        timer = setTimeout(() => {
-          if (sleepCancelRef.current === cancel) sleepCancelRef.current = null;
-          finish(true);
-        }, ms);
-      }),
-    []
-  );
-
   // ── One bounded mount read per source; no polling on mount ─────────────────────────────────
   useEffect(() => {
     const mine = ++pageLife.current;
@@ -2614,18 +2510,11 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
     setPanelLoading(true);
     setPanelReadAtMs(null);
     setPanelLatencyMs(null);
-    setUpdateChecking(false);
-    updateCheckingRef.current = false;
-    setUpdateError(null);
-    setUpdateNotice(null);
-    setUpdateResult(null);
     setLastTestAtMs(null);
     setLogOpen(false);
     void loadPanel();
     return () => {
       if (pageLife.current === mine) pageLife.current += 1;
-      sleepCancelRef.current?.();
-      sleepCancelRef.current = null;
     };
   }, [device.id, loadPanel]);
 
@@ -2640,91 +2529,10 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
     };
   }, [device.id, joined, loadGroup]);
 
-  // ── App restart ───────────────────────────────────────────────────────────────────────────
-  const [restartOpen, setRestartOpen] = useState(false);
-  const [restartBusy, setRestartBusy] = useState(false);
-  const [restartDone, setRestartDone] = useState(false);
-  const [restartError, setRestartError] = useState<string | null>(null);
-  const restartLife = useRef(0);
-  const restartBusyRef = useRef(false);
-  const restartDoneRef = useRef(false);
-
-  useEffect(() => {
-    const mine = ++restartLife.current;
-    restartBusyRef.current = false;
-    restartDoneRef.current = false;
-    setRestartOpen(false);
-    setRestartBusy(false);
-    setRestartDone(false);
-    setRestartError(null);
-    return () => {
-      if (restartLife.current === mine) restartLife.current += 1;
-    };
-  }, [device.id]);
-
-  // ── Update / restart lock + derived status ─────────────────────────────────────────────────
+  // ── Update status (read-only summary; checks and restart live on the 更新 tab) ─────────────
   const nowMs = Date.now();
   const currentVersion = effectiveVersion(panel, version);
-  const updateStatus = deriveUpdateStatus({ panel, currentVersion, checking: updateChecking, nowMs });
-  const updateBusy = updateChecking || updateStatus.busy;
-  /** Offline / an update check / an in-flight update blocks both controls. */
-  const actionLocked = offline || updateBusy;
-  const restartLocked = actionLocked || restartOpen || restartBusy || restartDone;
-
-  const openRestart = () => {
-    if (actionLocked || restartOpen || restartBusyRef.current || restartDoneRef.current) return;
-    setRestartError(null);
-    setRestartOpen(true);
-  };
-
-  const cancelRestart = () => {
-    if (restartBusyRef.current) return;
-    setRestartOpen(false);
-    setRestartError(null);
-  };
-
-  const confirmRestart = async () => {
-    if (actionLocked || restartBusyRef.current || restartDoneRef.current) return;
-    const mine = restartLife.current;
-    restartBusyRef.current = true;
-    setRestartBusy(true);
-    setRestartError(null);
-    try {
-      const text = await callTool(grantRef.current, "host.restart", {});
-      if (mine !== restartLife.current) return;
-      let restarting: unknown;
-      try {
-        const parsed: unknown = JSON.parse(text);
-        restarting =
-          parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
-            ? (parsed as { restarting?: unknown }).restarting
-            : undefined;
-      } catch {
-        restarting = undefined;
-      }
-      if (restarting !== true) {
-        setRestartError(
-          tr(
-            "机器没有返回 restarting: true，不能确认重启。",
-            "The machine did not answer restarting: true, so the restart is not confirmed."
-          )
-        );
-        return;
-      }
-      restartDoneRef.current = true;
-      setRestartOpen(false);
-      setRestartDone(true);
-      setRestartError(null);
-    } catch (cause) {
-      if (mine !== restartLife.current) return;
-      setRestartError(errorDetail(cause, tr));
-    } finally {
-      if (mine === restartLife.current) {
-        restartBusyRef.current = false;
-        setRestartBusy(false);
-      }
-    }
-  };
+  const updateStatus = deriveUpdateStatus({ panel, currentVersion, checking: false, nowMs });
 
   // ── Processes ─────────────────────────────────────────────────────────────────────────────
   const [processes, setProcesses] = useState<ProcessRow[] | null>(null);
@@ -2871,124 +2679,6 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
     } finally {
       networkTestingRef.current = false;
       if (mine === pageLife.current) setNetworkTesting(false);
-    }
-  };
-
-  const runUpdateCheck = async () => {
-    if (updateCheckingRef.current || offline) return;
-    if (updateBusy || restartOpen || restartBusyRef.current || restartDoneRef.current) return;
-    const mine = pageLife.current;
-    updateCheckingRef.current = true;
-    setUpdateChecking(true);
-    setUpdateError(null);
-    setUpdateNotice(null);
-    setUpdateResult(null);
-    try {
-      // A fresh baseline lets the poll prove the check is new rather than an old record.
-      const pre = await readPanelSnapshot(fetchFn);
-      if (mine !== pageLife.current) return;
-      const baseline = pre.ok ? pre.snapshot : panel;
-      if (pre.ok) {
-        setPanel(pre.snapshot);
-        setPanelReadAtMs(Date.now());
-        setPanelLatencyMs(pre.latencyMs);
-        setPanelError(null);
-      }
-      const baselineCheck = newestCheckAtMs(baseline);
-      const baselineEvent = newestUpdateEventTs(baseline);
-      const baselinePhase = baseline?.update.phase ?? null;
-      const requestedAt = Date.now();
-      const post = await requestUpdateCheck(fetchFn);
-      if (mine !== pageLife.current) return;
-      if (!post.ok) {
-        setUpdateResult("error");
-        setUpdateError(
-          post.unconfigured
-            ? tr("本机没有配置更新源，无法检查更新。", "No update source is configured on this machine, so updates cannot be checked.")
-            : post.detail !== null
-              ? post.detail
-              : post.error !== null
-                ? post.error
-                : tr(`本机返回 HTTP ${post.status ?? "?"}。`, `The machine answered HTTP ${post.status ?? "?"}.`)
-        );
-        return;
-      }
-      const waitMs =
-        typeof props.updateCheckWaitMs === "number" && props.updateCheckWaitMs > 0 ? props.updateCheckWaitMs : UPDATE_CHECK_WAIT_MS;
-      const pollMs =
-        typeof props.updateCheckPollMs === "number" && props.updateCheckPollMs > 0 ? props.updateCheckPollMs : UPDATE_CHECK_POLL_MS;
-      const deadline = Date.now() + waitMs;
-      let latest: PanelSnapshot | null = baseline;
-      let progress = false;
-      const isBusyPhase = (value: PanelSnapshot["update"]["phase"]): boolean =>
-        value === "downloading" || value === "staged" || value === "applying";
-      const sawProgress = (snapshot: PanelSnapshot): boolean => {
-        const check = newestCheckAtMs(snapshot);
-        const event = newestUpdateEventTs(snapshot);
-        if (baseline !== null) {
-          if (check !== null && (baselineCheck === null || check > baselineCheck)) return true;
-          if (event !== null && (baselineEvent === null || event > baselineEvent)) return true;
-          return snapshot.update.phase !== baselinePhase && isBusyPhase(snapshot.update.phase);
-        }
-        // No baseline to compare against: only a record at/after this request is evidence of it.
-        if (check !== null && check >= requestedAt - 2_000) return true;
-        if (event !== null && event >= requestedAt - 2_000) return true;
-        return isBusyPhase(snapshot.update.phase);
-      };
-      while (Date.now() < deadline) {
-        const slept = await sleep(pollMs);
-        if (!slept || mine !== pageLife.current) break;
-        const read = await readPanelSnapshot(fetchFn);
-        if (mine !== pageLife.current) return;
-        if (!read.ok) continue;
-        latest = read.snapshot;
-        setPanel(read.snapshot);
-        setPanelReadAtMs(Date.now());
-        setPanelLatencyMs(read.latencyMs);
-        setPanelError(null);
-        setPanelLoading(false);
-        if (sawProgress(read.snapshot)) progress = true;
-        if (progress) {
-          const check = newestCheckAtMs(read.snapshot);
-          const event = newestUpdateEventTs(read.snapshot);
-          const resultNewer = check !== null && event !== null && event > check;
-          const settled = check !== null && Date.now() - check >= UPDATE_SETTLE_MS;
-          if (isBusyPhase(read.snapshot.update.phase) || resultNewer || settled) break;
-        }
-      }
-      if (mine !== pageLife.current) return;
-      const finalRead = await readPanelSnapshot(fetchFn);
-      if (mine !== pageLife.current) return;
-      if (finalRead.ok) {
-        latest = finalRead.snapshot;
-        setPanel(finalRead.snapshot);
-        setPanelReadAtMs(Date.now());
-        setPanelLatencyMs(finalRead.latencyMs);
-        setPanelError(null);
-        setPanelLoading(false);
-      }
-      if (progress && latest !== null) {
-        setUpdateResult("recorded");
-        setUpdateNotice(tr("本机已记录这次更新检查。", "The machine recorded this update check."));
-      } else {
-        setUpdateResult("pending");
-        setUpdateNotice(
-          tr(
-            "已发送检查请求，但等待期间没有看到新的检查记录；可能距上次检查不足 10 分钟、处于失败退避或更新正在进行。稍后刷新查看。",
-            "The check request was sent, but no new check record appeared while waiting; the machine may have checked within the last 10 minutes, be in failure backoff, or be updating. Refresh later."
-          )
-        );
-      }
-    } catch (cause) {
-      if (mine !== pageLife.current) return;
-      setUpdateResult("error");
-      setUpdateError(errorDetail(cause, tr));
-    } finally {
-      if (mine === pageLife.current) {
-        updateCheckingRef.current = false;
-        setUpdateChecking(false);
-      }
-      sleepCancelRef.current = null;
     }
   };
 
@@ -3184,16 +2874,10 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
     groupNetMeta = groupLoading ? tr("正在读取群组状态…", "Reading group status…") : tr("群组状态未知", "Group status unknown");
   }
 
-  // 更新 / 上次检查
+  // 更新（只读概览；检查更新与重启在「更新」页）
   const updateDisplayKind = panelLoadingInitial ? "loading" : updateStatus.kind;
   const updateShort = updateShortLabel(updateStatus, tr);
   const checkAt = updateStatus.checkAtMs;
-  const checkValue =
-    checkAt !== null
-      ? `${formatLocalMoment(checkAt)}${updateStatus.checkTrigger !== null ? ` · ${updateTriggerLabel(updateStatus.checkTrigger, tr)}` : ""}`
-      : panelLoadingInitial
-        ? tr("读取中…", "Reading…")
-        : tr("未检查", "Not checked");
   let updateNoteText: string;
   if (panelLoadingInitial) {
     updateNoteText = tr("正在读取本机状态与更新信息…", "Reading local state and update information…");
@@ -3388,160 +3072,36 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
     </div>
   );
 
-  // ── Render: application / update / restart card ───────────────────────────────────────────
+  // ── Render: version card (updates and restart live on the 更新 tab) ─────────────────────────
   const appCard = (
     <section className="d-machine-card" data-lf-app-card="true" aria-labelledby="d-machine-app-title">
       <div className="d-machine-card-head">
         <div className="d-machine-card-heading">
-          <h2 id="d-machine-app-title">{tr("应用与更新", "App & updates")}</h2>
+          <h2 id="d-machine-app-title">{tr("版本", "Versions")}</h2>
           <p className="d-machine-sub">
             {tr(
-              "这台机器上运行的 Summrise 应用；更新与重启会影响正在运行的任务。",
-              "The Summrise app running on this machine; updating and restarting affect running tasks."
+              "这台电脑上运行的应用版本和页面版本。检查更新与重启应用在「设置 → 更新」里。",
+              "The app and page versions running on this computer. Check for updates and restart the app in Settings → Update."
             )}
           </p>
         </div>
-        <div className="d-machine-head-actions">
-          <button
-            type="button"
-            className="d-machine-btn"
-            data-lf-update-check="true"
-            disabled={restartLocked || updateChecking}
-            onClick={() => void runUpdateCheck()}
-          >
-            {updateChecking ? tr("正在检查…", "Checking…") : tr("检查更新", "Check for updates")}
-          </button>
-          <button
-            type="button"
-            className="d-machine-btn"
-            data-lf-machine-restart="true"
-            disabled={restartLocked}
-            onClick={openRestart}
-          >
-            {tr("重启应用", "Restart app")}
-          </button>
-        </div>
       </div>
-
       <dl className="d-machine-meta-grid">
         <div>
           <dt>{tr("当前版本", "Current version")}</dt>
           <dd data-lf-app-version="true">{currentVersion ?? tr("未知", "Unknown")}</dd>
         </div>
         <div>
-          <dt>{tr("更新状态", "Update status")}</dt>
-          <dd data-lf-update-status="true" data-lf-update-kind={updateDisplayKind}>
-            {panelLoadingInitial ? tr("读取中…", "Reading…") : updateShort}
-          </dd>
-        </div>
-        <div>
-          <dt>{tr("上次检查", "Last check")}</dt>
-          <dd data-lf-app-last-check="true">{checkValue}</dd>
-        </div>
-        <div>
           <dt>{tr("页面快照", "Page snapshot")}</dt>
           <dd data-lf-app-snapshot="true">{snapshotVersion ?? tr("未知", "Unknown")}</dd>
         </div>
       </dl>
-
-      <p className="d-machine-hint" data-lf-update-detail="true">
-        {panelLoadingInitial
-          ? tr("正在读取本机状态与更新信息…", "Reading local state and update information…")
-          : updateDetail(updateStatus, tr)}
-      </p>
-
-      {offline && (
-        <p className="d-machine-note is-amber" role="status" data-lf-restart-offline="true">
-          {tr(
-            "这台机器当前离线；检查更新与重启应用不可用。",
-            "This machine is offline; checking for updates and restarting the app are unavailable."
-          )}
-        </p>
-      )}
-
-      {updateError !== null && (
-        <p className="d-machine-inline-error" role="alert" data-lf-update-error="true">
-          {tr("检查更新失败：", "Update check failed: ")}
-          {updateError}
-        </p>
-      )}
-
-      {updateChecking && (
-        <p className="d-machine-state" role="status" data-lf-update-checking="true">
-          {tr("正在检查更新，等待本机记录结果…", "Checking for updates; waiting for the machine to record the result…")}
-        </p>
-      )}
-
-      {updateNotice !== null && (
-        <p
-          className={"d-machine-note " + (updateResult === "pending" ? "is-amber" : "is-green")}
-          role="status"
-          aria-live="polite"
-          data-lf-update-note="true"
-          data-lf-update-result={updateResult ?? undefined}
-        >
-          {updateNotice}
-        </p>
-      )}
-
-      <p className="d-machine-warn" data-lf-machine-restart-hint="true">
+      <p className="d-machine-hint" data-lf-app-update-hint="true">
         {tr(
-          "重启会中断这台机器上的终端、浏览器页面和进行中的 AI 任务；建议在任务结束后操作。",
-          "Restarting interrupts terminals, browser pages and in-progress AI tasks on this machine; do this after tasks finish."
+          "检查更新、重启应用和恢复上一版都在「设置 → 更新」。",
+          "Checking for updates, restarting the app and restoring the previous version are all in Settings → Update."
         )}
       </p>
-
-      {restartOpen && !restartDone && (
-        <div className="d-machine-confirm" role="status" aria-live="polite" data-lf-machine-restart-panel="true">
-          <p className="d-machine-warn" data-lf-machine-restart-warning="true">
-            {tr(
-              "重启会中断这台机器上的终端、浏览器页面和进行中的 AI 任务；建议在任务结束后操作。",
-              "Restarting interrupts terminals, browser pages and in-progress AI tasks on this machine; do this after tasks finish."
-            )}
-          </p>
-          {restartError !== null && (
-            <p className="d-machine-inline-error" role="alert" data-lf-machine-restart-error="true">
-              {tr("没有确认到重启：", "Restart not confirmed: ")}
-              {restartError}
-            </p>
-          )}
-          <div className="d-machine-actions">
-            <button
-              type="button"
-              className="d-machine-btn confirm"
-              data-lf-machine-restart-confirm="true"
-              disabled={restartBusy || offline || updateBusy}
-              onClick={() => void confirmRestart()}
-            >
-              {restartBusy ? tr("正在请求重启…", "Requesting restart…") : tr("确认重启", "Confirm restart")}
-            </button>
-            <button
-              type="button"
-              className="d-machine-btn"
-              data-lf-machine-restart-cancel="true"
-              disabled={restartBusy}
-              onClick={cancelRestart}
-            >
-              {tr("取消", "Cancel")}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {restartDone && (
-        <p className="d-machine-note is-green" role="status" aria-live="polite" data-lf-machine-restart-status="true">
-          {tr(
-            "已请求重启；应用恢复后需要刷新页面。",
-            "Restart requested; refresh this page once the app is back."
-          )}
-        </p>
-      )}
-
-      <div className="d-machine-actions d-machine-app-actions">
-        <button type="button" className="d-machine-btn" data-lf-system-access="true" onClick={onAccess}>
-          {tr("查看接入与策略", "View access & policy")}
-        </button>
-      </div>
     </section>
   );
 

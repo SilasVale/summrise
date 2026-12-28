@@ -183,7 +183,7 @@ describe("sessionAccessRefusal", () => {
 
   it("keeps grant refusals on sessionRefusal's path", () => {
     expect(sessionRefusal(new ToolError("grant_expired", 403))).toBe(
-      "The console session expired before the call reached the machine. Reload and sign in again."
+      "The session expired before the call reached the machine. Reload the page."
     );
   });
 });

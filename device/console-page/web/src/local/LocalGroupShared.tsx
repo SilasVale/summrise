@@ -424,10 +424,12 @@ export function CopyButton({ text, label, hook }: { text: string; label: string;
   );
 }
 
-/** `2026-12-18 19:30 UTC`: one spelling for an absolute moment in notices and expiry notes. */
+/** `2026-12-18 19:30` in the operator's local zone: one spelling for a moment in notices and expiry notes. */
 export function formatMoment(ms: number | null): string {
   if (ms === null) return "an unknown time";
-  return `${new Date(ms).toISOString().replace("T", " ").slice(0, 16)} UTC`;
+  const date = new Date(ms);
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 /** How long an invite or proposal has left, in the panel's one vocabulary. */

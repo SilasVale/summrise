@@ -281,7 +281,7 @@ describe("DGroupOverview", () => {
     expect(pendingItem.textContent).toContain("变更 #5");
     expect(pendingItem.textContent).toContain("确认进度 1 / 2");
     expect(pendingItem.textContent).toContain("还需 1 位管理员");
-    expect(pendingItem.textContent).toMatch(/过期 .* UTC/);
+    expect(pendingItem.textContent).toMatch(/过期 \d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
     expect(within(pendingItem).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("1");
 
     // Recent activity is the latest real audit rows, and says when the fanout was partial.
@@ -483,7 +483,9 @@ describe("DGroupMachines", () => {
 
     // Read-only banner.
     const readonly = q("[data-lf-group-readonly]");
-    expect(readonly.textContent).toContain("群组页面只读观察");
+    expect(readonly.textContent).toContain("群组页面只读");
+    expect(readonly.textContent).toContain("桌面托盘");
+    expect(readonly.textContent).not.toContain("scripts/operator-stop");
     expect(readonly.getAttribute("data-lf-group-readonly-banner")).toBe("true");
 
     // Member table from canonical status + fleet observation.
@@ -504,7 +506,7 @@ describe("DGroupMachines", () => {
     const meta = q("[data-lf-group-invite-meta]").textContent ?? "";
     expect(meta).toContain("邀请 inv-7");
     expect(meta).toContain("未绑定目标机器");
-    expect(meta).toMatch(/过期 .* UTC/);
+    expect(meta).toMatch(/过期 \d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
     expect(document.querySelector("[data-lf-group-invite-nocode]")).toBeNull();
     expect(document.querySelector("[data-lf-group-invite-nouri]")).toBeNull();
 

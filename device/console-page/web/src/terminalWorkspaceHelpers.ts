@@ -283,15 +283,15 @@ export function sessionRefusal(cause: unknown): string | null {
   if (cause.status === 403) {
     switch (cause.message) {
       case "grant_expired":
-        return "The console session expired before the call reached the machine. Reload and sign in again.";
+        return "The session expired before the call reached the machine. Reload the page.";
       case "invalid_grant_signature":
-        return "The console refused this session's signature. Reload and sign in again.";
+        return "The machine refused this session's signature. Reload the page.";
       case "grant_device_mismatch":
         return "This session is for another machine. Pick the machine again.";
       case "tool not permitted by grant":
-        return "This console session does not cover this tool.";
+        return "This session does not cover this tool.";
       default:
-        return `The console refused this call: ${cause.message}. Reload and sign in again.`;
+        return `The machine refused this call: ${cause.message}. Reload the page.`;
     }
   }
   if (cause.code === -32001) {
@@ -378,7 +378,7 @@ export function sessionAccessRefusal(
 /** A failure that is the link, not the permission and not the session. */
 export function unreachableSentence(cause: unknown): string {
   if (cause instanceof ToolError && cause.status === 401) {
-    return "The console's sign-in expired, so the call did not reach the machine. Reload and sign in again.";
+    return "The session expired, so the call did not reach the machine. Reload the page.";
   }
   if (cause instanceof ToolError && cause.status === 404) {
     return "The console no longer has this machine: it was removed from the fleet.";

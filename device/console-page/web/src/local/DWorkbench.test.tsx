@@ -395,6 +395,22 @@ function runFrame(taskId: string, sessionId: string, call: string, state: string
   };
 }
 
+/**
+ * The 2.2.14 desktop workbench is retained only as the explicit Advanced debug entry. Navigate
+ * there, open the overlay, then return the underlay to 工作台 so the shell assertions still see
+ * the home page behind it (the overlay does not unmount when the rail changes).
+ */
+async function openLegacyView(): Promise<void> {
+  fireEvent.click(document.querySelector('[data-lf-rail-btn="settings"]')!);
+  await waitFor(() => expect(document.querySelector('[data-lf-settings-tab="advanced"]')).toBeTruthy(), { timeout: 4_000 });
+  fireEvent.click(document.querySelector('[data-lf-settings-tab="advanced"]')!);
+  await waitFor(() => expect(document.querySelector("[data-lf-open-legacy-workbench]")).toBeTruthy(), { timeout: 4_000 });
+  fireEvent.click(document.querySelector("[data-lf-open-legacy-workbench]")!);
+  await waitFor(() => expect(document.querySelector("[data-lf-overlay]")).toBeTruthy(), { timeout: 4_000 });
+  fireEvent.click(document.querySelector('[data-lf-rail-btn="home"]')!);
+  await waitFor(() => expect(document.querySelector("[data-lf-home]")).toBeTruthy(), { timeout: 4_000 });
+}
+
 async function mount(scenario: Scenario): Promise<{ server: ReturnType<typeof makeServer>; now: number }> {
   localStorage.setItem(ONBOARDED_KEY, "1");
   const now = Date.now();
@@ -406,11 +422,8 @@ async function mount(scenario: Scenario): Promise<{ server: ReturnType<typeof ma
   act(() => {
     eventsSource()!.emit("snapshot", { lines: [], running: [] });
   });
-  // Since 2026-12-27 the 2.2.14 desktop workbench is mounted by the 展开实时画面 overlay on the
-  // home page; these cases drive it through that overlay.
-  await waitFor(() => expect(document.querySelector("[data-lf-home-live]")).toBeTruthy(), { timeout: 4_000 });
-  fireEvent.click(document.querySelector("[data-lf-home-live]")!);
-  await waitFor(() => expect(document.querySelector("[data-lf-overlay]")).toBeTruthy(), { timeout: 4_000 });
+  await waitFor(() => expect(document.querySelector("[data-lf-home]")).toBeTruthy(), { timeout: 4_000 });
+  await openLegacyView();
   return { server, now };
 }
 
@@ -686,14 +699,13 @@ describe("the 2.2.14 desktop workbench", () => {
     expect(textOf("[data-lf-stagebar]")).not.toContain("固定 ·");
     assertNoOperatorWrites(server);
 
-    // Picking a recent task on the home thread pins it client-side (no server write); reopening 展开实时画面
-    // shows the stage fixed on the picked task.
+    // Picking a recent task on the home thread pins it client-side (no server write); reopening
+    // the legacy debug view shows the stage fixed on the picked task.
     fireEvent.click(document.querySelector("[data-lf-overlay-close]")!);
     await waitFor(() => expect(document.querySelector("[data-lf-overlay]")).toBeNull(), { timeout: 4_000 });
     fireEvent.click(document.querySelector('[data-lf-recent-task="task-demo"]')!);
     await waitFor(() => expect(attrOf("[data-lf-thread]", "data-lf-thread-task")).toBe("task-demo"), { timeout: 4_000 });
-    await waitFor(() => expect(document.querySelector("[data-lf-home-live]")).toBeTruthy(), { timeout: 4_000 });
-    fireEvent.click(document.querySelector("[data-lf-home-live]")!);
+    await openLegacyView();
     await waitFor(() => expect(attrOf("[data-lf-ops]", "data-lf-ops-task")).toBe("task-demo"), { timeout: 4_000 });
     expect(attrOf("[data-lf-follow]", "aria-checked")).toBe("false");
     expect(textOf("[data-lf-stagebar]")).toContain("固定 · 修复 checkout 布局");

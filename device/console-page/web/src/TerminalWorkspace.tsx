@@ -2086,7 +2086,7 @@ export function TerminalWorkspace({
       }
     } catch (cause) {
       setListError({
-        text: "Could not read this machine's sessions. Try again, or reload and sign in again if it keeps failing.",
+        text: "Could not read this machine's sessions. Try again, or reload the page if it keeps failing.",
         detail: terminalFault(cause)
       });
     } finally {

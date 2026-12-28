@@ -99,7 +99,7 @@ export function DSettingsTokens(props: DSettingsTokensProps) {
           </p>
         </div>
         <button type="button" className="dh-btn" data-lf-tokens-open-access="true" onClick={props.onOpenAccess}>
-          {tr("接入与邀请 →", "Invites & access →")}
+          {tr("AI 接入 →", "AI access →")}
         </button>
       </div>
       <dl className="ds-facts">

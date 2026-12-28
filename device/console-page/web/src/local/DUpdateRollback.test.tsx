@@ -1,7 +1,8 @@
 /**
- * 设置 → 更新与回滚 (DUpdateRollback): current/previous version facts from GET /api/local/update,
+ * 设置 → 更新 (DUpdateRollback): current/previous version facts from GET /api/local/update,
  * the 恢复到上一版 handoff (POST /api/local/update/rollback), the "正在切换，随后刷新" handling of
- * a restart-interrupted network failure, structured refusals, and the check-update request.
+ * a restart-interrupted network failure, structured refusals, the check-update request and the
+ * app restart action (`restartFn` → host.restart).
  */
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -72,7 +73,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-describe("更新与回滚", () => {
+describe("更新", () => {
   it("shows the current and previous versions from GET /api/local/update and enables 恢复到上一版", async () => {
     const server = makeServer({});
     render(<DUpdateRollback fetchFn={server.fetchFn} />);
@@ -130,15 +131,70 @@ describe("更新与回滚", () => {
     expect(document.querySelector("[data-lf-update-message]")?.getAttribute("data-lf-update-message")).toBe("failed");
   });
 
-  it("disables 恢复到上一版 with the honest reason when there is no previous version", async () => {
+  it("folds the restore section to one honest line when there is no previous version", async () => {
     const server = makeServer({ canRollback: false });
     render(<DUpdateRollback fetchFn={server.fetchFn} />);
     await waitFor(() => expect(document.querySelector("[data-lf-update-current]")?.textContent).toBe("2.2.16"));
-    expect(document.querySelector("[data-lf-update-previous]")?.textContent).toBe("无");
-    const button = document.querySelector("[data-lf-update-rollback]") as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
+    // No empty previous-version row, no disabled button and no fake value: one reason sentence.
+    expect(document.querySelector("[data-lf-update-previous]")).toBeNull();
+    expect(document.querySelector("[data-lf-update-rollback]")).toBeNull();
     expect(document.querySelector("[data-lf-update-reason]")?.getAttribute("data-lf-update-reason")).toBe("no_previous_version");
-    expect(document.querySelector("[data-lf-update]")?.textContent ?? "").toContain("没有记录上一版");
+    const text = document.querySelector("[data-lf-update-section=\"rollback\"]")?.textContent ?? "";
+    expect(text).toContain("没有可恢复的上一版");
+    expect(text).not.toContain("无");
+    expect(server.calls.some((call) => call.url === "/api/local/update/rollback")).toBe(false);
+  });
+
+  it("asks before restarting the app, then reports the confirmed restart", async () => {
+    const server = makeServer({});
+    let restarts = 0;
+    const restartFn = async () => {
+      restarts += 1;
+      return JSON.stringify({ restarting: true });
+    };
+    render(<DUpdateRollback fetchFn={server.fetchFn} restartFn={restartFn} />);
+    await waitFor(() => expect(document.querySelector("[data-lf-update-current]")?.textContent).toBe("2.2.16"));
+    const button = document.querySelector("[data-lf-update-restart]") as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    expect(restarts).toBe(0);
+    fireEvent.click(button);
+    expect(document.querySelector("[data-lf-update-restart-panel]")?.textContent).toContain("重启会中断");
+    expect(restarts).toBe(0);
+    fireEvent.click(document.querySelector("[data-lf-update-restart-confirm]")!);
+    await waitFor(() => expect(document.querySelector("[data-lf-update-restart-status]")).toBeTruthy());
+    expect(restarts).toBe(1);
+    expect(document.querySelector("[data-lf-update-restart-status]")?.textContent).toContain("已请求重启");
+    expect(document.querySelector("[data-lf-update-restart-panel]")).toBeNull();
+    expect((document.querySelector("[data-lf-update-restart]") as HTMLButtonElement).disabled).toBe(true);
+    // Restart does not touch the version facts or request a rollback.
+    expect(document.querySelector("[data-lf-update-current]")?.textContent).toBe("2.2.16");
+    expect(server.calls.some((call) => call.url === "/api/local/update/rollback")).toBe(false);
+  });
+
+  it("does not claim a restart when the call fails or does not return restarting: true", async () => {
+    const server = makeServer({});
+    let mode: "fail" | "false" = "fail";
+    const restartFn = async () => {
+      if (mode === "fail") throw new Error("connection dropped");
+      return JSON.stringify({ restarting: false });
+    };
+    const view = render(<DUpdateRollback fetchFn={server.fetchFn} restartFn={restartFn} />);
+    await waitFor(() => expect(document.querySelector("[data-lf-update-current]")?.textContent).toBe("2.2.16"));
+    fireEvent.click(document.querySelector("[data-lf-update-restart]")!);
+    fireEvent.click(document.querySelector("[data-lf-update-restart-confirm]")!);
+    await waitFor(() =>
+      expect(document.querySelector("[data-lf-update-restart-error]")?.textContent).toContain("没有确认到重启：connection dropped")
+    );
+    expect(document.querySelector("[data-lf-update-restart-status]")).toBeNull();
+    expect(document.querySelector("[data-lf-update-restart-panel]")).not.toBeNull();
+    // The operator can retry after a failed attempt.
+    mode = "false";
+    fireEvent.click(document.querySelector("[data-lf-update-restart-confirm]")!);
+    await waitFor(() =>
+      expect(document.querySelector("[data-lf-update-restart-error]")?.textContent).toContain("restarting: true")
+    );
+    expect(document.querySelector("[data-lf-update-restart-status]")).toBeNull();
+    view.unmount();
   });
 
   it("requests an update check through POST /api/panel/update and re-reads the update state", async () => {
