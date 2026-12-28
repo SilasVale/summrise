@@ -154,7 +154,8 @@ pub(super) fn router_with_browser(
     PANEL_TEST_BOOT.with(|slot| slot.set(boot));
 
     let state = AppState {
-        token: load_token(&config.token_file),
+        token: Arc::new(std::sync::Mutex::new(load_token(&config.token_file))),
+        token_file: config.token_file.clone(),
         store,
         release: config.release(),
         helper,
@@ -241,6 +242,13 @@ pub(super) fn router_with_browser(
         // The page's explicit "copy the complete DSH MCP configuration" action (local install
         // token, so the operator does not hand-fill endpoint + bearer). Local page only.
         .route("/api/local/connect", post(local_connect))
+        // The page's install-token disconnect: rotate this machine's local credential so every
+        // `/mcp` client using the old value loses access on its next request. Local page only;
+        // no token plaintext is returned (the page can get the new one only by reconnecting).
+        .route(
+            "/api/local/install-token/rotate",
+            post(rotate_install_token),
+        )
         // The launcher's previous version read and the supported "restore previous version"
         // action. Both are local page only; the launcher owns the pointer transaction.
         .route("/api/local/update", get(local_update_state))

@@ -5,13 +5,20 @@
 
 use super::*;
 
+use rand_core::{OsRng, RngCore};
+
 /// Everything a handler needs: the state file, the token read once at startup, and the release this
 /// process was started as (the fact health reports).
 #[derive(Clone)]
 pub(crate) struct AppState {
     /// The install token, or `None` when the file was missing or unusable. `None` fails closed:
-    /// every protected request is 401 until the token file exists and the app is restarted.
-    pub(super) token: Option<[u8; 32]>,
+    /// every protected request is 401 until the token file exists and the app is restarted. The
+    /// value is shared mutable state so the local page can rotate the install token without a
+    /// restart (`POST /api/local/install-token/rotate`); every reader copies it out under the lock.
+    pub(super) token: Arc<std::sync::Mutex<Option<[u8; 32]>>>,
+    /// The install token file rotation overwrites in place. In-place overwrite preserves the
+    /// file's existing owner/ACL; a rename would create a new file without them.
+    pub(super) token_file: PathBuf,
     pub(super) store: Store,
     /// The release facts from the launcher's argv, or the crate version for a standalone start.
     pub(super) release: Release,
@@ -84,9 +91,52 @@ pub(crate) struct AppState {
 }
 
 impl AppState {
+    /// Copy the current install token out of the shared slot.
+    pub(super) fn install_token(&self) -> Option<[u8; 32]> {
+        *self
+            .token
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Rotate the install token for the local page's `本机 AI` disconnect action.
+    ///
+    /// The current token and an existing token file are required; the file is truncated and
+    /// rewritten in place (preserving its ACL/owner), then the in-memory value is replaced only
+    /// after the write and sync succeed. A failure leaves the in-memory token unchanged and names
+    /// the closed reason so the handler can answer honestly.
+    pub(super) fn rotate_install_token(&self) -> Result<[u8; 32], &'static str> {
+        let mut current = self
+            .token
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if current.is_none() {
+            return Err("install_token_unavailable");
+        }
+        if !self.token_file.is_file() {
+            return Err("install_token_file_unavailable");
+        }
+        let mut fresh = [0u8; 32];
+        OsRng.fill_bytes(&mut fresh);
+        let hex: String = fresh.iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&self.token_file)
+            .map_err(|_| "install_token_write_failed")?;
+        use std::io::Write as _;
+        file.write_all(hex.as_bytes())
+            .map_err(|_| "install_token_write_failed")?;
+        file.write_all(b"\n")
+            .map_err(|_| "install_token_write_failed")?;
+        file.sync_all().map_err(|_| "install_token_write_failed")?;
+        *current = Some(fresh);
+        Ok(fresh)
+    }
+
     /// Whether the request carries the install token, compared in constant time over its bytes.
     pub(super) fn authorized(&self, headers: &HeaderMap) -> bool {
-        let Some(expected) = self.token else {
+        let Some(expected) = self.install_token() else {
             return false;
         };
         let Some(presented) = bearer_token(headers) else {

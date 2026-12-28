@@ -75,7 +75,7 @@ mod token_file;
 mod txn_facts;
 mod update_ops;
 
-use connect::local_connect;
+use connect::{local_connect, rotate_install_token};
 use journal_read::journal_read_api;
 use local_entry::{local_health, local_not_found, local_session};
 use local_mcp::local_mcp_call;
@@ -764,7 +764,8 @@ pub(crate) mod tests {
                     terminal::Limits::default(),
                 ));
                 AppState {
-                    token: None,
+                    token: Arc::new(std::sync::Mutex::new(None)),
+                    token_file: self.fixture.config.token_file.clone(),
                     store: self.fixture.store.clone(),
                     release: self.fixture.config.release(),
                     helper: None,
@@ -2244,7 +2245,8 @@ pub(crate) mod tests {
                     terminal::Limits::default(),
                 ));
                 let app = Arc::new(AppState {
-                    token: None,
+                    token: Arc::new(std::sync::Mutex::new(None)),
+                    token_file: fixture.config.token_file.clone(),
                     store: fixture.store.clone(),
                     release: fixture.config.release(),
                     helper: None,

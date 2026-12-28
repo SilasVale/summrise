@@ -52,6 +52,7 @@ pub(crate) const LOOPBACK_ROUTES: &[&str] = &[
     // The page's DSH-connect config copy and the supported previous-version rollback: local
     // browser gate only; the AI doors never reach them.
     "/api/local/connect",
+    "/api/local/install-token/rotate",
     "/api/local/update",
     "/api/local/update/rollback",
     // The local-first group proxy: the page's group routes under the local browser gate, and the
