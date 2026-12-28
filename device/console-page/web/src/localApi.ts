@@ -1135,6 +1135,15 @@ export async function revokeFleetToken(id: string, fetchFn: FetchLike = defaultF
   return hostlessAction(`/api/group/tokens/${encodeURIComponent(id)}`, {}, fetchFn, "DELETE");
 }
 
+/**
+ * `POST /api/local/install-token/rotate`: disconnect the `本机 AI` row by replacing the device
+ * install token. The page never needs the new plaintext; a fresh `POST /api/local/connect` is the
+ * only way to obtain it again. The route is local-page only (loopback + same-origin).
+ */
+export async function rotateInstallToken(fetchFn: FetchLike = defaultFetch): Promise<HostlessActionResult> {
+  return hostlessAction("/api/local/install-token/rotate", {}, fetchFn);
+}
+
 // ── Recovery anchor ceremony helpers (raw fence JSON ↔ base64url blob) ────────────────────────
 
 const RECOVERY_IMPORT_NOT_JSON =

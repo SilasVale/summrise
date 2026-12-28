@@ -557,12 +557,12 @@ describe("the one-task workbench shell", () => {
     expect(document.querySelector("[data-lf-access-sheet]")).toBeNull();
     expect(document.querySelector("[data-lf-rail] [aria-current='page']")?.getAttribute("data-lf-rail-btn")).toBe("settings");
     const accessText = document.querySelector("[data-lf-settings-panel='access']")?.textContent ?? "";
-    expect(accessText).toContain("本机 AI · 连接 DSH");
-    expect(accessText).toContain("复制 DSH 接入配置");
+    expect(accessText).toContain("连接 AI");
+    expect(accessText).toContain("已连接的 AI");
     expect(accessText).toContain("手动配置 MCP");
     expect(accessText).toContain("此版本没有逐次审批入口");
     expect(accessText).not.toMatch(/允许一次|拒绝/);
-    await waitFor(() => expect(document.querySelector("[data-lf-invite-clients]")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector("[data-lf-ai-list]")).toBeTruthy());
     // The 设置 rail returns to the workbench.
     fireEvent.click(document.querySelector('[data-lf-rail-btn="home"]')!);
     await waitFor(() => expect(document.querySelector('[data-lf-home="true"]')).toBeTruthy());
@@ -624,7 +624,7 @@ describe("the one-task workbench shell", () => {
     fireEvent.click(document.querySelector('[data-lf-settings-tab="access"]')!);
     await waitFor(() => expect(document.querySelector("[data-lf-invite-access]")).toBeTruthy());
     await waitFor(() => expect(server.tokenCalls()).toBeGreaterThan(tokensAfterAccess));
-    await waitFor(() => expect(document.querySelector("[data-lf-invite-token]")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector("[data-lf-ai-client]")).toBeTruthy());
     expect(server.paths()).not.toContain("/fleet");
   });
 
