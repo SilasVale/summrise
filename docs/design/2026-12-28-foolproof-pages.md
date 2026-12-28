@@ -140,6 +140,13 @@ Local page (`device/console-page/web`), with the built `dist/index.html`:
   (`settings-devices-overview.png`, `settings-devices-overview-details.png`), machines/activity
   (`settings-devices-machines.png`, `settings-devices-activity.png`), and the group panel before
   and after unfolding (`group-panel.png`, `group-panel-details.png`).
+- **Real-device check (2026-12-29):** rebuilt `summrise-device` from this tree and ran a temporary
+  instance on a fresh data directory (`--port 18080`); drove it in Chromium: onboarding, create-group
+  guidance, use-alone home, `本机工具` drawer, 更新 (compact no-previous state), 高级 (legacy entry,
+  no duplicate check/restart), the legacy debug overlay and the devices card all rendered as
+  specified. Screenshots: `/home/zss/lf-evidence/foolproof-pages-20261228/live-device/`. The running
+  v2.2.17 vm2 page (`127.0.0.1:7737`) still serves the old UI until a release embeds this build
+  (`live-vm2-current.png`). The temporary instance was stopped and removed.
 - `scripts/build-web.sh --check` — run at commit time over the committed page bundle.
 - `cargo fmt --all --check`, `git diff --check`, and the static docs gates
   (`node scripts/doc-gate-map.mjs`, `node scripts/check-hostless-copy.mjs`,
