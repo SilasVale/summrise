@@ -10,6 +10,16 @@
 > and hostless group rules remain. The navigation shape is amended by
 > [design/2026-12-21-navigation-redesign.md](design/2026-12-21-navigation-redesign.md).
 >
+> **Current page shape (2.2.16 one-task page; AI access amended 2026-12-28 on `main`, unreleased):** the rail is
+> **工作台** / **设置**; 设置 has tabs **AI 接入**, **更新与回滚**, **设备与群组** and **高级**
+> ([design/2026-12-28-one-task-one-thread.md](design/2026-12-28-one-task-one-thread.md)). The
+> AI access interaction below follows
+> [design/2026-12-28-ai-access-connect.md](design/2026-12-28-ai-access-connect.md), which
+> supersedes §5.1 of that record (one-button connection, merged connected list, advanced
+> temporary/manual/reference). Earlier paragraphs in this file that describe the 2.2.8
+> four-destination rail, 本机/群组/接入与策略 as inline pages and the old approval/policy cards
+> describe the pre-2.2.16 page and are not the current navigation.
+>
 > **2026-12-28 v2.2.17 patch update — rollback fixed, attribution gaps closed, Phase 3 started.**
 > On top of 2.2.16 (one-task/one-thread page with settings and the read-only workbench behind
 > 展开实时画面; client headers + running task before AI work; audit attribution of
@@ -169,15 +179,15 @@ Six promises, in the order an operator feels them. Each names the code that keep
    design input. *(summrise-launch; release signatures; the repair path.)*
 5. **Local first — the page is this machine's.** The app opens the page served by this machine at
    `127.0.0.1`, with no sign-in, operator token, session cookie, public console or vendor cloud in
-   the runtime path. AI 工作台, 本机 and 接入与策略 work with no group and no network; a local
+   the runtime path. AI 工作台 and 设置 work with no group and no network; a local
    page or tab never reads the group to draw itself, and a read that does not answer becomes a
    named error with Retry, never a stuck "Reading the fleet…" skeleton. *(the local entry; the
    embedded React page; the local same-origin gate.)*
 6. **One roof — a group is private and stays on your own machines.** A group is the operator's own
    machines sharing signed group state; no machine is the host and no public listener exists. Group
    state and calls travel over the device's mesh session and the operator's private network; no
-   browser session, public origin or AI token is involved. The page gains the 群组 destination only
-   while joined; when peers are unreachable or the group is out of sync, the page keeps the last
+   browser session, public origin or AI token is involved. The 群组 view in 设置 → 设备与群组
+   appears only while joined; when peers are unreachable or the group is out of sync, the page keeps the last
    merged group facts, says so with a named error and Retry, and every local page keeps working.
    Reachability and Activity are advisory — as seen by this machine, from reachable machines only
    — and any target verifies the caller and credential directly. Group member pages observe remote Tasks read-only
@@ -272,20 +282,30 @@ the page shape is:
   local-only history stays on the machine. `群组管理` opens the group panel (invites, promote,
   recovery, rename, leave). Group pages observe remote Tasks read-only; the 2.2.14 workbench
   exposes no approve, pause, takeover or end control on any page.
-- **接入与策略** is an inline page available whether or not this machine is joined. It has four
-  parts: **AI clients** (name/version as display attribution, credential kind, last seen, recent
-  Task, state), **tokens** (install token path; fleet token mint/reveal/revoke with an explicit
-  non-empty machine list, scope, destructive consent, expiry; Access says "Not tracked — see
-  Activity"), **tool profile** (`core` default / `full` per AI credential), **confirmation
-  policy** (ask tools, browser actions allow/ask/inherit, per client or default; audited; the AI
-  cannot change it) and the **four endpoints** (`/mcp`, `/mcp/all`, `/api/local/mcp`,
-  `/api/group/mcp`), plus pending approval records and their history. In 2.2.14+ these records
-  are informational only (the workbench offers no per-call confirmation), so the automated
-  default with an empty `ask_tools` list is the supported configuration; under 2.2.15 A2 the
-  Access page warns when `ask_tools` or `browser_actions=ask` is set, and such a call fails fast
-  with `approval_unavailable` while only the read-only workbench is connected.
-  Admin-only token changes stay gated; on a local-only machine the group-token card says why it is
-  empty. The avatar menu's `AI 接入与令牌` opens this page. `#fleet/access` redirects to `#access`.
+- **设置 → AI 接入** (`#settings/access`, available whether or not this machine is joined)
+  answers one question: connect an AI. The first level is one **连接 AI** button with no inputs.
+  Joined, it mints a this-machine, long-lived, operating fleet token (`AI <n>`, `device_ids`
+  this machine only, `allow_destructive: true`, no expiry or tool restriction); standalone, it
+  uses the local install-token connection from `POST /api/local/connect`. The page auto-copies
+  one connection code and shows the same connection as a QR code; text copy is the working path
+  (`summrise://connect?…` plus plain endpoint, token, client id/name, permission and expiry),
+  while a DSH paste/scan consumer is deferred. **已连接的 AI** is one merged list built from the
+  local client read and this device's active fleet tokens; a row has a name, a plain status
+  (`已连接`, `等待连接` or `最近使用 HH:MM`), scope (`仅这台电脑` / `N 台电脑`), lifetime,
+  permission and **断开**. A fleet row revokes its token; the **本机 AI** install row rotates the
+  install token through `POST /api/local/install-token/rotate`, so local `/mcp` clients using the
+  old install token lose access on their next request. **高级选项** (closed by default) holds the
+  30-minute core-tools read-only connection, the manual endpoints/token file/command (local and,
+  when joined, group endpoints), and the approval/emergency-stop reference: there is no per-call
+  approval card, so a call that needs confirmation fails fast with `approval_unavailable`, and
+  the supported configuration is an empty `ask_tools`; stop/resume AI work is the desktop tray or
+  `scripts/operator-stop`. The first level asks no client name, scope, lifetime, tool profile,
+  endpoint or token type and does not show `install_token`, `fleet_token`, `Offline` or
+  `Standard tools`; no token is rendered inline. Fleet-token mint/revoke is admin-only; a member
+  sees the next action (ask an admin, or use manual setup) and still sees verified client rows.
+  Group policy/epoch changes revoke every existing fleet connection and require a new one.
+  The page never edits policy and never opens `/mcp/all`; it remains loopback + same-origin, with
+  no login, operator token or cookie.
 - **Files and Runs fill their host.** Embedded in a window or the local-tools drawer they are
   height-filling flex panes with independently scrolling columns — a compact Files list and
   workspace (the Add-to-folder controls stay reachable at the bottom), and compact Runs history

@@ -272,13 +272,18 @@ with the console crate; the page path and the device's own tests are the current
 ## 7. Revoke the token
 
 The local `/mcp` credential is the install-token file `<data>\token`; it is this machine's AI
-credential and is read at device startup. The page has no revoke for it. Group fleet tokens are
-minted and revoked in **接入与策略** by a group admin: the next request with a revoked token is
-`401` from the target, and the value is never shown again (create a new token and update the
-client's configuration). A peer that has not yet merged a revocation or removal may still accept
-the old credential until it syncs. Removing an admin or an admin leaving, a policy change or an
-explicit epoch bump advances the token epoch and all existing fleet tokens (and QR invite tokens)
-must be re-minted/re-onboarded; after a policy change the page's AI 接入 note says the same.
+credential and is read at device startup. On `main` after v2.2.17 (unreleased), **设置 → AI
+接入 → 已连接的 AI** can disconnect the **本机 AI** row by rotating the install token
+(`POST /api/local/install-token/rotate` overwrites the file in place and updates the running
+device): every local `/mcp` client using the old token is refused on its next request, and a
+fresh **连接 AI** is needed to obtain the new value. (The published v2.2.17 page has no install
+disconnect.) Group fleet tokens are minted and revoked in **设置 → AI 接入** (or the group
+panel) by a group admin: the next request with a revoked token is `401` from the target, and the
+value is never shown again (create a new token and update the client's configuration). A peer
+that has not yet merged a revocation or removal may still accept the old credential until it
+syncs. Removing an admin or an admin leaving, a policy change or an explicit epoch bump advances
+the token epoch and all existing fleet tokens (and QR invite tokens) must be
+re-minted/re-onboarded; after a policy change the page's AI 接入 help says the same.
 
 ## 8. Local only: this machine's own door
 

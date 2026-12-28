@@ -170,15 +170,21 @@ files. The clock is a guide; a stalled step is a stop condition.
 
 ### 10–14 min — Connect the AI client
 
-- Open 设置 → AI 接入. On this machine use **复制 DSH 接入配置**: it calls
-  `POST /api/local/connect` and copies the complete DSH config (endpoint `/mcp`, bearer install
-  token, `X-Summrise-Client-Id: dsh-local`, `X-Summrise-Client-Name: DeepSeek Harness`, optional
-  version, `toolLoading: on-demand`). The page does not write the DSH profile; paste the copied
-  config into the client. The manual section shows the endpoint and token path for other clients.
-  For a second AI client, use **接入别人**: enter a required name (e.g. `李工的 DSH`), keep the
-  fixed scope **仅本机 · 标准工具**, TTL 30 min; copy the invite/config (optionally show the QR);
-  list/revoke the active token from the same panel. No token is shown inline as a long secret
-  outside the copy action.
+- Open 设置 → AI 接入. On `main` after v2.2.17 (unreleased) the first level is one **连接 AI**
+  button with no fields. On a standalone machine it calls `POST /api/local/connect` and turns
+  the install-token connection into one connection code; in a joined group it mints a
+  this-machine, long-lived, operating fleet token. The code is auto-copied (and can be re-copied
+  with **复制连接码**) and the same connection is shown as a QR code; text copy is the working
+  path because DSH does not yet consume the QR/URI. Send the code to the AI; the page does not
+  write the DSH profile. The connection code carries the endpoint, bearer token, client
+  id/name, permission and expiry; the manual block under **高级选项** shows the endpoint, token
+  file/command and, when joined, the group endpoint. The default connection is this machine,
+  long-lived, `可操作`; **高级选项 → 临时只读连接** mints a 30-minute, core-tools, read-only one.
+  **已连接的 AI** is the one list: use **断开** to revoke a fleet connection or, for the
+  **本机 AI** row, rotate the install token. No token is shown inline as a long secret outside
+  the copy action. *(The published v2.2.17 canary still shows the previous layout: **复制 DSH
+  接入配置**, required-name **接入别人** with a fixed 30-minute read-only invite, and no install
+  disconnect.)*
 - Local door: `url: http://127.0.0.1:<port>/mcp`, `Authorization: Bearer <install token from
   <data>\token>` plus the identity headers above. Group door: `url:
   http://127.0.0.1:<port>/mcp/all` with a fleet token (`srm_…`) minted/revoked in 设置 → AI 接入
@@ -389,8 +395,9 @@ of these happens:
   screen/mouse/keyboard input, or shows fabricated chat bubbles (v2.2.16 must not).
 - An AI call without `X-Summrise-Client-Id` / `X-Summrise-Client-Name` is accepted, or a non-ambient
   call without a running task is accepted (`client_identity_required` / `task_required` expected).
-- The page cannot copy the DSH connect config, cannot mint/revoke an invite, or the invite exposes
-  the token outside the copy/QR action.
+- The page cannot generate or copy a connection code (v2.2.17: the DSH connect config), cannot
+  disconnect a connection (v2.2.17: cannot mint/revoke an invite), or exposes the token outside
+  the copy/QR action.
 - The page or MCP endpoint is unexpectedly reachable from another machine when no group is set up.
 - You find a secret in the evidence (stop sharing; redact and re-check).
 - Machine instability, data loss, or any step stuck for about 10 minutes without a clear cause.

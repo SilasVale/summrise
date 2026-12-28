@@ -678,17 +678,28 @@ hostless store is `<data>/group-audit.jsonl` with one rotated generation (`group
 
 Replace `<port>` with `<data>\device.port` and the bearer with the install token (on a Windows
 install, `<install>\data\token`; earlier releases used `C:\ProgramData\Summrise\token`). Keep the header out of the repository or have
-the deployment inject it from a secret. On this machine the page's **设置 → AI 接入 → 复制 DSH
-接入配置** calls `POST /api/local/connect` and copies this complete block (including the identity
-headers and `toolLoading: on-demand`) without rendering the token inline. Tools appear under
-`mcp__summrise-device__<tool>`.
+the deployment inject it from a secret. On `main` after v2.2.17 (unreleased), **设置 → AI 接入
+→ 连接 AI** calls `POST /api/local/connect` and produces one connection code: it copies the
+`summrise://connect?…` URI and the same facts in plain language (endpoint `/mcp`, install token,
+client id `dsh-local`, client name `DeepSeek Harness`, permission, expiry), and shows the same
+payload as a QR code. No token is rendered inline. Send the code to the AI; DSH does not yet
+consume the URI or QR directly, so the AI configures its MCP client from the endpoint, bearer and
+identity headers above. The manual block under **高级选项** shows the endpoint and token
+file/command. Tools appear under `mcp__summrise-device__<tool>`. (The published v2.2.17 canary
+still shows the previous **复制 DSH 接入配置** button, which copies the complete DSH config block;
+both paths call the same `POST /api/local/connect`.)
 
 For a joined group, the same client points at `http://127.0.0.1:<port>/mcp/all` with a fleet token
-(`srm_…`), minted in **设置 → AI 接入** (or the group panel); every tool call names its target in `device` unless the
-token names exactly one machine. The target verifies the caller, token, epoch and scope directly.
-The same two identity headers apply to `/mcp/all`. A token's own `allow_destructive` and the group
-policy gate destructive tools; a page-minted invite uses `allow_destructive: false`, one device and
-the core tools with a 30-minute TTL.
+(`srm_…`), minted in **设置 → AI 接入 → 连接 AI** (or the group panel); every tool call names its
+target in `device` unless the token names exactly one machine. The target verifies the caller,
+token, epoch and scope directly. The same two identity headers apply to `/mcp/all`. A token's own
+`allow_destructive` and the group policy gate destructive tools. On `main` after v2.2.17 the
+default **连接 AI** in a joined group mints one long-lived, this-machine-only, operating token
+(`allow_destructive: true`, no expiry); **高级选项 → 临时只读连接** mints one this-machine,
+core-tools, `allow_destructive: false` token with a 30-minute TTL. The page lists and
+revokes/rotates both the fleet connections and the local install credential in **已连接的 AI**;
+the published v2.2.17 canary instead offers the required-name `接入别人` card with a fixed
+30-minute, this-machine, core-tools, non-destructive invite.
 The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.15;
 the hostless cutover was executed on 2026-12-20 and the 2026-12-20 acceptance is signed **accepted
 canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
