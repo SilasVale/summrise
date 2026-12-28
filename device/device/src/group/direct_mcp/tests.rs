@@ -6020,16 +6020,66 @@ async fn target_rows_carry_client_task_run_and_session_ids_and_scope_tasks_per_c
     let row = target_row_for(&net, &peer, 20).await;
     assert_eq!(row.session_id.as_deref(), Some(session_id.as_str()));
     assert_eq!(row.task_id.as_deref(), Some(task_x.as_str()));
-    let _ = target_call(
+    // The tools that act on an existing session name it in `id` (not `session`); their target
+    // audit rows must carry that session id too, not only `terminal.create`.
+    let wrote = target_call(
         &target,
         &owner,
         &peer,
         &token,
         21,
-        tool_call(21, "terminal.close", json!({ "id": session_id })),
+        tool_call(
+            21,
+            "terminal.write",
+            json!({ "id": session_id, "data": "echo r3\r" }),
+        ),
         Some(&hint_x),
     )
     .await;
+    assert_eq!(wrote["result"]["isError"], false, "{wrote}");
+    let row = target_row_for(&net, &peer, 21).await;
+    assert_eq!(
+        row.session_id.as_deref(),
+        Some(session_id.as_str()),
+        "terminal.write target row carries the session id"
+    );
+    assert_eq!(row.task_id.as_deref(), Some(task_x.as_str()));
+    let read = target_call(
+        &target,
+        &owner,
+        &peer,
+        &token,
+        22,
+        tool_call(22, "terminal.read", json!({ "id": session_id })),
+        Some(&hint_x),
+    )
+    .await;
+    assert_eq!(read["result"]["isError"], false, "{read}");
+    let row = target_row_for(&net, &peer, 22).await;
+    assert_eq!(
+        row.session_id.as_deref(),
+        Some(session_id.as_str()),
+        "terminal.read target row carries the session id"
+    );
+    assert_eq!(row.task_id.as_deref(), Some(task_x.as_str()));
+    let closed = target_call(
+        &target,
+        &owner,
+        &peer,
+        &token,
+        23,
+        tool_call(23, "terminal.close", json!({ "id": session_id })),
+        Some(&hint_x),
+    )
+    .await;
+    assert_eq!(closed["result"]["isError"], false, "{closed}");
+    let row = target_row_for(&net, &peer, 23).await;
+    assert_eq!(
+        row.session_id.as_deref(),
+        Some(session_id.as_str()),
+        "terminal.close target row carries the session id"
+    );
+    assert_eq!(row.task_id.as_deref(), Some(task_x.as_str()));
 
     let ran = target_call(
         &target,

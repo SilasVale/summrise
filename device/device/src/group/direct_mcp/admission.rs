@@ -172,6 +172,22 @@ fn argument_hint(request: &Value, keys: &[&str]) -> Option<String> {
     None
 }
 
+/// Best-effort session hint for a group call's audit row.
+///
+/// `txn.begin` names its session in `session`, while the terminal capability's
+/// `terminal.write`/`read`/`resize`/`close`/`goal`/`screen` tools name it in `id` (the registry's
+/// `session_arg` map is the one source of that fact). Without `id`, those target audit rows came
+/// out with `session_id: null` even though the call acted on a known session; `terminal.create`
+/// is the separate case whose new id is read from the answer.
+fn session_hint_for(tool: Option<&str>, request: &Value) -> Option<String> {
+    let mut keys: Vec<&str> = Vec::new();
+    if let Some(key) = tool.and_then(summrise_core::registry::session_arg) {
+        keys.push(key);
+    }
+    keys.extend(["session", "session_id"]);
+    argument_hint(request, &keys)
+}
+
 /// Steps that must hold before any epoch/proof work runs: the authenticated peer is the caller
 /// (no spoof), this device is the sole target (no forwarding/second hop), and the caller is a
 /// member of the target's group view. Membership precedes the epoch comparison so a non-member
@@ -362,7 +378,7 @@ fn admit_page_grant(
     let allow_destructive =
         grant.allow_destructive && view.snapshot.policy.allow_member_destructive;
     Ok(AdmittedCall {
-        session_hint: argument_hint(&params.request, &["session", "session_id"]),
+        session_hint: session_hint_for(tool.as_deref(), &params.request),
         txn_hint: argument_hint(&params.request, &["txn", "txn_id"]),
         request: params.request.clone(),
         method,
@@ -492,7 +508,7 @@ fn admit_fleet_token(
     let hold = DirectHold::token(record.id.clone(), peer);
     let allow_destructive = record.allow_destructive;
     Ok(AdmittedCall {
-        session_hint: argument_hint(&params.request, &["session", "session_id"]),
+        session_hint: session_hint_for(tool.as_deref(), &params.request),
         txn_hint: argument_hint(&params.request, &["txn", "txn_id"]),
         request: params.request.clone(),
         method,
