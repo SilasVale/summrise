@@ -44,6 +44,9 @@ impl LauncherMode {
 ///   (`--install-version`) is enough and does not stop the running service;
 /// - an operator-facing one-shot (`--stage`, `--check-update`) must leave the new version running,
 ///   so [`HandoffOptions::restart`] (`--apply`) stops and restarts the owner.
+/// - a rollback restores a version directory that Setup installed, whose first-generation sidecar
+///   is signed by the launcher key: [`HandoffOptions::rollback`]
+///   (`--install-version ... --restart`) both restarts the owner and accepts either signing key.
 ///
 /// A legacy install ignores both: it keeps the supervisor's `swap.request.json` handoff exactly as
 /// it was.
@@ -51,6 +54,11 @@ impl LauncherMode {
 pub struct HandoffOptions {
     /// Restart the service now (`--apply`) instead of only moving the pointer.
     pub restart: bool,
+    /// Restart through `--install-version ... --restart` instead of `--apply`.
+    ///
+    /// `--apply` verifies the staged sidecar with the release key only; a Setup-installed version
+    /// directory can carry a launcher-key sidecar, which only `--install-version` accepts.
+    pub install_version: bool,
     /// The data directory the launcher's candidate probe copies; `None` uses its default.
     pub data: Option<PathBuf>,
     /// The port the restarted service is health-checked on; `None` uses the launcher's default.
@@ -67,6 +75,19 @@ impl HandoffOptions {
     pub fn restart() -> Self {
         Self {
             restart: true,
+            ..Self::default()
+        }
+    }
+
+    /// The rollback handoff (`--install-version ... --restart`).
+    ///
+    /// A Setup-installed previous version carries a first-generation sidecar signed by the
+    /// launcher key; `--apply` refuses it, while `--install-version` accepts both keys and
+    /// `--restart` still stops/starts the owner and requires the restored version to answer.
+    pub fn rollback() -> Self {
+        Self {
+            restart: true,
+            install_version: true,
             ..Self::default()
         }
     }
@@ -94,6 +115,8 @@ pub struct LauncherCall {
     pub launcher: PathBuf,
     /// The mode that installs the version.
     pub mode: LauncherMode,
+    /// Append `--restart` (only meaningful with `--install-version`).
+    pub restart: bool,
     /// The install root the launcher is told with `--install`.
     pub install: PathBuf,
     /// `<install>/versions/<name>`.
@@ -140,6 +163,9 @@ impl LauncherCall {
         if let Some(port) = self.port {
             arguments.push(OsString::from("--port"));
             arguments.push(OsString::from(port.to_string()));
+        }
+        if self.mode == LauncherMode::InstallVersion && self.restart {
+            arguments.push(OsString::from("--restart"));
         }
         arguments
     }
@@ -252,7 +278,7 @@ pub fn hand_off_with(
         Staged::Version { dir, sidecar } => (dir.clone(), sidecar.clone()),
     };
 
-    let mode = if options.restart {
+    let mode = if options.restart && !options.install_version {
         LauncherMode::Apply
     } else {
         LauncherMode::InstallVersion
@@ -260,6 +286,7 @@ pub fn hand_off_with(
     let call = LauncherCall {
         launcher: launcher_exe(install),
         mode,
+        restart: options.restart && mode == LauncherMode::InstallVersion,
         install: install.to_path_buf(),
         version_dir,
         sidecar,

@@ -108,6 +108,53 @@ fn a_restart_required_hand_off_runs_apply() {
     assert_eq!(argv(&launcher.calls.borrow()[0])[0], "--apply");
 }
 
+/// A rollback restores a Setup-installed version directory whose first-generation sidecar is
+/// signed by the launcher key. `--apply` verifies the release key only and refuses it; the
+/// rollback handoff must therefore ask for `--install-version ... --restart`, which accepts both
+/// keys and still restarts the owner.
+#[test]
+fn a_rollback_hand_off_runs_install_version_with_restart() {
+    let dir = TempDir::new("handoff-rollback");
+    let install = pointer_install(&dir, "1.0.0");
+    let data = dir.join("data");
+    let key = signing_key();
+    let bytes = b"the release bytes";
+    let manifest = manifest_for("2.0.3", "stable", bytes, &key, "2.0.0");
+    let released = stage(bytes, &manifest, &key.verifying_key(), &install)
+        .expect("a pointer-managed install stages");
+
+    let launcher = RecordingLauncher::default();
+    let options = HandoffOptions::rollback()
+        .with_data(Some(data.clone()))
+        .with_port(Some(18_080));
+    let handoff = hand_off_with(&install, &released, &options, &launcher)
+        .expect("the launcher accepts the rollback handoff");
+
+    assert_eq!(
+        handoff,
+        Handoff::Installed {
+            mode: LauncherMode::InstallVersion
+        },
+        "rollback uses the two-key --install-version mode, not --apply"
+    );
+    let calls = launcher.calls.borrow();
+    assert_eq!(calls.len(), 1, "one handoff is one launcher call");
+    let call = &calls[0];
+    assert!(call.restart, "rollback still restarts the owner");
+    let arguments = argv(call);
+    assert_eq!(arguments[0], "--install-version");
+    assert_eq!(arguments[1], call.version_dir.display().to_string());
+    assert_eq!(arguments[2], call.sidecar.display().to_string());
+    assert_eq!(
+        arguments.last().map(String::as_str),
+        Some("--restart"),
+        "the restart flag is passed to --install-version"
+    );
+    assert!(arguments.contains(&"--install".to_owned()));
+    assert!(arguments.contains(&"--data".to_owned()));
+    assert!(arguments.contains(&"--port".to_owned()));
+}
+
 /// `--apply` takes the staged *file*: its loader hashes that path as the artifact. The
 /// version directory is what `--install-version` takes. The 0.3.286 check staged the file
 /// correctly and then handed the directory to `--apply`, so the launcher refused a missing

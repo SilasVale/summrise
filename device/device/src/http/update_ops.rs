@@ -329,7 +329,10 @@ pub(super) async fn local_rollback(
             sidecar: target.sidecar.clone(),
         },
     };
-    let options = HandoffOptions::restart()
+    // Rollback must accept a Setup-installed previous version, whose first-generation sidecar is
+    // signed by the launcher key: `--install-version ... --restart` takes both keys and still
+    // stops/starts the owner, whereas `--apply` takes the release key only.
+    let options = HandoffOptions::rollback()
         .with_data(Some(app.data.clone()))
         .with_port(Some(app.port));
     match hand_off(&install, &staged, &options) {
