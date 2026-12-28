@@ -214,6 +214,8 @@ function createState({ joined, role = 'admin', scenario = joined ? 'multi' : 'em
       { id: 'tok1', name: 'laptop-agent', kind: 'fleet', device_ids: [DEVICE_ID, OTHER_ID], allow_destructive: true, created_ms: t - 90_000, expires_ms: null, revoked: false }
     ],
     tokenSeq: 1,
+    installToken: 'install-token-gate-secret',
+    installRotations: 0,
     // 2.2.8 machine pages: real memory store shape + panel/update events.
     memory: [
       { id: 'mem-1', text: 'Workspace conventions: use pnpm for page builds and keep commits in English.', tags: ['workspace', 'conventions'] },
@@ -1141,8 +1143,9 @@ function handle(state, req, res) {
     if (deviceIds.length === 0) return reply(400, { error: 'invalid_request', message: 'choose at least one machine' });
     state.tokenSeq += 1;
     const id = `tok${state.tokenSeq}`;
-    const record = { id, name, kind: 'fleet', device_ids: deviceIds, allow_destructive: body.allow_destructive === true, created_ms: state.now(), expires_ms: typeof body.expires_in_s === 'number' ? state.now() + body.expires_in_s * 1000 : null, revoked: false };
+    const record = { id, name, kind: 'fleet', device_ids: deviceIds, tools: Array.isArray(body.tools) ? body.tools : [], allow_destructive: body.allow_destructive === true, created_ms: state.now(), expires_ms: typeof body.expires_in_s === 'number' ? state.now() + body.expires_in_s * 1000 : null, revoked: false };
     state.tokens.push(record);
+    state.clients.push({ client_key: `token:${id}`, credential: { kind: 'fleet_token', id }, label: name, client: null, connected: false, tools_profile: 'core', last_seen_ms: null, recent_task: null });
     return reply(200, { token: `fleet-token-${id}-secret`, token_record: record, pending_sync: false });
   }
   if (method === 'DELETE' && /^\/api\/group\/tokens\/[^/]+$/.test(pathname)) {
@@ -1150,6 +1153,7 @@ function handle(state, req, res) {
     const token = state.tokens.find((entry) => entry.id === id);
     if (token === undefined) return reply(404, { error: 'no_such_token', message: 'no such token' });
     token.revoked = true;
+    state.clients = state.clients.filter((entry) => entry.client_key !== `token:${id}`);
     return reply(200, { revoked: true, pending_sync: false });
   }
   if (pathname === '/api/group/epoch' && method === 'GET') return reply(200, { epoch: 7, tokens_epoch: 7 });
@@ -1159,6 +1163,16 @@ function handle(state, req, res) {
   if (pathname === '/api/group/invites' && method === 'GET') return reply(200, groupInvitesDoc(state));
   if (pathname === '/api/group/invite') return reply(200, { invite: null });
   // 2026-12-27 page access + update/rollback routes (R4 backend; loopback same-origin only).
+  if (method === 'POST' && pathname === '/api/local/install-token/rotate') {
+    state.installRotations = (state.installRotations ?? 0) + 1;
+    state.installToken = `install-token-rotated-${state.installRotations}-secret`;
+    const install = state.clients.find((entry) => entry.client_key === 'install');
+    if (install !== undefined) {
+      install.connected = false;
+      install.last_seen_ms = state.now();
+    }
+    return reply(200, { rotated: true });
+  }
   if (method === 'POST' && pathname === '/api/local/connect') {
     state.connectCalls = (state.connectCalls ?? 0) + 1;
     if (state.connectFails === true) return reply(503, { error: 'install_token_unavailable' });
@@ -1171,14 +1185,14 @@ function handle(state, req, res) {
       '    transport: streamable-http',
       `    url: ${endpoint}`,
       '    headers:',
-      "      Authorization: 'Bearer install-token-gate-secret'",
+      `      Authorization: 'Bearer ${state.installToken}'`,
       '      X-Summrise-Client-Id: dsh-local',
       '      X-Summrise-Client-Name: DeepSeek Harness',
       '    toolLoading: on-demand',
       '    toolCallTimeoutMs: 120000',
       ''
     ].join('\n');
-    return reply(200, { endpoint, token: 'install-token-gate-secret', config });
+    return reply(200, { endpoint, token: state.installToken, config });
   }
   if (method === 'GET' && pathname === '/api/local/update') {
     const previous = state.updatePrevious === undefined ? { version: '2.2.7', channel: 'canary' } : state.updatePrevious;
@@ -1547,35 +1561,56 @@ async function runLocalLeg(browser, html, evidenceDir) {
     assertEqual(await page.locator('[data-lf-settings-tab="access"]').getAttribute('aria-selected'), 'true', 'AI 接入 tab selected');
     assertEqual(await page.locator('[data-lf-access-page], [data-lf-access-mode="page"]').count(), 0, 'old Access page not mounted');
     const accessText = await page.locator('[data-lf-settings-panel="access"]').innerText();
-    for (const needle of ['本机 AI · 连接 DSH', '复制 DSH 接入配置', '接入别人', '加入群组后可用', '手动配置 MCP', '此版本没有逐次审批入口']) assert(accessText.includes(needle), `access copy ${needle}`);
+    for (const needle of ['连接 AI', '已连接的 AI', '本机 AI', '高级选项']) assert(accessText.includes(needle), `access copy ${needle}`);
     assert(!/允许一次|拒绝/.test(accessText), 'no approval controls on the access page');
     assertEqual(await page.locator('[data-lf-access-section="policy"], [data-lf-policy]').count(), 0, 'no approval policy UI on the product path');
+    assertEqual(await page.locator('[data-lf-ai-access] input, [data-lf-ai-access] textarea, [data-lf-ai-access] select').count(), 0, 'no input on the one-button page');
+    assertEqual(await page.locator('[data-lf-ai-advanced]').evaluate((el) => el.open), false, 'advanced closed by default');
 
-    // Connect DSH: complete config on the clipboard; the plaintext token is never rendered inline.
-    await page.click('[data-lf-invite-connect-copy]');
-    await waitFor(async () => (await page.locator('[data-lf-invite-connect-status]').getAttribute('data-lf-invite-connect-status')) === 'copied', { label: 'connect copied' });
-    const config = await page.evaluate(() => navigator.clipboard.readText());
-    for (const needle of ["Authorization: 'Bearer install-token-gate-secret'", 'toolLoading: on-demand', 'X-Summrise-Client-Id: dsh-local', 'X-Summrise-Client-Name: DeepSeek Harness', `${fixture.base}/mcp`]) assert(config.includes(needle), `connect config ${needle}`);
+    // A local-credential failure names the next action instead of dumping a token-service error.
+    state.connectFails = true;
+    await page.click('[data-lf-ai-connect]');
+    await waitFor(async () => (await page.locator('[data-lf-ai-connect-error]').count()) === 1, { label: 'connect error' });
+    const connectError = await page.locator('[data-lf-ai-connect-error]').innerText();
+    assert(connectError.includes('本机凭证') && connectError.includes('手动配置 MCP'), `connect error next action: ${connectError}`);
+    assertEqual(await page.locator('[data-lf-ai-connect-result]').count(), 0, 'no code on failure');
+    await settle(page);
+    await shot(page, evidenceDir, 'settings-access-error.png');
+
+    // Connect: one click builds the standalone connection code; token is copied and drawn, never inline.
+    state.connectFails = false;
+    await page.click('[data-lf-ai-connect]');
+    await waitFor(async () => (await page.locator('[data-lf-ai-connect-status]').getAttribute('data-lf-ai-connect-status')) === 'copied', { label: 'connect copied' });
+    const connection = await page.evaluate(() => navigator.clipboard.readText());
+    for (const needle of ['summrise://connect?', `endpoint / 地址: ${fixture.base}/mcp`, 'token / 令牌: install-token-gate-secret', 'client id / 客户端 ID: dsh-local', 'client name / 客户端名称: DeepSeek Harness']) {
+      assert(connection.includes(needle), `standalone connection ${needle}: ${connection.replace(/\n/g, ' | ').slice(0, 400)}`);
+    }
     assertEqual((await page.locator('body').innerText()).includes('install-token-gate-secret'), false, 'token never rendered inline');
-    assertEqual(state.connectCalls, 1, 'one connect POST');
-    await waitFor(async () => (await page.locator('[data-lf-invite-clients] [data-lf-invite-client]').count()) >= 1, { label: 'AI clients list' });
+    assertEqual(state.connectCalls, 2, 'two connect POSTs: one failed, one ok');
+    const qr = page.locator('[data-lf-ai-connect-qr]');
+    await waitFor(async () => (await qr.count()) === 1, { label: 'standalone QR shown' });
+    const qrSrc = await qr.getAttribute('src');
+    assert((qrSrc ?? '').startsWith('data:image/svg+xml;charset=utf-8,'), `QR is an inline SVG: ${(qrSrc ?? '').slice(0, 40)}`);
+    const qrSvg = decodeURIComponent((qrSrc ?? '').replace('data:image/svg+xml;charset=utf-8,', ''));
+    assert(qrSvg.includes('<svg ') && qrSvg.includes('<path d="M'), 'QR SVG has a matrix');
+    const qrBox = await qr.boundingBox();
+    assert(qrBox !== null && qrBox.width >= 150 && qrBox.height >= 150, `QR is laid out: ${JSON.stringify(qrBox)}`);
+    await waitFor(async () => (await page.locator('[data-lf-ai-client="install"]').count()) === 1, { label: 'install row appears' });
     await settle(page);
     await shot(page, evidenceDir, 'settings-access.png');
 
-    // Connect failure → manual endpoint + token command fallback (copyable), still no token inline.
-    state.connectFails = true;
-    await page.click('[data-lf-invite-connect-copy]');
-    await waitFor(async () => (await page.locator('[data-lf-invite-connect-fallback]').count()) === 1, { label: 'connect fallback' });
-    const fallback = await page.locator('[data-lf-invite-connect-fallback]').innerText();
-    assert(fallback.includes(`${fixture.base}/mcp`), `fallback endpoint: ${fallback.replace(/\n/g, ' | ')}`);
-    assert(fallback.includes('cat /tmp/gate/token'), `fallback token command: ${fallback.replace(/\n/g, ' | ')}`);
-    assert(fallback.includes('install_token_unavailable'), 'fallback carries the error code');
-    await page.click('[data-lf-invite-copy-token-command]');
+    // Advanced holds the temporary/read-only path (unavailable standalone), manual facts and help.
+    await page.click('[data-lf-ai-advanced] > summary');
+    await waitFor(async () => page.locator('[data-lf-ai-advanced]').evaluate((el) => el.open), { label: 'advanced opens' });
+    const advancedText = await page.locator('[data-lf-ai-advanced]').innerText();
+    for (const needle of ['临时只读连接', '加入群组后可用', '手动配置 MCP', '审批与急停说明', 'Stop AI Work']) assert(advancedText.includes(needle), `advanced copy ${needle}`);
+    assertEqual((await page.locator('[data-lf-ai-token-file]').textContent()) ?? '', '/tmp/gate/token', 'manual token file');
+    assertEqual((await page.locator('[data-lf-ai-token-command]').textContent()) ?? '', 'cat /tmp/gate/token', 'manual token command');
+    assertEqual((await page.locator('[data-lf-ai-local-endpoint]').textContent()) ?? '', `${fixture.base}/mcp`, 'manual local endpoint');
+    await page.click('[data-lf-ai-copy-token-command]');
     await waitFor(async () => (await page.evaluate(() => navigator.clipboard.readText())) === 'cat /tmp/gate/token', { label: 'token command copied' });
-    // Manual MCP stays collapsed and holds endpoint + token file/command.
-    assertEqual(await page.locator('[data-lf-invite-manual]').evaluate((el) => el.open), false, 'manual MCP is collapsed by default');
-    assertEqual((await page.locator('[data-lf-invite-token-file]').textContent()) ?? '', '/tmp/gate/token', 'manual token file');
-    assertEqual((await page.locator('[data-lf-invite-token-command]').textContent()) ?? '', 'cat /tmp/gate/token', 'manual token command');
+    await page.click('[data-lf-ai-advanced] > summary');
+    await waitFor(async () => !(await page.locator('[data-lf-ai-advanced]').evaluate((el) => el.open)), { label: 'advanced closes' });
 
     // Redirects: #access → #settings/access; #machine/this/tools → 高级; retired local tool tabs → #home.
     await page.evaluate(() => { window.location.hash = '#machine/this/tools'; });
@@ -1591,7 +1626,7 @@ async function runLocalLeg(browser, html, evidenceDir) {
     assertEqual(external.length, 0, 'no external requests');
     // The deliberate connect-failure fallback logs one expected 503 console line; nothing else.
     assertEqual(consoleErrors.filter((line) => !/favicon|status of 503/.test(line)).length, 0, `console errors: ${consoleErrors.join(' | ')}`);
-    evidence.shots = ['home-idle.png', 'settings-access.png'];
+    evidence.shots = ['home-idle.png', 'settings-access-error.png', 'settings-access.png'];
     return evidence;
   } finally {
     await context.close();
@@ -1936,104 +1971,126 @@ async function runAccessLeg(browser, html, evidenceDir) {
     await page.click('[data-lf-rail-btn="settings"]');
     await waitFor(async () => (await page.locator('[data-lf-invite-access]').count()) === 1, { label: 'AI access panel' });
     assertEqual(new URL(page.url()).hash, '#settings/access', 'settings opens on AI 接入');
-    await waitFor(async () => (await page.locator('[data-lf-invite-tokens] [data-lf-invite-token]').count()) >= 1, { label: 'active tokens listed' });
-    assert((await page.locator('[data-lf-invite-tokens]').innerText()).includes('laptop-agent'), 'existing this-device token listed');
+    assertEqual(await page.locator('[data-lf-ai-access] input, [data-lf-ai-access] textarea, [data-lf-ai-access] select').count(), 0, 'no input on the one-button page');
+    await waitFor(async () => (await page.locator('[data-lf-ai-clients] [data-lf-ai-client]').count()) >= 2, { label: 'connected AI list' });
+    const initialClients = await page.locator('[data-lf-ai-clients] [data-lf-ai-client]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-ai-client')));
+    assert(initialClients.includes('install') && initialClients.includes('token:tok1'), `initial rows: ${initialClients.join(',')}`);
+    const listText = await page.locator('[data-lf-ai-list]').innerText();
+    for (const needle of ['本机 AI', 'laptop-agent', '仅这台电脑', '2 台电脑', '长期有效', '可操作']) {
+      assert(listText.includes(needle), `list copy ${needle}: ${listText.replace(/\n/g, ' | ')}`);
+    }
+    assert(!/fleet_token|install_token|Offline|Standard tools/.test(listText), 'list has no token-kind or Offline labels');
+    assertEqual(await page.locator('[data-lf-ai-advanced]').evaluate((el) => el.open), false, 'advanced closed by default');
+    await settle(page);
+    await shot(page, evidenceDir, 'access-list.png');
 
-    // AI clients list (read-only) includes the connected local client and the fleet credential.
-    const clients = await page.locator('[data-lf-invite-clients] [data-lf-invite-client]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-invite-client')));
-    assert(clients.includes('install') && clients.includes('token:tok1'), `AI clients list: ${clients.join(',')}`);
-
-    // Connect DSH: complete config copied, token never inline.
-    await page.click('[data-lf-invite-connect-copy]');
-    await waitFor(async () => (await page.locator('[data-lf-invite-connect-status]').getAttribute('data-lf-invite-connect-status')) === 'copied', { label: 'connect copied' });
-    const localConfig = await page.evaluate(() => navigator.clipboard.readText());
-    assert(localConfig.includes('Bearer install-token-gate-secret') && localConfig.includes('toolLoading: on-demand'), 'local DSH config copied');
-    assertEqual((await page.locator('body').innerText()).includes('install-token-gate-secret'), false, 'local token never inline');
-    assertEqual(state.connectCalls, 1, 'one connect POST');
-
-    // 接入别人: required name; fixed 仅本机 · 标准工具 · 30 分钟; core tools; non-destructive.
-    assertEqual(await page.locator('[data-lf-invite-scope]').innerText().then((t) => t.includes('仅本机') && t.includes('标准工具') && t.includes('30 分钟')), true, 'fixed scope copy');
-    await page.click('[data-lf-invite-mint]');
-    await waitFor(async () => (await page.locator('[data-lf-invite-error]').count()) === 1, { label: 'required name error' });
-    assert((await page.locator('[data-lf-invite-error]').innerText()).includes('请填写接入对象'), 'empty name is refused');
-    assertEqual((state.tokenMintBodies ?? []).length, 0, 'no mint request with an empty name');
-    await page.fill('[data-lf-invite-name]', '李工的 DSH');
-    await page.click('[data-lf-invite-mint]');
-    await waitFor(async () => (await page.locator('[data-lf-invite-result]').count()) === 1, { label: 'invite result' });
+    // One click: mint AI 1 (this machine, long-lived, operating), auto-copy one code and show its QR.
+    await page.click('[data-lf-ai-connect]');
+    await waitFor(async () => (await page.locator('[data-lf-ai-connect-status]').getAttribute('data-lf-ai-connect-status')) === 'copied', { label: 'connect copied' });
     const mintBodies = state.tokenMintBodies ?? [];
     assertEqual(mintBodies.length, 1, 'one mint request');
-    const mintBody = mintBodies[0];
-    assertEqual(mintBody.name, '李工的 DSH', 'invite name is the 接入对象');
-    assertEqual(JSON.stringify(mintBody.device_ids), JSON.stringify([DEVICE_ID]), 'invite scope is this device only');
-    assertEqual(mintBody.allow_destructive, false, 'invite is non-destructive');
-    assertEqual(mintBody.expires_in_s, 1800, 'invite TTL is 30 minutes');
-    assert(Array.isArray(mintBody.tools) && mintBody.tools.includes('task.begin') && mintBody.tools.includes('runs.exec'), 'invite carries the pinned core tools');
-    assert(!mintBody.tools.includes('plugins.add') && !mintBody.tools.includes('txn.begin'), 'invite excludes operator-only and internal tools');
-    const code = await page.locator('[data-lf-invite-code]').innerText();
-    assert(/^smr-inv-[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(code), `short invite code: ${code}`);
-    const metaText = await page.locator('[data-lf-invite-meta]').innerText();
-    for (const needle of ['李工的 DSH', '仅本机', '标准工具', '30 分钟']) assert(metaText.includes(needle), `invite meta ${needle}: ${metaText}`);
-    assertEqual((await page.locator('body').innerText()).includes('fleet-token-tok2-secret'), false, 'invite token never rendered inline');
-
-    // 复制接入信息: complete DSH config with group endpoint, bearer, invite client id, ASCII-safe name, on-demand, scope/expiry.
-    await page.click('[data-lf-invite-copy]');
-    await waitFor(async () => (await page.locator('[data-lf-invite-copy]').innerText()).includes('已复制接入信息'), { label: 'invite copied' });
-    const inviteConfig = await page.evaluate(() => navigator.clipboard.readText());
+    const first = mintBodies[0];
+    assertEqual(first.name, 'AI 1', 'auto-generated name');
+    assertEqual(JSON.stringify(first.device_ids), JSON.stringify([DEVICE_ID]), 'connection scope is this device only');
+    assertEqual(first.allow_destructive, true, 'default connection may operate');
+    assertEqual(first.expires_in_s, undefined, 'default connection has no expiry');
+    assertEqual(first.tools, undefined, 'default connection keeps the default tool scope');
+    const connectionCode = await page.evaluate(() => navigator.clipboard.readText());
     for (const needle of [
-      `url: ${fixture.base}/mcp/all`,
-      "Authorization: 'Bearer fleet-token-tok2-secret'",
-      `X-Summrise-Client-Id: invite-${code.toLowerCase()}`,
-      'X-Summrise-Client-Name: DSH',
-      'toolLoading: on-demand',
-      '李工的 DSH',
-      '仅本机',
-      '标准工具',
-      '30 分钟',
-      '可随时在本机页面撤销'
-    ]) assert(inviteConfig.includes(needle), `invite config ${needle}: ${inviteConfig.replace(/\n/g, ' | ').slice(0, 500)}`);
-    assert(/^\s*X-Summrise-Client-Id: invite-smr-inv-[a-z2-9-]+$/m.test(inviteConfig), 'client id is invite-<sanitized code>');
-    assert(!/,\s*$/.test(inviteConfig.split('\n').find((line) => line.includes('X-Summrise-Client-Name')) ?? ''), 'client name stays ASCII-safe');
-
-    // Optional QR: the same information as an SVG image, not a public URL.
-    assertEqual(await page.locator('[data-lf-invite-qr]').count(), 0, 'QR hidden until asked');
-    await page.click('[data-lf-invite-qr-toggle]');
-    await waitFor(async () => (await page.locator('[data-lf-invite-qr]').count()) === 1, { label: 'invite QR shown' });
-    const qrSrc = await page.locator('[data-lf-invite-qr]').getAttribute('src');
-    assert((qrSrc ?? '').startsWith('data:image/svg+xml;charset=utf-8,'), `QR is an inline SVG: ${(qrSrc ?? '').slice(0, 40)}`);
-    const qrSvg = decodeURIComponent((qrSrc ?? '').replace('data:image/svg+xml;charset=utf-8,', ''));
-    assert(qrSvg.includes('<svg ') && qrSvg.includes('<path d="M'), 'QR SVG has a matrix');
-    const qrText = await page.locator('[data-lf-invite-qr-box]').innerText();
-    for (const needle of ['二维码 · 可选', '不指向公网页面']) assert(qrText.includes(needle), `QR note ${needle}`);
-    assert(!/https?:\/\//.test(qrText), 'QR note mentions no public page URL');
-    const qrBox = await page.locator('[data-lf-invite-qr]').boundingBox();
-    assert(qrBox !== null && qrBox.width >= 150 && qrBox.height >= 150, `QR is laid out: ${JSON.stringify(qrBox)}`);
+      'summrise://connect?',
+      `endpoint / 地址: ${fixture.base}/mcp/all`,
+      'token / 令牌: fleet-token-tok2-secret',
+      'client id / 客户端 ID: ai-tok2',
+      'client name / 客户端名称: AI 1',
+      'permission / 权限: may view and operate this computer',
+      'expiry / 期限: until disconnected'
+    ]) assert(connectionCode.includes(needle), `connection code ${needle}: ${connectionCode.replace(/\n/g, ' | ').slice(0, 500)}`);
+    assertEqual((await page.locator('body').innerText()).includes('fleet-token-tok2-secret'), false, 'connection token never rendered inline');
+    const mainQr = page.locator('[data-lf-ai-connect-qr]');
+    await waitFor(async () => (await mainQr.count()) === 1, { label: 'default QR shown' });
+    const mainQrSrc = await mainQr.getAttribute('src');
+    assert((mainQrSrc ?? '').startsWith('data:image/svg+xml;charset=utf-8,'), `default QR is an inline SVG: ${(mainQrSrc ?? '').slice(0, 40)}`);
+    const mainQrSvg = decodeURIComponent((mainQrSrc ?? '').replace('data:image/svg+xml;charset=utf-8,', ''));
+    assert(mainQrSvg.includes('<svg ') && mainQrSvg.includes('<path d="M'), 'default QR SVG has a matrix');
+    const mainQrBox = await mainQr.boundingBox();
+    assert(mainQrBox !== null && mainQrBox.width >= 150 && mainQrBox.height >= 150, `default QR is laid out: ${JSON.stringify(mainQrBox)}`);
+    await waitFor(async () => (await page.locator('[data-lf-ai-client="token:tok2"]').count()) === 1, { label: 'minted connection listed' });
+    assert((await page.locator('[data-lf-ai-client="token:tok2"]').innerText()).includes('等待连接'), 'fresh connection waits for its AI');
     await settle(page);
-    await shot(page, evidenceDir, 'access-invite-qr.png');
-    await page.click('[data-lf-invite-qr-toggle]');
-    await waitFor(async () => (await page.locator('[data-lf-invite-qr]').count()) === 0, { label: 'QR hidden again' });
+    await shot(page, evidenceDir, 'access-connected.png');
 
-    // Active tokens: the minted token joins the list; revoke the old ones via DELETE and re-read.
-    await waitFor(async () => (await page.locator('[data-lf-invite-token="tok2"]').count()) === 1, { label: 'minted token in list' });
-    assert((await page.locator('[data-lf-invite-token="tok2"]').innerText()).includes('李工的 DSH'), 'minted token row name');
-    await page.click('[data-lf-invite-revoke="tok1"]');
-    await waitFor(async () => state.requests.some((r) => r.method === 'DELETE' && r.path === '/api/group/tokens/tok1'), { label: 'revoke DELETE' });
-    await waitFor(async () => (await page.locator('[data-lf-invite-token="tok1"]').count()) === 0, { label: 'revoked token removed' });
-    assertEqual(await page.locator('[data-lf-invite-token="tok2"]').count(), 1, 'other active token remains');
-
-    // Manual MCP collapsed with group endpoint/token facts; no approval policy UI anywhere.
-    assertEqual(await page.locator('[data-lf-invite-manual]').evaluate((el) => el.open), false, 'manual MCP collapsed');
-    assertEqual((await page.locator('[data-lf-invite-group-endpoint]').textContent()) ?? '', `${fixture.base}/mcp/all`, 'manual group endpoint');
+    // Advanced: the temporary/read-only exception plus manual facts and help, without a name input.
+    await page.click('[data-lf-ai-advanced] > summary');
+    await waitFor(async () => page.locator('[data-lf-ai-advanced]').evaluate((el) => el.open), { label: 'advanced opens' });
+    await page.click('[data-lf-ai-temp-mint]');
+    await waitFor(async () => (await page.locator('[data-lf-ai-temp-result]').count()) === 1, { label: 'temporary result' });
+    const tempBodies = state.tokenMintBodies ?? [];
+    assertEqual(tempBodies.length, 2, 'second mint request');
+    const tempBody = tempBodies[1];
+    assertEqual(tempBody.name, 'AI 2', 'temporary auto name');
+    assertEqual(JSON.stringify(tempBody.device_ids), JSON.stringify([DEVICE_ID]), 'temporary scope is this device only');
+    assertEqual(tempBody.allow_destructive, false, 'temporary is read-only');
+    assertEqual(tempBody.expires_in_s, 1800, 'temporary TTL is 30 minutes');
+    assert(Array.isArray(tempBody.tools) && tempBody.tools.includes('task.begin') && tempBody.tools.includes('runs.exec'), 'temporary carries the pinned core tools');
+    assert(!tempBody.tools.includes('plugins.add') && !tempBody.tools.includes('txn.begin'), 'temporary excludes operator-only and internal tools');
+    const tempCode = await page.evaluate(() => navigator.clipboard.readText());
+    for (const needle of ['summrise://connect?', 'token / 令牌: fleet-token-tok3-secret', 'permission / 权限: view only', 'expiry / 期限: 30 minutes', 'client name / 客户端名称: AI 2']) {
+      assert(tempCode.includes(needle), `temporary code ${needle}: ${tempCode.replace(/\n/g, ' | ').slice(0, 500)}`);
+    }
+    assertEqual(await page.locator('[data-lf-ai-temp-status]').getAttribute('data-lf-ai-temp-status'), 'copied', 'temporary auto-copied');
+    assertEqual((await page.locator('body').innerText()).includes('fleet-token-tok3-secret'), false, 'temporary token never rendered inline');
+    const tempQr = page.locator('[data-lf-ai-temp-qr]');
+    await waitFor(async () => (await tempQr.count()) === 1, { label: 'temporary QR shown' });
+    const tempQrSrc = await tempQr.getAttribute('src');
+    assert((tempQrSrc ?? '').startsWith('data:image/svg+xml;charset=utf-8,'), 'temporary QR is an inline SVG');
+    await waitFor(async () => (await page.locator('[data-lf-ai-client="token:tok3"]').count()) === 1, { label: 'temporary connection listed' });
+    const tempRowText = await page.locator('[data-lf-ai-client="token:tok3"]').innerText();
+    for (const needle of ['AI 2', '等待连接', '仅这台电脑', '30 分钟内有效', '只读']) assert(tempRowText.includes(needle), `temporary row ${needle}: ${tempRowText}`);
+    const advancedText = await page.locator('[data-lf-ai-advanced]').innerText();
+    for (const needle of ['临时只读连接', '手动配置 MCP', '审批与急停说明', 'Stop AI Work', '连接码只显示一次', '群组策略变更']) {
+      assert(advancedText.includes(needle), `advanced copy ${needle}`);
+    }
+    assertEqual((await page.locator('[data-lf-ai-group-endpoint]').textContent()) ?? '', `${fixture.base}/mcp/all`, 'manual group endpoint');
+    assertEqual((await page.locator('[data-lf-ai-local-endpoint]').textContent()) ?? '', `${fixture.base}/mcp`, 'manual local endpoint');
     assertEqual(await page.locator('[data-lf-access-section="policy"], [data-lf-policy], [data-lf-policy-save]').count(), 0, 'no approval policy UI');
     assertEqual(await page.locator('[data-lf-policy]').count(), 0, 'no policy editor');
     assert(!/允许一次|拒绝/.test(await page.locator('[data-lf-settings-panel="access"]').innerText()), 'no approval controls in AI access');
     await assertNoHumanControls(page, state, 'access');
     await noHorizontalOverflow(page, 'access 1600');
     await settle(page);
-    await shot(page, evidenceDir, 'access-invite.png');
-    evidence.invite = { code, name: '李工的 DSH' };
-    evidence.shots = ['settings-access.png', 'access-invite.png', 'access-invite-qr.png'];
+    await shot(page, evidenceDir, 'access-temp.png');
+    await page.click('[data-lf-ai-advanced] > summary');
+    await waitFor(async () => !(await page.locator('[data-lf-ai-advanced]').evaluate((el) => el.open)), { label: 'advanced closes' });
+
+    // Disconnect the minted AI 1: inline confirmation, one DELETE, the main card returns to Connect.
+    await page.click('[data-lf-ai-client="token:tok2"] [data-lf-ai-client-disconnect]');
+    await waitFor(async () => (await page.locator('[data-lf-ai-confirm]').count()) === 1, { label: 'fleet confirmation' });
+    const confirmText = await page.locator('[data-lf-ai-confirm]').innerText();
+    assert(confirmText.includes('这个 AI 不能再访问这台电脑'), `fleet confirmation: ${confirmText}`);
+    assertEqual(state.requests.filter((r) => r.method === 'DELETE').length, 0, 'no revoke before confirmation');
+    await page.click('[data-lf-ai-confirm-disconnect]');
+    await waitFor(async () => state.requests.some((r) => r.method === 'DELETE' && r.path === '/api/group/tokens/tok2'), { label: 'fleet revoke DELETE' });
+    await waitFor(async () => (await page.locator('[data-lf-ai-client="token:tok2"]').count()) === 0, { label: 'revoked fleet row removed' });
+    assertEqual(await page.locator('[data-lf-ai-connect-result]').count(), 0, 'main result clears with its connection');
+    assertEqual(await page.locator('[data-lf-ai-connect]').count(), 1, 'Connect AI returns');
+    assertEqual(await page.locator('[data-lf-ai-client="token:tok1"]').count(), 1, 'other fleet token remains');
+    assertEqual(await page.locator('[data-lf-ai-client="token:tok3"]').count(), 1, 'temporary token remains');
+
+    // Disconnect 本机 AI: rotate the install token, no fleet DELETE.
+    await page.click('[data-lf-ai-client="install"] [data-lf-ai-client-disconnect]');
+    await waitFor(async () => (await page.locator('[data-lf-ai-confirm]').count()) === 1, { label: 'install confirmation' });
+    assert((await page.locator('[data-lf-ai-confirm]').innerText()).includes('本机凭证'), 'install confirmation explains the local credential');
+    await page.click('[data-lf-ai-confirm-disconnect]');
+    await waitFor(async () => (await page.locator('[data-lf-ai-client="install"]').count()) === 0, { label: 'install row removed after rotation' });
+    assertEqual(state.installRotations, 1, 'one install-token rotation');
+    assertEqual(state.installToken, 'install-token-rotated-1-secret', 'install token changed');
+    assertEqual(state.requests.filter((r) => r.method === 'DELETE').length, 1, 'install disconnect did not revoke a fleet token');
+    await settle(page);
+    await shot(page, evidenceDir, 'access-after-disconnect.png');
     assertEqual(external.length, 0, 'no external requests');
     assertEqual(consoleErrors.filter((line) => !/favicon/.test(line)).length, 0, `console errors: ${consoleErrors.join(' | ')}`);
+    evidence.connections = { defaultName: 'AI 1', temporaryName: 'AI 2', installRotations: state.installRotations };
+    evidence.shots = ['access-list.png', 'access-connected.png', 'access-temp.png', 'access-after-disconnect.png'];
     return evidence;
   } finally {
     await context.close();
@@ -2277,7 +2334,13 @@ async function runEnLeg(browser, html, evidenceDir) {
     assertEqual(tabs.join(','), 'AI access,Update & rollback,Devices & groups,Advanced', 'EN settings tabs');
     await waitFor(async () => (await page.locator('[data-lf-invite-access]').count()) === 1, { label: 'EN access panel' });
     const accessText = await page.locator('[data-lf-settings-panel="access"]').innerText();
-    for (const needle of ['This machine AI · Connect DSH', 'Invite another AI client', 'Manual MCP setup', 'About approvals and emergency stop']) assert(accessText.includes(needle), `EN access ${needle}`);
+    for (const needle of ['Connect AI', 'Connected AI', 'Advanced']) assert(accessText.includes(needle), `EN access ${needle}`);
+    await page.click('[data-lf-ai-advanced] > summary');
+    await waitFor(async () => page.locator('[data-lf-ai-advanced]').evaluate((el) => el.open), { label: 'EN advanced opens' });
+    const advancedText = await page.locator('[data-lf-ai-advanced]').innerText();
+    for (const needle of ['Temporary read-only connection', 'Manual MCP setup', 'Approvals and emergency stop']) assert(advancedText.includes(needle), `EN advanced ${needle}`);
+    await page.click('[data-lf-ai-advanced] > summary');
+    await waitFor(async () => !(await page.locator('[data-lf-ai-advanced]').evaluate((el) => el.open)), { label: 'EN advanced closes' });
     await page.click('[data-lf-settings-tab="update"]');
     await waitFor(async () => (await page.locator('[data-lf-update-current]').count()) === 1, { label: 'EN update tab' });
     const updateText = await page.locator('[data-lf-settings-panel="update"]').innerText();
