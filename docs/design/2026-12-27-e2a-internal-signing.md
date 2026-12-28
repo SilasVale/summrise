@@ -1,15 +1,15 @@
 # E2a internal-trust Authenticode signing (2026-12-27)
 
-**Status:** implemented in v2.2.16; **internal trust only**.
+**Status:** implemented in v2.2.16, carried in v2.2.17; **internal trust only**.
 
-**Release closeout (2026-12-27):** v2.2.16 shipped with this E2a internal-trust
-signing. internal-trust signed (E2a): 7 payload files signed and verified in CI (launch, device, helper, ops, ops-bootstrap, desktop, Setup); root 6b67429e... imported on 9VH/84T; payload 5/5 verified on both; internal trust only, E2b public trust OWNER/open. The root was installed and the signed payload/Setup verified on
-9VH/84T during the rollout. This remains **internal trust only**; E2b public trust is an OWNER
-decision and is not claimed; SmartScreen may still warn on machines without the root.
- Public-trust signing (**E2b**) — SignPath
-Foundation (free OSS, application required) or Azure Trusted Signing (paid, identity required) — is
-still an OWNER decision and is not claimed here. SmartScreen may still warn on machines that do not
-trust the internal root.
+**Release closeout (2026-12-28):** v2.2.17 carries the same E2a internal-trust
+signing as 2.2.16: 7 payload files signed and verified in CI (launch, device, helper, ops,
+ops-bootstrap, desktop, Setup); root 6b67429e... installed on 9VH/84T; payload and Setup
+verified on both during the rollout. This remains **internal trust only**; E2b public trust
+is an OWNER decision and is not claimed; SmartScreen may still warn on machines without the
+root. The E2b options memo (`e2b-signing-options.md`, evidence root) recommends SignPath
+Foundation (free OSS, HSM, GitHub Action) with an SSL.com OV + eSigner fallback; no purchase
+or pipeline change was made.
 
 ## Decision
 

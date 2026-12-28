@@ -1,25 +1,31 @@
 # Local-first page and self-hosted group: current status and handoff
 
-> **2026-12-27 v2.2.16 release (current).** `v2.2.16` is published and the live canary pointer:
-> source `main` `ea62f4e7395986f9e2d8ea249b4a38b80ff4c8d7`, tag `v2.2.16`, release `499538954` (prerelease,
-> 22 assets, E2a internal-trust signed), source CI `52103830780` (attempt 1, all five jobs success),
-> installer `52106622237` (attempt 1, both jobs success; E2a sign + verify 7/7). Mirror
-> `/installers/releases/v2.2.16/canary/`; pointer `a4bcd60005148b670412f901983bbb5fcfa3dc4b4e9893a150096d99cf56fd1c` (previous `48730d3a814941aa5f06be563e7850f910a2f78bf08fb172e3bf83e8c561eafe`;
-> rollback **`2.2.15`**, with 2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS).
-> **What ships:** R-3 attribution + hard contract (**enforced (headers + task required; live A7 checks and the R-3 DSH run)**), E2a internal-trust
-> signing (internal-trust signed (E2a): 7 payload files signed and verified in CI; root 6b67429e... installed on 9VH/84T; internal trust only, E2b public trust OWNER/open), one-task page (one-task home + settings (AI 接入/更新与回滚/设备与群组/高级) + 展开实时画面 read-only overlay (2.2.14 workbench, no human controls)), access (scoped, short-lived, revocable invite (code/QR; text primary) + AI client list + manual MCP fallback), device rollback
-> (FAIL (page action, known defect in 2.2.16): POST /api/local/update/rollback -> 502 rollback_failed "signature does not verify" (--apply release-key-only vs Setup/launcher-key 2.2.15 sidecar); launcher --install-version --restart diagnostic PASS on 9VH (84T NOT RUN)), legacy retirement (legacy public-console/hub-entry paths retired or deprecated with owners/dates; no login, operator token/cookie or public console origin; active surface = local page + MCP doors), isolation (browser-profile isolation + operator-only plugin installation (unsandboxed code warning); no third-party marketplace; member_page_destructive=false on Local, fleet tokens keep per-token consent).
-> **Local gates:** device tests 19 crates: 4325 passed / 0 failed / 1 ignored (summrise-device 2521; summrise-ops 99); page typecheck; 213 files / 4929 passed, 2 expected fail; build; build-web.sh --check; desktop
-> 251 passed / 0 failed; gate:local 8/8 legs passed (local, home, states, layout, access, update, devices, en). **Rollout:** hub 2.2.16 role node, oracle
-> `100.85.163.159:54051` -> `100.85.163.159:50305`, group 3/3; 9VH: 2.2.15 -> 2.2.16, previous=2.2.15, Setup attempt 1 with live browser engine (F3), E2a root+payload 5/5, data 779/core 678/workspace 356 preserved, ACL/keys ok, desktop 5, native repair task; 84T:
-> 2.2.15 -> 2.2.16, previous=2.2.15, Setup attempt 1 with live browser engine (F3), E2a root+payload 5/5, data 2333/core 2237/workspace 2205 preserved, ACL/keys ok, desktop 5, native repair task. **Cleanup:** 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; page 200 and panel 2.2.16; receiver stopped and probe token revoked; no MCP after cleanup. **Backup:** `/var/backups/summrise-pre-2.2.16-20261227T124539Z`.
-> **Live verification:** LIVE_VERIFY PASS (exit 0): hub contract/A1/A2/A3/diagnostics/C2/cleanup; 9VH/84T page/C2/CP936/A4 denial/local A1/live follow; D2 both PASS; D2 9VH PASS (56 product-browser calls, 20.26 s, 3 screenshots), 84T PASS (56 product-browser calls, 27.49 s, 3 screenshots); R-3 2.2.16 rerun
-> **PARTIAL** (task-fe209fc2c119e368-8adb35-19); hub rollback PASS (2.2.16->2.2.15 1099 ms; 2.2.15->2.2.16 1079 ms; group 3/3; oracle 50305->50765->40589; 44.8 s); device rollback
-> FAIL (page action, known defect in 2.2.16): POST /api/local/update/rollback -> 502 rollback_failed "signature does not verify" (--apply release-key-only vs Setup/launcher-key 2.2.15 sidecar); launcher --install-version --restart diagnostic PASS on 9VH (84T NOT RUN). **Known defects (not fixed in 2.2.16):** device rollback page action fails (502 rollback_failed; --apply release-key-only vs Setup/launcher-key sidecar; launcher --install-version --restart path works on 9VH, 84T not rolled back); summrise-ops session user/proc list --owner drop the last character; policy fence revokes all existing fleet tokens (re-mint after policy); R-3 terminal write/read/close audit rows omit session_id. **Acceptance:** unchanged — **accepted canary, PARTIAL / WAIVED**
-> (signed 2026-12-20; `R-3` NOT RUN on 2026-12-20; the 2026-12-27 addendum records the re-scoped
-> R-3/rollback/E2a evidence and is not a new sign-off). OWNER items not claimed done: E2b public
-> trust (OWNER — not done (public-trust signing decision open)), B4 external pilot (OWNER — external pilot not done), E1 landing (OWNER — not deployed),
-> E3 macOS (OWNER — macOS not done), E4 cadence (OWNER — cadence not agreed). Evidence: `/home/zss/lf-evidence/2.2.16-release/`.
+> **2026-12-28 v2.2.17 patch release (current).** `v2.2.17` is published and the live canary
+> pointer: source `main` `7b79afe64322b1986e9927a899e11f7b119a61ba`, tag `v2.2.17`, release `500453603` (prerelease, 22 assets,
+> E2a internal-trust signed), source CI `52233650900` (attempt 1, all five jobs success), installer
+> `52237036402` (attempt 1, both jobs success; E2a sign + verify 7/7). Mirror `/installers/releases/v2.2.17/canary/`;
+> pointer `548c149121ea7d90072dd998b60012b75ae8d43d8743db35cf5a1d1ac8097b4f` (previous `a4bcd60005148b670412f901983bbb5fcfa3dc4b4e9893a150096d99cf56fd1c`; rollback **`2.2.16`**, with
+> 2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained;
+> `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS). **What ships:** patch on 2.2.16 — device rollback page
+> action fixed (`--install-version ... --restart`), `summrise-ops` account-name truncation
+> fixed, R-3 terminal rows carry `session_id`, policy-fence token notice (`tokens_revoked`,
+> `revokes_fleet_tokens`, `warning`; revocation semantics kept, re-issue tokens after a policy
+> change); Phase 3 started (native lifecycle browser probe; legacy 9VH console kit retired).
+> The 2.2.16 rules stand: client headers + running task before non-ambient AI work; audit rows
+> carry client identity, `task_id`/`run_id`/`session_id`/`txn_id`; one-task/settings/overlay
+> page; page access invites; E2a internal-trust signing (internal trust only, E2b public
+> trust OWNER/open); `member_page_destructive=false` on `Local`.
+> **Local gates:** 97 test binaries, 4331 passed / 0 failed / 1 ignored (summrise-device 2438; summrise-ops 95); page typecheck; 213 files / 4929 passed, 2 expected fail; build; build-web.sh
+> --check; gate:local 8/8 legs passed (local, home, states, layout, access, update, devices, en); xwin launch tests. **Rollout:** hub 2.2.17 role node,
+> oracle `100.85.163.159:40589` -> `100.85.163.159:51698`, group 3/3; 9VH: 2.2.16 -> 2.2.17, previous=2.2.16, Setup attempt 1 with live browser engine (F3), E2a root+payload 5/5, data 773/core 672/workspace 350 preserved, ACL/keys ok, desktop 5, native repair task; 84T:
+> 2.2.16 -> 2.2.17, previous=2.2.16, Setup attempt 1 with live browser engine (F3), E2a root+payload 5/5, data 2339/core 2238/workspace 2206 preserved, ACL/keys ok, desktop 5, native repair task (signed Setup pre-staged over the vm2 Tailscale mirror because 84T's origin route was ~120 KB/s; SHA-256 + E2a verified). **Cleanup:** 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; page 200 and panel 2.2.17; receiver stopped and probe token revoked; no MCP after cleanup. **Backup:** `/var/backups/summrise-pre-2.2.17-20261228T064105Z`.
+> **Live verification:** LIVE_VERIFY PASS (exit 0): hub contract/A1/A2/A3/diagnostics/C2/cleanup; 9VH/84T page/C2/CP936/A4 denial/local A1/live follow; D2: D2 both PASS; 9VH PASS (56 product-browser calls, 18.01 s, 3 screenshots); 84T PASS (56 product-browser calls, 123.2 s, 3 screenshots); device rollback: 9VH and 84T PASS: official page rollback 2.2.17 -> 2.2.16 then roll-forward with the verified 2.2.17 Setup (9VH 45.6 s, 84T 95.0 s); data/ACL/keys preserved, E2a verified;
+> R-3 2.2.17 rerun PASS (direct target-authoritative audit merge; 14/14 checks; standard /api/group/audit fanout was partial for 84T: audit.read timed out at 1.5 s on its slow link, target rows read from 84T local audit) (task `task-fe209fc2c119e368-80bd86-6`; evidence `/home/zss/lf-evidence/2.2.17-release/R-3-20261228`).
+> **Acceptance:** unchanged — **accepted canary, PARTIAL / WAIVED** (signed 2026-12-20; `R-3` NOT
+> RUN on 2026-12-20; the 2026-12-28 addendum records the rerun/rollback facts and is not a new
+> sign-off). OWNER items not claimed done: E2b public trust, B4 external pilot, E1 landing,
+> E3 macOS, E4 cadence. Evidence: `/home/zss/lf-evidence/2.2.17-release/`.
+
 
 > **Prior state (2026-12-26, v2.2.14 read-only desktop workbench release; retained as history).** `v2.2.14` is published and the
 > live canary pointer: source `main` `1880701cb7155795e4af8eae15ee64a863bed5de`, tag `v2.2.14`, release

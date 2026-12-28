@@ -1,22 +1,23 @@
 # External pilot kit (B2)
 
-> **2026-12-27 update — v2.2.16 is the current canary.** Attribution/trust + one-task
-> page + page access + device rollback; E2a is **internal trust only** (E2b public trust
-> OWNER/open; SmartScreen may still warn without the root); rollback target 2.2.15; the
-> device rollback runbook (`POST /api/local/update/rollback`, roll-forward by verified Setup) is
-> in the 2.2.16 evidence root; R-3 2.2.16 rerun status **PARTIAL** (the signed 2026-12-20
-> R-3 row stays NOT RUN). See [RELEASE.md](RELEASE.md), the 2026-12-27 addendum and
-> `/home/zss/lf-evidence/2.2.16-release/`.
+> **2026-12-28 update — v2.2.17 is the current canary.** Patch on 2.2.16: device rollback
+> page action fixed, `summrise-ops` account name fixed, terminal `session_id` attribution
+> fixed, policy-fence token notice; Phase 3 started. E2a is **internal trust only** (E2b
+> public trust OWNER/open; SmartScreen may still warn without the root); rollback target
+> 2.2.16; R-3 2.2.17 rerun **PASS (direct target-authoritative audit merge; 14/14 checks; standard /api/group/audit fanout was partial for 84T: audit.read timed out at 1.5 s on its slow link, target rows read from 84T local audit)** (the signed 2026-12-20 R-3 row stays NOT RUN). See
+> [RELEASE.md](RELEASE.md), the 2026-12-28 addendum and `/home/zss/lf-evidence/2.2.17-release/`.
 
 
 **Status:** prepared for the OWNER item **B4 (external pilot and operator sign-off)** and refreshed
-for the **v2.2.16** single release ([iteration plan](design/2026-12-28-phase2-iteration-plan.md)).
+for the **v2.2.16** single release and its **v2.2.17** patch ([iteration plan](design/2026-12-28-phase2-iteration-plan.md)).
 **The external pilot has not been run**: it needs a non-owner operator and a spare machine, which
 cannot be self-supplied. This kit is the runbook and the record format for that run; it changes
 no acceptance verdict.
 
-- Acceptance addendum (what 2.2.14/2.2.15 prove, the re-scoped R-3/B1 status and the hub
-  rollback result; the v2.2.16 closeout factors are filled there too):
+- Acceptance addenda (what 2.2.14/2.2.15 prove; the 2.2.16 and 2.2.17 closeout facts, R-3
+  reruns and rollback drills):
+  [design/2026-12-28-acceptance-addendum.md](design/2026-12-28-acceptance-addendum.md),
+  [design/2026-12-27-v2.2.16-acceptance-addendum.md](design/2026-12-27-v2.2.16-acceptance-addendum.md),
   [design/2026-12-27-acceptance-addendum.md](design/2026-12-27-acceptance-addendum.md)
 - v2.2.16 design records: [one task, one thread + AI hard contract](design/2026-12-28-one-task-one-thread.md),
   [isolation/trust + group transport](design/2026-12-28-isolation-and-trust.md),
@@ -30,7 +31,7 @@ no acceptance verdict.
 
 ## What this pilot is — and what it is not
 
-The pilot is a **30-minute, hands-on run** of the `v2.2.16` canary on a machine the
+The pilot is a **30-minute, hands-on run** of the `v2.2.17` canary on a machine the
 operator controls, recorded so the OWNER can decide whether the canary is more than a personal
 preview. Its purpose is to produce the first evidence from a non-owner operator and an independent machine.
 
@@ -78,11 +79,11 @@ not treat it as a release failure. The signed 2026-12-20 verdict is not rewritte
 
 ### The release
 
-- Install from the **v2.2.16 canary** (published; see [RELEASE.md](RELEASE.md) for the current
+- Install from the **v2.2.17 canary** (published; see [RELEASE.md](RELEASE.md) for the current
   pointer). Do not pin a version from this document. If the machine's current canary is older,
   the one-task page, the AI hard contract, page rollback and the invite/DSH-connect flow are **not
-  in it** — wait for v2.2.16 or ask the Lead.
-- Verify `SHA256SUMS` before running the installer. Rollback target for v2.2.16: **2.2.15**
+  in it** — wait for v2.2.17 or ask the Lead.
+- Verify `SHA256SUMS` before running the installer. Rollback target for v2.2.17: **2.2.16**
   (confirm the rollback target, the previous version and the pre-upgrade backup in RELEASE.md and
   on the page's 设置 → 更新与回滚 panel).
 - The Setup upgrade probe (2.2.15 D4/F3) skips the live `chrome-profile` at the data root, so the
@@ -137,17 +138,17 @@ files. The clock is a guide; a stalled step is a stop condition.
 
 ### 2–6 min — Install or upgrade
 
-- Fresh install: `SummriseSetup-2.2.16-canary.exe /S /D=C:\SummriseInstall` (verify `SHA256SUMS`
+- Fresh install: `SummriseSetup-2.2.17-canary.exe /S /D=C:\SummriseInstall` (verify `SHA256SUMS`
   first).
-- Upgrade from 2.2.15: close the AI client, run Setup `/S`, relaunch the desktop; stopping the
+- Upgrade from 2.2.16: close the AI client, run Setup `/S`, relaunch the desktop; stopping the
   browser engine remains a safe fallback. If Setup exits non-zero on a locked `chrome-profile`,
   stop the browser engine and retry; record that it happened.
 - Record `timings.json`: `upgrade_start` / `upgrade_end` (or `install_start` / `install_end` for a
   fresh install).
-- Verify: `curl http://127.0.0.1:<port>/api/health` reports `version: 2.2.16` and `status: ok`; the
-  page loads; 设置 → 更新与回滚 shows 2.2.16 and `previous` = the old version; the data
+- Verify: `curl http://127.0.0.1:<port>/api/health` reports `version: 2.2.17` and `status: ok`; the
+  page loads; 设置 → 更新与回滚 shows 2.2.17 and `previous` = the old version; the data
   directory's file count/size is preserved (upgrade); the desktop/tray process is up.
-- **Pass:** health and page show 2.2.16, `previous` is the old version, data is still present.
+- **Pass:** health and page show 2.2.17, `previous` is the old version, data is still present.
 - **Record:** `checks.json`: `install_ok`, `data_preserved_ok`; the timings.
 
 ### 6–10 min — Local page and group
@@ -162,7 +163,7 @@ files. The clock is a guide; a stalled step is a stop condition.
   invite; join from machine 2 with the invite link or code over the private network.
 - **Pass:** the page shows the expected version and `Use this machine only`; for the group path,
   both machines appear in 设置 → 设备与群组, a remote machine's view is read-only, and the group
-  policy shows `member_page_destructive` as **not allowed** (the v2.2.16 default).
+  policy shows `member_page_destructive` as **not allowed** (the v2.2.16+ default).
 - **Record:** `checks.json`: `page_ok`, `group_mode` (`standalone` / `create` / `join`),
   `group_ok` (`true` only if the group path ran and worked; `false` if it ran and failed; omit
   for standalone). Never record the invite code/link, the anchor key or peer ids.
@@ -259,27 +260,28 @@ files. The clock is a guide; a stalled step is a stop condition.
 
 ### 28–30 min — Rollback readiness and data preservation
 
-- Read (do **not** execute on a production-like machine): the rollback target `2.2.15`, the
+- Read (do **not** execute on a production-like machine): the rollback target `2.2.16`, the
   pre-upgrade backup path and `previous` version; confirm `<install>\data` is intact (file
-  count/size against the pre-upgrade record), ACL/settings preserved, health and page still 2.2.16,
+  count/size against the pre-upgrade record), ACL/settings preserved, health and page still 2.2.17,
   and that the update source can roll back. Take a screenshot of 设置 → 更新与回滚.
-- Rollback path: v2.2.16 adds `GET /api/local/update` and `POST /api/local/update/rollback`
-  (page **恢复到上一版**). It verifies the previous pointer/version/sidecar/artifact, audits
+- Rollback path: `GET /api/local/update` and `POST /api/local/update/rollback` (page
+  **恢复到上一版**) were added in 2.2.16; 2.2.17 fixes the page action (`--install-version ...
+  --restart`). It verifies the previous pointer/version/sidecar/artifact, audits
   `update.rollback_requested` and hands off to the existing restart/swap; the page shows
   "正在切换，随后刷新" and re-reads the version. Workspace data, tokens and group state are kept;
   AI tasks are not replayed. Refusals are explicit (`no_previous_version`, sidecar/artifact
   mismatch). A browser retry of the POST while the restart drops the response is deduplicated
   server-side (one page action causes at most one handoff and one audit row).
 - Full rollback drill — **only on a rehearsal machine in an OWNER window**: use the page or the
-  prepared drill to go 2.2.16 → 2.2.15, verify `/health` reports 2.2.15, group 3/3 and the page is
-  reachable, then roll forward to 2.2.16 and verify again. Record timings and `rollback_drill:
+  prepared drill to go 2.2.17 → 2.2.16, verify `/health` reports 2.2.16, group 3/3 and the page is
+  reachable, then roll forward to 2.2.17 and verify again. Record timings and `rollback_drill:
   true` (or `false` on failure). On any machine with real data, record `rollback_drill: null`
   ("not attempted") and do the readiness check only.
 - **Pass:** rollback target, backup and previous version are present and match RELEASE.md; data is
   preserved.
 - **Record:** `checks.json`: `rollback_ready_ok`, `rollback_drill`, `data_preserved_ok`.
 - The hub rollback drill is a separate Lead-run item (recorded in the acceptance addendum at the
-  release closeout); a pilot readiness check does not replace it. The v2.2.16 release also runs
+  release closeout); a pilot readiness check does not replace it. The v2.2.17 release also runs
   its own device rollback drill and R-3 with a real DSH client; the pilot does not replace them.
 
 ### 30 min — Feedback and upload

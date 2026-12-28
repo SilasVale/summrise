@@ -6,13 +6,15 @@ long forms are [`CONNECT-MCP.md`](CONNECT-MCP.md) (client contract, Task API, to
 [`PLUGINS.md`](PLUGINS.md) (plugin contract). The product statement is [`PRODUCT.md`](PRODUCT.md);
 the final design is [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md).
 
-> **2026-12-27 update (current canary `v2.2.16`).** `v2.2.16` is the single release carrying
-> R-3 attribution and the mandatory AI-client contract (client headers + `task.begin` before
-> non-ambient work; hard contract: **enforced (headers + task required; live A7 checks and the R-3 DSH run)**), E2a internal-trust signing
-> (**internal trust only**; E2b public trust OWNER/open), the one-task/settings/overlay page,
-> page access invite code/QR and device rollback. Rollback target **2.2.15** (also retained:
-> 2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4); see [RELEASE.md](RELEASE.md) and the 2026-12-27 acceptance addendum.
-> E2a is not public trust; SmartScreen may still warn on machines without the root.
+> **2026-12-28 update (current canary `v2.2.17`).** `v2.2.17` is a patch release on 2.2.16
+> (client headers + `task.begin` before non-ambient work, hard contract **enforced**; E2a
+> internal-trust signing only, E2b public trust OWNER/open; one-task/settings/overlay page;
+> page access invite code/QR; device rollback) fixing the device rollback page action, the
+> `summrise-ops` account name, terminal `session_id` attribution and the policy-fence token
+> notice. Rollback target **2.2.16** (also retained: 2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4);
+> see [RELEASE.md](RELEASE.md) and the 2026-12-28 acceptance addendum. E2a is not
+> public trust; SmartScreen may still warn on machines without the root.
+
 
 ## 1. Install
 

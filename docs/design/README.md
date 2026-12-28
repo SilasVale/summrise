@@ -1,13 +1,15 @@
 # Design records
 
 This directory holds the current local-first design pair, the living status/handoff and the
-approved hostless group and final UI/MCP design. Current release truth is `v2.2.15` (see
+approved hostless group and final UI/MCP design. Current release truth is `v2.2.17` (see
 [../RELEASE.md](../RELEASE.md)); the hostless cutover was executed on 2026-12-20 (vm2 hostless hub
 `role: node`, group `Local` 3/3) and the 2026-12-20 acceptance is signed **accepted canary,
 PARTIAL / WAIVED** (`R-3` NOT RUN). The 2.2.1 canary shipped the hostless base (`5ef77ce9`) and the
 final UI/MCP implementation (`211a5973`; candidate HEAD `d4eef5d6`, clippy-clean lint-only), and
 that direction is carried through 2.2.14 into 2.2.15 (hardening: break-glass stop/resume,
-approval honesty, operator-only plugin mutations, F3 fix, rollback drill, docs split). The earlier dated design records (capability hub,
+approval honesty, operator-only plugin mutations, F3 fix, rollback drill, docs split), into 2.2.16
+(attribution/trust, mandatory AI-client contract, one-task page, page access, device rollback) and
+into 2.2.17 (the four 2.2.16 fixes and the start of Phase 3 cleanup). The earlier dated design records (capability hub,
 architecture-of-record, console reviews, v1 notes, landing explorations, forward/rules notes,
 program ledger) were removed from the working tree in the 2026-12-17 docs cleanup; they remain in
 git history only and are not current instructions. Prior release and prior-state records are in
@@ -17,7 +19,8 @@ git history only and are not current instructions. Prior release and prior-state
 
 - [2026-12-28-phase2-iteration-plan.md](2026-12-28-phase2-iteration-plan.md) — the approved
   post-2.2.15 plan, executed as **one release v2.2.16** (former 2.2.16/2.2.17/2.2.18 workstreams
-  in one version). It records scope, decisions, verification and the OWNER items that stay open.
+  in one version); the follow-up patch **v2.2.17** fixed the four defects recorded against 2.2.16
+  and started Phase 3. It records scope, decisions, verification and the OWNER items that stay open.
 - [2026-12-28-one-task-one-thread.md](2026-12-28-one-task-one-thread.md) — the approved UI/MCP
   design implemented in v2.2.16: 2-rail page (工作台/设置), one task/one thread, read-only live
   workbench overlay, page-managed DSH connect + invite/QR, read-only page and the AI client hard
@@ -49,11 +52,18 @@ git history only and are not current instructions. Prior release and prior-state
   acceptance addendum filled at the 2.2.15 closeout (re-scoped `R-3`/B1, break-glass, hub rollback
   drill, OWNER items); it does not rewrite the 2026-12-20 signed record. The external pilot kit
   is [../PILOT.md](../PILOT.md).
+- [2026-12-27-v2.2.16-acceptance-addendum.md](2026-12-27-v2.2.16-acceptance-addendum.md) — the
+  2.2.16 closeout addendum: release facts, re-scoped R-3 rerun (PARTIAL), hub/device rollback
+  results and the known defects fixed in 2.2.17.
+- [2026-12-28-acceptance-addendum.md](2026-12-28-acceptance-addendum.md) — the 2.2.17 patch
+  closeout addendum: the four fixes, Phase 3 start, R-3 2.2.17 rerun, device rollback drill and
+  what remains PARTIAL / WAIVED / OWNER-pending. Neither addendum rewrites the 2026-12-20 sign-off.
 - [2026-12-21-navigation-redesign.md](2026-12-21-navigation-redesign.md) — the approved
   navigation redesign (feature `95336984`; page design completed in v2.2.8): four labelled rail
   destinations, inline pages, local-tools drawer, route table and implementation deviations.
 - [2026-12-27-hardening-plan.md](2026-12-27-hardening-plan.md) — the 2026-12-27 hardening plan
-  (Phase 1 delivered in 2.2.15; Phase 2 open; not a design approval or acceptance record).
+  (Phase 1 delivered in 2.2.15; Phase 2 delivered in 2.2.16; Phase 3 started in 2.2.17; not a
+  design approval or acceptance record).
 - [2026-12-17-local-first-group-architecture.md](2026-12-17-local-first-group-architecture.md) —
   the approved local-first page + self-hosted group architecture. Supersedes the hub-entry/public
   console operator surface of the earlier capability-hub plan.
@@ -61,7 +71,7 @@ git history only and are not current instructions. Prior release and prior-state
   checklist (historical; the 2.2.1 closeout checklist and the 2026-12-20 acceptance supersede its
   status).
 - [2026-12-17-local-first-status.md](2026-12-17-local-first-status.md) — the living handoff: the
-  2.2.15 release block, what is landed, open defects, known limits and canary boundaries. Its
+  2.2.17 release block, what is landed, open defects, known limits and canary boundaries. Its
   older prior blocks are retained history.
 
 ## Approved hostless group design (2026-12-18; shipped in the 2.2.1 canary; cutover executed 2026-12-20)
@@ -79,7 +89,7 @@ git history only and are not current instructions. Prior release and prior-state
   PARTIAL / WAIVED). It supersedes fixed-host parts of the approved architecture for the
   post-2.2.0 candidate; `v2.2.0` stays in history for rollback.
 
-## Final UI/MCP contract (2026-12-18; shipped in the 2.2.1 canary: functional code `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de`, tag `v2.2.1`; carried through 2.2.14 into 2.2.15; acceptance accepted canary, PARTIAL / WAIVED)
+## Final UI/MCP contract (2026-12-18; shipped in the 2.2.1 canary: functional code `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de`, tag `v2.2.1`; carried through 2.2.14 into 2.2.17; acceptance accepted canary, PARTIAL / WAIVED)
 
 - [2026-12-18-mcp-api.md](2026-12-18-mcp-api.md) — **final MCP/API contract; shipped in the 2.2.1 canary;
   this is a design record, not a release record.** **rewritten 2026-12-19
@@ -104,7 +114,7 @@ git history only and are not current instructions. Prior release and prior-state
   amends the page/visual parts of the earlier records; their local-first, no-login and hostless
   rules remain. The living docs (`PRODUCT.md`, `CONNECT-MCP.md`, `ARCHITECTURE.md`,
   `mcp-endpoint.md`, `QUICKSTART.md`, `OPERATIONS.md`, `AGENTS.md` and `RELEASE.md`) carry the
-  current 2.2.15 truth; the 2.2.1-canary-era text is history, with prior records in
+  current 2.2.17 truth; the 2.2.1-canary-era text is history, with prior records in
   [../history/README.md](../history/README.md).
 
 For the product statement see [../PRODUCT.md](../PRODUCT.md); for the full document index see

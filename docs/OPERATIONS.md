@@ -4,20 +4,21 @@ The runbook index and the everyday commands: build it, test it, install it, upda
 machine, cut a release. Each heavier operation has its own document, listed at the end. This page
 was moved out of `README.md` so the README can stay a product front page.
 
-> **Current state — 2026-12-27 (v2.2.16 released; hostless cutover live; acceptance unchanged).**
-> `v2.2.16` is the published release and live canary pointer (source `ea62f4e7395986f9e2d8ea249b4a38b80ff4c8d7`, tag
-> `v2.2.16`, release `499538954`, source CI `52103830780`, installer `52106622237`, 22
-> assets, E2a internal-trust signed; mirror `/installers/releases/v2.2.16/canary/`; pointer
-> `a4bcd60005148b670412f901983bbb5fcfa3dc4b4e9893a150096d99cf56fd1c`; rollback `2.2.15`; verify-release 67 PASS / 0 FAIL, VERDICT=PASS; see `docs/RELEASE.md`).
-> The hub (`vm2`) runs 2.2.16 as a hostless node: `/health` answers `version: 2.2.16`,
-> `role: node`; group `Local` 3/3 online; oracle target `100.85.163.159:50305` (was
-> `100.85.163.159:54051`). 9VH (`C:\Program Files\Summrise`) and 84T
-> (`E:\Program Files\Summrise`, data `E:\Program Files\Summrise\data`) run 2.2.16;
-> data/ACL preserved and desktop relaunched; both serve the 2.2.16 one-task page
-> (`/api/panel` 2.2.16) with `previous=2.2.15`; backup `/var/backups/summrise-pre-2.2.16-20261227T124539Z`. E2a is internal trust
-> only (root installed on 9VH/84T; E2b public trust OWNER/open). Cleanup: 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; page 200 and panel 2.2.16; receiver stopped and probe token revoked.
-> Docs closeout `the docs closeout commit on main after the release (commit id recorded in EVIDENCE.md §13)`; evidence: `/home/zss/lf-evidence/2.2.16-release/`; acceptance unchanged (accepted canary,
-> PARTIAL / WAIVED, signed 2026-12-20; R-3 2.2.16 rerun PARTIAL).
+> **Current state — 2026-12-28 (v2.2.17 patch released; hostless cutover live; acceptance unchanged).**
+> `v2.2.17` is the published release and live canary pointer (source `7b79afe64322b1986e9927a899e11f7b119a61ba`, tag
+> `v2.2.17`, release `500453603`, source CI `52233650900`, installer `52237036402`, 22
+> assets, E2a internal-trust signed; mirror `/installers/releases/v2.2.17/canary/`; pointer
+> `548c149121ea7d90072dd998b60012b75ae8d43d8743db35cf5a1d1ac8097b4f`; rollback `2.2.16`; verify-release 67 PASS / 0 FAIL, VERDICT=PASS; see `docs/RELEASE.md`).
+> The hub (`vm2`) runs 2.2.17 as a hostless node: `/health` answers `version: 2.2.17`,
+> `role: node`; group `Local` 3/3 online; oracle target `100.85.163.159:51698` (was
+> `100.85.163.159:40589`). 9VH (`C:\Program Files\Summrise`) and 84T
+> (`E:\Program Files\Summrise`, data `E:\Program Files\Summrise\data`) run 2.2.17;
+> data/ACL preserved and desktop relaunched; both serve the 2.2.17 page (`/api/panel` 2.2.17)
+> with `previous=2.2.16`; backup `/var/backups/summrise-pre-2.2.17-20261228T064105Z`. E2a is internal trust only (root installed on
+> 9VH/84T; E2b public trust OWNER/open). Cleanup: 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; page 200 and panel 2.2.17; receiver stopped and probe token revoked. Docs closeout `the docs closeout commit on main after the release (commit id recorded in EVIDENCE.md §13)`; evidence:
+> `/home/zss/lf-evidence/2.2.17-release/`; acceptance unchanged (accepted canary, PARTIAL / WAIVED, signed 2026-12-20; R-3
+> 2.2.17 rerun PASS (direct target-authoritative audit merge; 14/14 checks; standard /api/group/audit fanout was partial for 84T: audit.read timed out at 1.5 s on its slow link, target rows read from 84T local audit)).
+
 
 **Data layout (W3; current on Windows; see [`design/2026-12-20-data-layout.md`](design/2026-12-20-data-layout.md)).**
 On Windows the durable data root is now **`<install>\data`** (default
@@ -1019,20 +1020,21 @@ bash scripts/deploy/test-shell-tools.sh
 
 ## Cutting a release
 
-**Current release status is [RELEASE.md](RELEASE.md).** `v2.2.15` is the published hardening
-canary (tag `v2.2.15` = `515e8bfa`, release `498685274`, 22 assets, unsigned
-R1/D2, pointer `48730d3a814941aa5f06be563e7850f910a2f78bf08fb172e3bf83e8c561eafe`); the hub, 9VH and 84T run 2.2.15, the hostless cutover is live (vm2
-`role: node`, group `Local` 3/3), and acceptance is signed **accepted canary, PARTIAL / WAIVED**
-(`R-3` NOT RUN on 2026-12-20; the 2026-12-27 addendum records the re-scoped `R-3`/B1 entry
-`R3_STATUS`: PARTIAL and the hub rollback drill `ROLLBACK_STATUS`: PASS, not a
-new sign-off). Rollback assets are `2.2.14` (with 2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained);
-the 2.1.0 draft/tag is deleted and must not be published or deployed. No new release, tag,
-mirror/pointer move or deploy happens without the operator and the acceptance gates. Reusable
-release/current-state and evidence-retention helpers are in `tools/release/`; the 2.2.15 evidence
-package stays under `/mnt/build/lanes24/lf-evidence/2.2.15-hardening/`. Prior release records are in
+**Current release status is [RELEASE.md](RELEASE.md).** `v2.2.17` is the published patch
+canary (tag `v2.2.17` = `7b79afe6`, release `500453603`, 22 assets, E2a
+internal-trust signed, pointer `548c149121ea7d90072dd998b60012b75ae8d43d8743db35cf5a1d1ac8097b4f`); the hub, 9VH and 84T run 2.2.17, the
+hostless cutover is live (vm2 `role: node`, group `Local` 3/3), and acceptance is signed
+**accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20; the 2026-12-28 addendum
+records the 2.2.17 patch rerun `R-3`: PASS (direct target-authoritative audit merge; 14/14 checks; standard /api/group/audit fanout was partial for 84T: audit.read timed out at 1.5 s on its slow link, target rows read from 84T local audit) and the device rollback drill, not a new
+sign-off). Rollback assets are `2.2.16` (with 2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
+also retained); the 2.1.0 draft/tag is deleted and must not be published or deployed. No new
+release, tag, mirror/pointer move or deploy happens without the operator and the acceptance
+gates. Reusable release/current-state and evidence-retention helpers are in `tools/release/`;
+the 2.2.17 evidence package stays under `/home/zss/lf-evidence/2.2.17-release/`. Prior release records are in
+[docs/history/2026-12-27-v2.2.16-release.md](history/2026-12-27-v2.2.16-release.md),
+[docs/history/2026-12-27-v2.2.15-release.md](history/2026-12-27-v2.2.15-release.md),
 [docs/history/2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md) and
-[docs/history/2026-12-26-release-history.md](history/2026-12-26-release-history.md); the old 2.2.0
-runtime notes are in [docs/history/2026-12-26-prior-state.md](history/2026-12-26-prior-state.md).
+[docs/history/2026-12-26-release-history.md](history/2026-12-26-release-history.md).
 
 ## Local page access and browser gates
 
@@ -1042,8 +1044,8 @@ sign-in, operator token input, login route or session cookie. AI tokens (the ins
 local `/mcp`, a fleet token for group `/mcp/all`) are AI-client credentials and never grant page
 access or admin rights; group administration is per-device from the signed group state.
 
-`npm run gate:local` in `device/console-page/web` is the local-origin real-browser gate (7 legs in
-the 2.2.14 and 2.2.15 releases); CI's `console-web` job runs it after the page build. The current gate shape,
+`npm run gate:local` in `device/console-page/web` is the local-origin real-browser gate (8 legs
+since 2.2.16); CI's `console-web` job runs it after the page build. The current gate shape,
 evidence paths and the operator visual/a11y sign-off status (`R-6` NOT RUN) are owned by
 `AGENTS.md` and `PRODUCT.md`; the historical slice-2 page-access and gate details are in
 [docs/history/2026-12-26-prior-state.md](history/2026-12-26-prior-state.md).
@@ -1052,11 +1054,11 @@ evidence paths and the operator visual/a11y sign-off status (`R-6` NOT RUN) are 
 
 | Operation | Document |
 |---|---|
-| final UI/MCP design (contract home; D11 rewrite; shipped in the 2.2.1 canary and carried through 2.2.15), historical 2.2.1 closeout acceptance checklist | [design/2026-12-18-mcp-api.md](design/2026-12-18-mcp-api.md), [design/2026-12-19-final-ui-mcp-acceptance.md](design/2026-12-19-final-ui-mcp-acceptance.md) |
-| current state (2.2.15 release block), what landed, open defects, known limits, canary boundaries, next steps | [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) |
-| 2.2.15 hardening plan, acceptance addendum and external pilot kit | [design/2026-12-27-hardening-plan.md](design/2026-12-27-hardening-plan.md), [design/2026-12-27-acceptance-addendum.md](design/2026-12-27-acceptance-addendum.md), [PILOT.md](PILOT.md) |
+| final UI/MCP design (contract home; D11 rewrite; shipped in the 2.2.1 canary and carried through 2.2.17), historical 2.2.1 closeout acceptance checklist | [design/2026-12-18-mcp-api.md](design/2026-12-18-mcp-api.md), [design/2026-12-19-final-ui-mcp-acceptance.md](design/2026-12-19-final-ui-mcp-acceptance.md) |
+| current state (2.2.17 release block), what landed, open defects, known limits, canary boundaries, next steps | [design/2026-12-17-local-first-status.md](design/2026-12-17-local-first-status.md) |
+| hardening plan, acceptance addenda and external pilot kit | [design/2026-12-27-hardening-plan.md](design/2026-12-27-hardening-plan.md), [design/2026-12-27-acceptance-addendum.md](design/2026-12-27-acceptance-addendum.md), [design/2026-12-27-v2.2.16-acceptance-addendum.md](design/2026-12-27-v2.2.16-acceptance-addendum.md), [design/2026-12-28-acceptance-addendum.md](design/2026-12-28-acceptance-addendum.md), [PILOT.md](PILOT.md) |
 | the approved local-first page + group architecture; acceptance checklist | [design/2026-12-17-local-first-group-architecture.md](design/2026-12-17-local-first-group-architecture.md), [design/2026-12-17-local-first-acceptance.md](design/2026-12-17-local-first-acceptance.md) |
-| release status (2.2.15 current, rollback and acceptance boundary); prior release records | [RELEASE.md](RELEASE.md), [history/README.md](history/README.md) |
+| release status (2.2.17 current, rollback and acceptance boundary); prior release records | [RELEASE.md](RELEASE.md), [history/README.md](history/README.md) |
 | reusable release/current-state helpers and the evidence-retention rule | [../tools/release/README.md](../tools/release/README.md) |
 | MCP client contract and the door map | [CONNECT-MCP.md](CONNECT-MCP.md), [mcp-endpoint.md](mcp-endpoint.md) |
 | hostless migration/rollback/offline-anchor runbook and design-time acceptance checklist (cutover executed 2026-12-20; kept as the operator record) | [operations/hostless-migration-runbook.md](operations/hostless-migration-runbook.md), [design/2026-12-18-hostless-acceptance-checklist.md](design/2026-12-18-hostless-acceptance-checklist.md) |
@@ -1067,6 +1069,6 @@ evidence paths and the operator visual/a11y sign-off status (`R-6` NOT RUN) are 
 | build-host maintenance | [MAINTENANCE.md](MAINTENANCE.md) |
 | versioned wire shapes | [PROTOCOL-REFERENCE.md](PROTOCOL-REFERENCE.md) |
 | the product UX rules (design rules, page shape, visual tests) | [PRODUCT.md](PRODUCT.md), [AGENTS.md](../AGENTS.md) |
-| prior release and prior-state records (2.2.14 and earlier), 2.2.0 canary runtime notes | [history/README.md](history/README.md) |
+| prior release and prior-state records (2.2.16 and earlier), 2.2.0 canary runtime notes | [history/README.md](history/README.md) |
 | old designs, release notes, 2.1.0 release procedure and M6 deploy runbooks | git history only (removed in the 2026-12-17 cleanup) |
 | the documentation index and the current-versus-record rule | [README.md](README.md) |

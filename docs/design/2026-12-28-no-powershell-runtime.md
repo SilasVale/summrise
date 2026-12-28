@@ -1,6 +1,7 @@
 # PowerShell-free runtime and native Windows operations (v2.2.16)
 
-**Status:** v2.2.16 design and implementation record. The operator required (2026-12-28) that the
+**Status:** v2.2.16 design and implementation record, carried into v2.2.17. Phase 3 (the test-probe
+migration and legacy 9VH console-kit retirement) started in v2.2.17; see §9.10. The operator required (2026-12-28) that the
 Summrise product not depend on Windows' built-in PowerShell and that this design be part of
 v2.2.16; on the scope question the operator chose **B** — implement Phase 1 (product runtime) and
 Phase 2 (release/operator scripts) in v2.2.16 before publishing. **Both phases are implemented in

@@ -1,6 +1,8 @@
 # Legacy retirement and deprecation inventory (v2.2.16)
 
-**Status:** v2.2.16 workstream C2/C5. This release **does not** delete the retained hub-entry
+**Status:** v2.2.16 workstream C2/C5, carried into v2.2.17 (which retired the legacy 9VH console
+kit and its static guards; the remaining legacy hub-entry/approval-viewer surface below is
+unchanged). v2.2.16 **does not** delete the retained hub-entry
 runtime or the legacy approval viewer; the operator plan allows "remove or mark deprecated with
 owners and a date". This file is the inventory and the deprecation record. The v2.2.16 product
 path is the one local page (`#home` + `#settings/{access,update,devices,advanced}`) and the local /

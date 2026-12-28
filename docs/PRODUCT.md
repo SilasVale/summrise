@@ -10,22 +10,21 @@
 > and hostless group rules remain. The navigation shape is amended by
 > [design/2026-12-21-navigation-redesign.md](design/2026-12-21-navigation-redesign.md).
 >
-> **2026-12-27 v2.2.16 update — attribution/trust, one-task page, page access, device rollback.**
-> The local page is now one-task/one-thread with settings (AI 接入, 更新与回滚,
-> 设备与群组, 高级) and the existing read-only workbench behind 展开实时画面; access invites
-> are scoped, short-lived and revocable (text primary, QR optional; manual MCP fallback).
-> AI doors require client headers and a running task for work calls (hard contract:
-> **enforced (headers + task required; live A7 checks and the R-3 DSH run)**); audit rows attribute client and task/run/session ids. E2a is
-> **internal-trust signing only** (E2b public trust is OWNER/open; SmartScreen may still
-> warn without the root). Device rollback (`POST /api/local/update/rollback`) is intended to
-> restore the previous retained version; **in the shipped 2.2.16 the page action fails (known
-> defect: launcher --apply accepts only the release key while the 2.2.15 sidecar is
-> launcher-key signed)**; the launcher `--install-version ... --restart` path works on 9VH;
-> roll-forward re-runs the verified Setup. The 2.2.15
-> A1/A2/A3/D1-D4 rules stand: no approval control on the page, `approval_ui=0`, Ask fails
-> fast, stop/resume outside the workbench, no CUA, operator-only plugin mutations. R-3
-> 2.2.16 rerun: **PARTIAL**; the 2026-12-20 sign-off is unchanged (accepted canary,
-> PARTIAL / WAIVED); see [docs/RELEASE.md](RELEASE.md) and the 2026-12-27 addendum.
+> **2026-12-28 v2.2.17 patch update — rollback fixed, attribution gaps closed, Phase 3 started.**
+> On top of 2.2.16 (one-task/one-thread page with settings and the read-only workbench behind
+> 展开实时画面; client headers + running task before AI work; audit attribution of
+> client/task/run/session; scoped, short-lived, revocable page access invites; E2a
+> **internal-trust signing only**, E2b public trust OWNER/open), 2.2.17 fixes the device
+> rollback page action (`POST /api/local/update/rollback` now restores the previous retained
+> version and answers; roll-forward re-runs the verified Setup), keeps the last character of
+> the `summrise-ops` account name, attributes terminal audit rows to their terminal
+> `session_id`, and makes a policy change's token revocation explicit (`tokens_revoked`,
+> `revokes_fleet_tokens`, `warning`; re-issue tokens after a policy change) while keeping the
+> 2.2.15 A1/A2/A3/D1-D4 rules. Phase 3 starts: the lifecycle browser probe is native and the
+> legacy console kit is retired. The 2026-12-20 sign-off is unchanged (accepted canary,
+> PARTIAL / WAIVED); R-3 2.2.17 rerun: **PASS (direct target-authoritative audit merge; 14/14 checks; standard /api/group/audit fanout was partial for 84T: audit.read timed out at 1.5 s on its slow link, target rows read from 84T local audit)**; see [docs/RELEASE.md](RELEASE.md) and the
+> 2026-12-28 addendum.
+
 
 Prior release updates and prior-state records (2.2.13 and earlier) are kept in
 [docs/history/README.md](history/README.md); the 2026-12-21 navigation redesign and the

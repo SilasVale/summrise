@@ -6,6 +6,12 @@ release, not separate releases. One source CI, one installer CI, one rollout, on
 verification, one docs closeout. This file is the approved plan record; the UI/MCP design is
 [2026-12-28-one-task-one-thread.md](2026-12-28-one-task-one-thread.md).
 
+**Follow-up (2026-12-28):** v2.2.16 shipped as planned. A patch release, **v2.2.17**, then fixed
+the four defects recorded against 2.2.16 (device rollback page action, `summrise-ops` account-name
+truncation, R-3 terminal `session_id`, policy-fence token notice) and started the optional Phase 3
+cleanup. See [../RELEASE.md](../RELEASE.md) and the
+[2026-12-28 acceptance addendum](2026-12-28-acceptance-addendum.md).
+
 **Baseline:** `v2.2.15` is published, deployed (hub/9VH/84T) and closed out; all 2.2.15 gates,
 live verification, hub rollback drill and docs CI passed. The signed 2026-12-20 acceptance remains
 **accepted canary, PARTIAL / WAIVED**; the re-scoped R-3/B1 entry is **PARTIAL** (audit attribution

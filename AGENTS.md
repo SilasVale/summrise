@@ -21,29 +21,46 @@ tree; git history only). The build/run map is
 the rules that are not reliably discoverable from the tree, plus one-line pointers to the files that
 now own the rest.
 
-**CURRENT STATE (2026-12-27, after the v2.2.16 single release).** `v2.2.16` is the published
-release and live canary pointer (source `main` `ea62f4e7395986f9e2d8ea249b4a38b80ff4c8d7`, tag `v2.2.16`, release
-`499538954`, source CI `52103830780`, installer `52106622237`, 22 assets,
-E2a internal-trust signed; pointer `a4bcd60005148b670412f901983bbb5fcfa3dc4b4e9893a150096d99cf56fd1c`, previous `48730d3a814941aa5f06be563e7850f910a2f78bf08fb172e3bf83e8c561eafe`, rollback
-**`2.2.15`**, verify-release 67 PASS / 0 FAIL, VERDICT=PASS). **What ships:** R-3 attribution and the
-mandatory AI-client hard contract (client headers + `task.begin` before non-ambient work; audit
-`client_id`/`client_name`/`client_version`/`task_id`/`run_id`/`session_id`/`txn_id`;
-client-scoped task binding; hard contract: enforced (headers + task required; live A7 checks and the R-3 DSH run)); E2a internal-trust Authenticode
-signing (internal-trust signed (E2a): 7 payload files signed and verified in CI; root 6b67429e... installed on 9VH/84T; internal trust only, E2b public trust OWNER/open; **E2b public trust is OWNER/open**, SmartScreen may still warn); the
-one-task/one-thread page (one-task home + settings (AI 接入/更新与回滚/设备与群组/高级) + 展开实时画面 read-only overlay (2.2.14 workbench, no human controls)); page access (scoped, short-lived, revocable invite (code/QR; text primary) + AI client list + manual MCP fallback); device rollback
-(`POST /api/local/update/rollback`; FAIL (page action, known defect in 2.2.16): POST /api/local/update/rollback -> 502 rollback_failed "signature does not verify" (--apply release-key-only vs Setup/launcher-key 2.2.15 sidecar); launcher --install-version --restart diagnostic PASS on 9VH (84T NOT RUN)); legacy retirement
-(legacy public-console/hub-entry paths retired or deprecated with owners/dates; no login, operator token/cookie or public console origin; active surface = local page + MCP doors); isolation (browser-profile isolation + operator-only plugin installation (unsandboxed code warning); no third-party marketplace; member_page_destructive=false on Local, fleet tokens keep per-token consent). Hub on 2.2.16 `role: node`, oracle target
-`100.85.163.159:54051` -> `100.85.163.159:50305`, group `Local` 3/3; 9VH/84T on 2.2.16 with
-`<install>\data` preserved and `previous=2.2.15`; cleanup 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; page 200 and panel 2.2.16; receiver stopped and probe token revoked; no MCP target call after
-cleanup; pre-2.2.16 hub backup `/var/backups/summrise-pre-2.2.16-20261227T124539Z`; live verify LIVE_VERIFY PASS (exit 0): hub contract/A1/A2/A3/diagnostics/C2/cleanup; 9VH/84T page/C2/CP936/A4 denial/local A1/live follow; D2 both PASS; D2 9VH PASS (56 product-browser calls, 20.26 s, 3 screenshots),
-84T PASS (56 product-browser calls, 27.49 s, 3 screenshots); R-3 2.2.16 rerun **PARTIAL** (task-fe209fc2c119e368-8adb35-19; evidence /home/zss/lf-evidence/2.2.16-release/R-3-20261227);
-hub rollback PASS (2.2.16->2.2.15 1099 ms; 2.2.15->2.2.16 1079 ms; group 3/3; oracle 50305->50765->40589; 44.8 s); device rollback FAIL (page action, known defect in 2.2.16): POST /api/local/update/rollback -> 502 rollback_failed "signature does not verify" (--apply release-key-only vs Setup/launcher-key 2.2.15 sidecar); launcher --install-version --restart diagnostic PASS on 9VH (84T NOT RUN); docs closeout
-`the docs closeout commit on main after the release (commit id recorded in EVIDENCE.md §13)` (CI `recorded in the evidence root (docs-ci-run.json, docs-ci-jobs.json, EVIDENCE.md §13)`). Acceptance remains as signed on 2026-12-20: **accepted
-canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20); the 2026-12-27 addendum records the
-re-scoped R-3/rollback/E2a evidence and is not a new sign-off. `R-1` visual/serial, `R-5` scale,
-S5.2 pilot and B4 external pilot remain waived/pending; E2b public trust, E1 landing, E3 macOS
-and E4 cadence remain OWNER items (not claimed done). Evidence: `/home/zss/lf-evidence/2.2.16-release/`; gates: device tests
-19 crates: 4325 passed / 0 failed / 1 ignored (summrise-device 2521; summrise-ops 99), page typecheck; 213 files / 4929 passed, 2 expected fail; build; build-web.sh --check, desktop 251 passed / 0 failed, gate:local 8/8 legs passed (local, home, states, layout, access, update, devices, en).
+**CURRENT STATE (2026-12-28, after the v2.2.17 patch release).** `v2.2.17` is the
+published release and live canary pointer (source `main` `7b79afe64322b1986e9927a899e11f7b119a61ba`, tag `v2.2.17`, release
+`500453603`, source CI `52233650900`, installer `52237036402`, 22 assets,
+E2a internal-trust signed; pointer `548c149121ea7d90072dd998b60012b75ae8d43d8743db35cf5a1d1ac8097b4f`, previous `a4bcd60005148b670412f901983bbb5fcfa3dc4b4e9893a150096d99cf56fd1c`, rollback
+**`2.2.16`**, with 2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
+retained; verify-release 67 PASS / 0 FAIL, VERDICT=PASS). **Patch release on 2.2.16**, fixing four
+recorded defects — device rollback page action (`--install-version ... --restart`),
+`summrise-ops` account-name truncation, R-3 terminal rows carrying `session_id`, and the
+policy-fence token notice (`tokens_revoked`/`revokes_fleet_tokens`/`warning`; revocation
+semantics kept, tokens must be re-issued after a policy change) — and starting Phase 3
+(native lifecycle browser probe; legacy 9VH console kit retired). The 2.2.16 rules stand:
+client headers (`X-Summrise-Client-Id/Name/Version`) and `task.begin` required before
+non-ambient AI work; audit rows carry client identity, `task_id`/`run_id`/`session_id`/`txn_id`;
+one-task/settings/overlay page; scoped short-lived page access invites; E2a internal trust
+only (E2b public trust OWNER/open); operator-only plugin mutations; `member_page_destructive=false`
+on `Local`. Hub on 2.2.17 `role: node`, oracle target `100.85.163.159:40589` -> `100.85.163.159:51698`,
+group `Local` 3/3; 9VH/84T on 2.2.17, `previous=2.2.16`; backup `/var/backups/summrise-pre-2.2.17-20261228T064105Z`; cleanup: 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; page 200 and panel 2.2.17; receiver stopped and probe token revoked; no MCP target call after
+cleanup; live verify LIVE_VERIFY PASS (exit 0); D2: D2 both PASS; 9VH PASS (56 product-browser calls, 18.01 s, 3 screenshots); 84T PASS (56 product-browser calls, 123.2 s, 3 screenshots); device rollback drill:
+9VH and 84T PASS: official page rollback 2.2.17 -> 2.2.16 then roll-forward with the verified 2.2.17 Setup (9VH 45.6 s, 84T 95.0 s); data/ACL/keys preserved, E2a verified; R-3 2.2.17 rerun PASS (direct target-authoritative audit merge; 14/14 checks; standard /api/group/audit fanout was partial for 84T: audit.read timed out at 1.5 s on its slow link, target rows read from 84T local audit) (task `task-fe209fc2c119e368-80bd86-6`; evidence
+`/home/zss/lf-evidence/2.2.17-release/R-3-20261228`); docs closeout `the docs closeout commit on main after the release (commit id recorded in EVIDENCE.md §13)` (CI `recorded in the evidence root (docs-ci-run.json, docs-ci-jobs.json, EVIDENCE.md §13)`). Acceptance
+remains as signed on 2026-12-20: **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on
+2026-12-20); the [2026-12-28 acceptance addendum](docs/design/2026-12-28-acceptance-addendum.md)
+records the 2.2.17 rerun/rollback facts and is not a new sign-off. `R-1`, `R-5`, S5.2 and B4
+remain waived/pending; E2b public trust, E1 landing, E3 macOS and E4 cadence remain OWNER
+items (not claimed done). Evidence: `/home/zss/lf-evidence/2.2.17-release/`; gates: 97 test binaries, 4331 passed / 0 failed / 1 ignored (summrise-device 2438; summrise-ops 95); page typecheck;
+213 files / 4929 passed, 2 expected fail; build; build-web.sh --check; gate:local 8/8 legs passed (local, home, states, layout, access, update, devices, en).
+
+**2.2.17 PATCH AMENDMENT (2026-12-28; on the 2.2.16 single release).** The 2.2.16
+rules stand; this patch changes four behaviours: (1) the device rollback page action
+(`POST /api/local/update/rollback`, loopback + same-origin) now uses
+`--install-version ... --restart`, accepting the Setup-installed previous version's
+launcher-key sidecar, so the page drill back to 2.2.16 succeeds on 9VH and 84T; (2)
+`summrise-ops session user` and `proc list --owner` keep the account name's last character;
+(3) terminal audit rows (`terminal.write/read/close/...`) carry the terminal `session_id`;
+(4) a policy/epoch change still revokes existing fleet tokens and its responses now carry
+`tokens_revoked`, `revokes_fleet_tokens` and `warning`, with re-onboard guidance on the page
+and in the docs. Phase 3 cleanup started: the lifecycle browser probe is native
+(`summrise_ops::proc::processes()`) and the legacy 9VH console kit is retired (offline kit
+and git history are the record, not a current procedure). Installer CI PowerShell steps are
+CI infrastructure, unchanged.
 
 **2.2.16 ATTRIBUTION & TRUST / ONE-TASK PAGE AMENDMENT (2026-12-27; on the 2.2.15 hardening release).**
 The 2.2.15 A1/A2/A3/D1-D4 rules stand. **Hard contract:** AI doors `/mcp` and `/mcp/all` require

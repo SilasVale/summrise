@@ -93,25 +93,28 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 ::    A group's /mcp/all takes a fleet token and an explicit machine list.
 ```
 
-**Where it stands (2026-12-27).** The **hostless cutover was executed** on 2026-12-20: vm2
+**Where it stands (2026-12-28).** The **hostless cutover was executed** on 2026-12-20: vm2
 (`100.85.163.159`) is a hostless `role: node`, group `Local` 3/3; evidence in
-`/home/zss/lf-evidence/2.2.16-release/`. **2.2.16 is the published canary** (`v2.2.16`, source `main` `ea62f4e7`,
-release `499538954`): the single release carrying R-3 attribution and the mandatory AI
-client hard contract, E2a internal-trust signing, the one-task/settings/overlay page, page
-access invite code/QR, device rollback and the first retirement/isolation pass. Hub on 2.2.16
-`role: node`, oracle target `100.85.163.159:54051` -> `100.85.163.159:50305`, group 3/3; 9VH/84T on
-2.2.16 with `<install>\data` preserved and `previous=2.2.15`; rollback **2.2.15** with
-2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained. E2a is **internal trust only** (E2b public trust is OWNER/open;
-SmartScreen may still warn). R-3 2.2.16 rerun: **PARTIAL**; the signed 2026-12-20
-acceptance stays **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20); the
-[2026-12-27 acceptance addendum](docs/design/2026-12-27-v2.2.16-acceptance-addendum.md) records the re-scoped
-R-3/rollback/E2a evidence and is not a new sign-off.
+`/home/zss/lf-evidence/2.2.17-release/`. **2.2.17 is the published canary** (`v2.2.17`, source `main` `7b79afe6`, release
+`500453603`): a patch release on 2.2.16 fixing the device rollback page action, the
+`summrise-ops` account-name truncation, the R-3 terminal `session_id` attribution and the
+policy-fence token notice, and starting Phase 3 (native lifecycle probe; legacy console-kit
+retirement). Hub oracle target `100.85.163.159:40589` -> `100.85.163.159:51698`, group 3/3;
+9VH/84T on 2.2.17 with `<install>\data` preserved and `previous=2.2.16`; rollback **2.2.16**
+with 2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained.
+E2a is **internal trust only** (E2b public trust is OWNER/open; SmartScreen may still warn).
+R-3 2.2.17 rerun: **PASS (direct target-authoritative audit merge; 14/14 checks; standard /api/group/audit fanout was partial for 84T: audit.read timed out at 1.5 s on its slow link, target rows read from 84T local audit)**; the signed 2026-12-20 acceptance stays **accepted canary,
+PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20); the
+[2026-12-28 acceptance addendum](docs/design/2026-12-28-acceptance-addendum.md) records the
+rerun and rollback facts and is not a new sign-off.
+
 
 ## Docs
 
 - **[Quick start](docs/QUICKSTART.md)** — install, use alone or join a group, first call, first plugin.
 - **[Product](docs/PRODUCT.md)** — what it is, the Task/Call model, the AI-operations page and the design rules.
 - **[Hardening plan](docs/design/2026-12-27-hardening-plan.md)** — the 2026-12-27 hardening program (Phase 1 delivered in 2.2.15: break-glass, approval honesty, operator-only plugin mutations, F3 fix, rollback drill, docs split; Phase 2 items open).
+- **[Acceptance addendum (2026-12-28)](docs/design/2026-12-28-acceptance-addendum.md)** — the 2.2.17 patch closeout: four fixes, Phase 3 start, R-3 rerun and device rollback drill; it does not rewrite the 2026-12-20 operator sign-off.
 - **[Acceptance addendum (2026-12-27)](docs/design/2026-12-27-acceptance-addendum.md)** — the 2.2.15 closeout facts, the re-scoped `R-3`/B1 entry and the hub rollback drill; it does not rewrite the 2026-12-20 operator sign-off.
 - **[Pilot kit](docs/PILOT.md)** — the 30-minute external-operator pilot (OWNER B4) and the metrics it feeds.
 - **[Release tools](tools/release/README.md)** — reusable current-state renderer and evidence-retention helper.

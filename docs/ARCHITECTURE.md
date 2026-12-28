@@ -466,9 +466,9 @@ docs/              current truth + design records + index; see docs/README.md
 - [`design/2026-12-17-local-first-group-architecture.md`](design/2026-12-17-local-first-group-architecture.md) — local-first principles; fixed-host parts superseded by the 2026-12-18 design and page/visual shape amended by the final design.
 - [`design/2026-12-17-local-first-acceptance.md`](design/2026-12-17-local-first-acceptance.md) — the 2.2.0 acceptance checklist (historical); host-shaped rows are superseded by the hostless acceptance record and the 2026-12-20 accepted-canary record (the hostless cutover was executed that day).
 - [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) — final UI/MCP design (D11 rewrite); [`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md) — closeout final acceptance (local `PASS`/`PARTIAL`, `[R]` rows NOT RUN; overall PARTIAL / NOT RELEASABLE).
-- [`design/2026-12-17-local-first-status.md`](design/2026-12-17-local-first-status.md) — landed / retired / open / next, with the 2.2.15 release block.
+- [`design/2026-12-17-local-first-status.md`](design/2026-12-17-local-first-status.md) — landed / retired / open / next, with the 2.2.17 release block.
 - [`OPERATIONS.md`](OPERATIONS.md) — build, test, install, update, onboarding, audit, group and anchor custody, release records.
-- [`RELEASE.md`](RELEASE.md) — current release status: the 2.2.15 hardening canary, rollback assets, 2.2.0 history, 2.1.0 held/obsolete, tooling state.
+- [`RELEASE.md`](RELEASE.md) — current release status: the 2.2.17 patch release, rollback assets, 2.2.0 history, 2.1.0 held/obsolete, tooling state.
 - [`CONNECT-MCP.md`](CONNECT-MCP.md) and [`mcp-endpoint.md`](mcp-endpoint.md) — MCP client contract and door map.
 - [`PROTOCOL-REFERENCE.md`](PROTOCOL-REFERENCE.md) — versioned wire shapes; [`MAINTENANCE.md`](MAINTENANCE.md) — build-host maintenance; [`operations/`](operations/) — device browser and gate-memory runbooks.
 - [`../device/README.md`](../device/README.md) — the device runtime map, supervision, local page, group client, updates, keys and custody.
