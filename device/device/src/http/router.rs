@@ -274,6 +274,12 @@ pub(super) fn router_with_browser(
             "/api/local/operator/calls/:trace/cancel",
             post(operator::operator_cancel_call),
         )
+        // Clear ended release/acceptance probe tasks from this boot's retained task list (the
+        // tasks the page shows); operator work and running tasks are never touched.
+        .route(
+            "/api/local/operator/tasks/clear-tests",
+            post(operator::operator_clear_test_tasks),
+        )
         .route(
             "/api/local/operator/tasks/:id/takeover",
             post(operator::operator_takeover),

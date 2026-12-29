@@ -360,6 +360,32 @@ impl TxnRegistry {
         tasks
     }
 
+    /// Drop ended tasks named by `ids` from the in-memory task list and every task-side binding
+    /// (idempotency keys and session attribution). Running and handed-over tasks are never
+    /// removed, and unknown ids are ignored; returns the ids that were actually removed. The
+    /// task's transaction and the audit rows stay untouched: this only clears the page's retained
+    /// record list.
+    pub(crate) fn remove_ended_tasks(&self, ids: &[TaskId]) -> Vec<TaskId> {
+        let mut inner = self.lock();
+        let mut removed = Vec::new();
+        for id in ids {
+            let ended = inner
+                .tasks
+                .get(id)
+                .is_some_and(|task| task.state.is_ended());
+            if !ended {
+                continue;
+            }
+            inner.tasks.remove(id);
+            inner.ended_tasks.retain(|ended| ended != id);
+            inner.task_keys.retain(|_, key| &key.task_id != id);
+            inner.task_sessions.retain(|_, task| task != id);
+            inner.holder_tasks.retain(|_, task| task != id);
+            removed.push(id.clone());
+        }
+        removed
+    }
+
     /// The task a named terminal session belongs to, when it carries one.
     pub(crate) fn session_task(&self, session: &SessionRef) -> Option<TaskId> {
         self.lock().task_sessions.get(session).cloned()
@@ -1186,6 +1212,87 @@ mod tests {
                 .unwrap_err(),
             TaskError::Unknown
         );
+    }
+
+    #[test]
+    fn remove_ended_tasks_drops_only_the_named_ended_records() {
+        let reg = reg();
+        let h = Holder::install();
+        let running = begin(
+            &reg,
+            &h,
+            "Running",
+            None,
+            None,
+            TaskOrigin::Api,
+            None,
+            1_000,
+        )
+        .unwrap()
+        .task;
+        let ended = begin(
+            &reg,
+            &h,
+            "Ended",
+            None,
+            Some("key-ended"),
+            TaskOrigin::Api,
+            None,
+            1_100,
+        )
+        .unwrap()
+        .task;
+        reg.end_task(&ended.id, &h, TaskState::Completed, None, 1_200)
+            .unwrap();
+        let handed = begin(
+            &reg,
+            &h,
+            "Handed over",
+            None,
+            None,
+            TaskOrigin::Api,
+            None,
+            1_250,
+        )
+        .unwrap()
+        .task;
+        hand_over(&reg, &handed.id, &holder("caller-b"));
+
+        let removed = reg.remove_ended_tasks(&[
+            running.id.clone(),
+            ended.id.clone(),
+            handed.id.clone(),
+            TaskId::new("task-unknown"),
+        ]);
+        assert_eq!(removed, vec![ended.id.clone()]);
+        assert!(reg.task(&ended.id).is_none());
+        assert!(reg.task(&running.id).is_some());
+        assert!(reg.task(&handed.id).is_some());
+        assert_eq!(reg.tasks().len(), 2);
+
+        // The record's idempotency key goes with it: the same key opens a fresh task.
+        let again = begin(
+            &reg,
+            &h,
+            "Ended",
+            None,
+            Some("key-ended"),
+            TaskOrigin::Api,
+            None,
+            1_300,
+        )
+        .unwrap();
+        assert!(again.created);
+        assert_ne!(again.task.id, ended.id);
+
+        // A running task cannot be cleared; once ended it can.
+        reg.end_task(&running.id, &h, TaskState::Aborted, None, 1_400)
+            .unwrap();
+        assert_eq!(
+            reg.remove_ended_tasks(&[running.id.clone()]),
+            vec![running.id.clone()]
+        );
+        assert!(reg.task(&running.id).is_none());
     }
 
     /// H1: pause and handover are enforced by the store: AI holder gets `task_paused` /

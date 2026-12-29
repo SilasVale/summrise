@@ -483,6 +483,32 @@ struct EndBody {
     reason: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClearTestsBody {}
+
+/// `POST /api/local/operator/tasks/clear-tests {}`: remove ended release/acceptance probe tasks
+/// from this boot's retained task list (`operator.tasks_cleared` audit row). Running tasks and
+/// operator work are never touched. The page sends `{}`; extra fields are refused.
+pub(super) async fn operator_clear_test_tasks(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Some(refusal) = loopback_only(peer) {
+        return refusal;
+    }
+    let _body: ClearTestsBody = match parse_body(&body) {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    match app.server.operator_clear_test_tasks().await {
+        Ok(value) => json_response(StatusCode::OK, value),
+        Err(error) => operator_error(error),
+    }
+}
+
 /// `POST /api/local/operator/tasks/:id/end {outcome, reason?}`.
 pub(super) async fn operator_end(
     State(app): State<AppState>,

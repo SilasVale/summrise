@@ -541,6 +541,23 @@ impl RecentCalls {
         }
     }
 
+    /// Drop every recent card bound to one of `task_ids` (an operator-cleared ended task no longer
+    /// has a page record; its audit rows stay in the journal).
+    pub(crate) fn remove_tasks(&self, task_ids: &[TaskId]) {
+        if task_ids.is_empty() {
+            return;
+        }
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        inner.retain(|card| {
+            card.task_id
+                .as_ref()
+                .is_none_or(|task_id| !task_ids.contains(task_id))
+        });
+    }
+
     /// The most recent cards bound to `task_id`, newest first, at most `limit`.
     pub(crate) fn for_task(&self, task_id: &TaskId, limit: usize) -> Vec<CallCard> {
         let inner = self

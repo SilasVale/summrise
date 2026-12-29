@@ -2867,3 +2867,147 @@ async fn operator_stop_while_already_paused_still_cancels_in_flight_calls() {
     }
     assert!(drained, "the cancelled call left the in-flight table");
 }
+
+// ── Operator clear-tests: remove ended release/acceptance probes only ────────────────────────
+
+async fn clear_tests_begin(device: &Device, title: &str, client_name: Option<&str>) -> (Client, String) {
+    let mut client = Client::authorized(device).with_manual_task();
+    if let Some(name) = client_name {
+        client = client.with_header("X-Summrise-Client-Name", name);
+    }
+    client.initialize().await;
+    let begun = client
+        .call_raw("task.begin", json!({ "title": title }))
+        .await;
+    assert_eq!(begun["result"]["isError"], false, "{begun}");
+    let task_id = json_of(&begun)["task_id"]
+        .as_str()
+        .expect("task.begin answers the id")
+        .to_owned();
+    (client, task_id)
+}
+
+async fn clear_tests_end(client: &mut Client, task_id: &str) {
+    let ended = client
+        .call_raw(
+            "task.end",
+            json!({ "task_id": task_id, "outcome": "completed" }),
+        )
+        .await;
+    assert_eq!(ended["result"]["isError"], false, "{ended}");
+}
+
+#[tokio::test]
+async fn clear_tests_route_removes_only_ended_release_and_r3_probes() {
+    let device = start("op-clear-tests").await;
+    let base = device_base(&device);
+    let origin = device_origin(&device);
+
+    // Ended test tasks: a `Release …` title, an `R-3 … probe` title, and a release-probe client
+    // whose title does not look like a probe. The real ended task and the running Release task
+    // must survive a clear.
+    let (mut release_client, release_id) =
+        clear_tests_begin(&device, "Release probe 2.2.19", None).await;
+    clear_tests_end(&mut release_client, &release_id).await;
+    let (mut r3_client, r3_id) = clear_tests_begin(
+        &device,
+        "R-3 2026-12-29 real DSH attribution probe (2.2.19)",
+        None,
+    )
+    .await;
+    clear_tests_end(&mut r3_client, &r3_id).await;
+    let (mut attributed_client, attributed_id) = clear_tests_begin(
+        &device,
+        "Nightly verification",
+        Some("Summrise Release Probe 2.2.19"),
+    )
+    .await;
+    clear_tests_end(&mut attributed_client, &attributed_id).await;
+    let (mut real_client, real_id) = clear_tests_begin(&device, "TAPD 文档上传F盘", None).await;
+    clear_tests_end(&mut real_client, &real_id).await;
+    let (_running_client, running_id) =
+        clear_tests_begin(&device, "Release live probe 2.2.19", None).await;
+
+    // The route is loopback + same-origin and takes exactly `{}`.
+    let (status, refused) = http_post(
+        &format!("{base}/api/local/operator/tasks/clear-tests"),
+        &[],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, 403, "missing Origin refused: {refused}");
+    let (status, refused) = http_post(
+        &format!("{base}/api/local/operator/tasks/clear-tests"),
+        &[("origin", origin.as_str())],
+        &post_body(json!({ "all": true })),
+    )
+    .await;
+    assert_eq!(status, 400, "extra fields refused: {refused}");
+    let (status, _) = http_get(&format!("{base}/api/local/tasks?limit=64")).await;
+    assert_eq!(status, 200);
+
+    let (status, cleared) = http_post(
+        &format!("{base}/api/local/operator/tasks/clear-tests"),
+        &[("origin", origin.as_str())],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, 200, "clear-tests accepted: {cleared}");
+    assert_eq!(cleared["ok"], json!(true));
+    assert_eq!(cleared["cleared"], json!(3), "{cleared}");
+    assert_eq!(cleared["kept_running"], json!(1), "{cleared}");
+    let cleared_ids: Vec<&str> = cleared["task_ids"]
+        .as_array()
+        .expect("task_ids array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for id in [&release_id, &r3_id, &attributed_id] {
+        assert!(cleared_ids.contains(&id.as_str()), "cleared {id}: {cleared}");
+    }
+
+    // The page list keeps the real task and the running probe, dropping only the three ended
+    // probes; the task records themselves are gone from memory.
+    let (status, list) = http_get(&format!("{base}/api/local/tasks?limit=64")).await;
+    assert_eq!(status, 200, "{list}");
+    let listed: Vec<&str> = list["tasks"]
+        .as_array()
+        .expect("tasks array")
+        .iter()
+        .filter_map(|task| task["task_id"].as_str())
+        .collect();
+    for id in [&release_id, &r3_id, &attributed_id] {
+        assert!(!listed.contains(&id.as_str()), "cleared task {id} still listed: {list}");
+    }
+    assert!(listed.contains(&real_id.as_str()), "real task kept: {list}");
+    assert!(
+        listed.contains(&running_id.as_str()),
+        "running Release probe kept: {list}"
+    );
+
+    let rows = wait_audit_event(&device.config, "operator.tasks_cleared", 1).await;
+    assert_eq!(rows[0]["count"], json!(3), "{rows:?}");
+    assert_eq!(rows[0]["kept_running"], json!(1), "{rows:?}");
+    let audited: Vec<&str> = rows[0]["task_ids"]
+        .as_array()
+        .expect("audited task_ids")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for id in [&release_id, &r3_id, &attributed_id] {
+        assert!(audited.contains(&id.as_str()), "audited {id}: {rows:?}");
+    }
+
+    // A second clear is a no-op for the still-running probe and still audits the attempt.
+    let (status, again) = http_post(
+        &format!("{base}/api/local/operator/tasks/clear-tests"),
+        &[("origin", origin.as_str())],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["cleared"], json!(0), "{again}");
+    assert_eq!(again["kept_running"], json!(1), "{again}");
+    let rows = wait_audit_event(&device.config, "operator.tasks_cleared", 2).await;
+    assert_eq!(rows[1]["count"], json!(0), "{rows:?}");
+}
