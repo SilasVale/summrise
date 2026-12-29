@@ -1,11 +1,13 @@
 # Next-step work plan (2026-12-20)
 
-**Status (updated 2026-12-20 15:40 CST):** work plan requested by the operator on 2026-12-20;
-the next candidate was released as **`v2.2.3`** (`8bb34136`, release `489790859`, installer run
-`50592567070`) and rolled out to hub/9VH/84T. 2.2.2 was withdrawn after its real 9VH upgrade
-exposed the pointer-ACL regression (fixed and re-verified in 2.2.3; see `docs/RELEASE.md` and
-`/mnt/build/lanes24/lf-evidence/2.2.3-release/`). This remains a working record, not an
-acceptance record; acceptance stays **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN).
+**Status (historical working plan, 2026-12-20; updated 2026-12-29):** work plan requested by the
+operator on 2026-12-20; the next candidate was released as **`v2.2.3`** (`8bb34136`, release
+`489790859`, installer run `50592567070`) and rolled out to hub/9VH/84T. 2.2.2 was withdrawn
+after its real 9VH upgrade exposed the pointer-ACL regression (fixed and re-verified in 2.2.3;
+see `docs/RELEASE.md` and `/mnt/build/lanes24/lf-evidence/2.2.3-release/`). That release is
+historical: `v2.2.20` is the current release ([RELEASE.md](../RELEASE.md)) and acceptance is
+signed **accepted canary, PARTIAL / WAIVED** (2026-12-20; the 2.2.15–2.2.20 addenda record the
+later reruns, rollbacks and cleanup). This remains a working record, not an acceptance record.
 
 Evidence root for this plan:
 `/mnt/build/lanes24/lf-evidence/next-phase-20261220/`

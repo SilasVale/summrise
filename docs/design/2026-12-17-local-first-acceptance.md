@@ -1,12 +1,13 @@
 # Local-first page and self-hosted group: 2.2.0 acceptance checklist
 
-> **Status note (2026-12-19):** this is a pre-release/candidate-time design record. The operator-directed 2.2.1 canary (see [RELEASE.md](../RELEASE.md)) shipped final code `211a5973` / `339c84de`; the hostless cutover (R-2/S5) was not executed; acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN).
-
-> **2026-12-18 hostless candidate:** this is the 2.2.0 host-based canary checklist. The approved
-> hostless replacement has its own draft checklist,
-> [`2026-12-18-hostless-acceptance-checklist.md`](2026-12-18-hostless-acceptance-checklist.md), and
-> the candidate is on branch `mcp-ux` under review (not released; status doc §2.2.3, `docs/RELEASE.md`).
-> The 2.2.0 canary remains the only published release; rows below still describe the 2.2.0 state.
+> **Status note (updated 2026-12-29, v2.2.20):** this is the historical 2.2.0 host-based
+> acceptance checklist (2026-12-17), kept as a dated design/verification record; no row here is a
+> current gate. The hostless cutover was executed on 2026-12-20 (vm2 hub `role: node`, group
+> `Local` 3/3), and the 2026-12-20 acceptance is signed **accepted canary, PARTIAL / WAIVED**
+> (`R-3` NOT RUN on 2026-12-20); `v2.2.20` is the current release ([RELEASE.md](../RELEASE.md))
+> and the 2.2.15–2.2.20 acceptance addenda record the later reruns, rollbacks and cleanup. The
+> 2026-12-19 status note and the 2026-12-18 candidate paragraph below record that date's state;
+> where they say a candidate is unreleased or the cutover has not executed, they are superseded.
 
 **Status (at writing, 2026-12-17 evening CST; updated 2026-12-18 after slice 2 landed):**
 acceptance plan for the **2.2.0** canary; **not executed yet**. `main` carries **slice 1** (local-first

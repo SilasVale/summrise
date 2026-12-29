@@ -1,6 +1,11 @@
 # Navigation redesign: four labelled destinations and inline pages (2026-12-21)
 
-> **Status: implemented and released in v2.2.8 (2026-12-22); carried through v2.2.14 (read-only desktop workbench) and v2.2.15 (hardening).** The navigation redesign landed on
+> **Status: historical navigation record — implemented and released in v2.2.8 (2026-12-22),
+> carried through v2.2.15 (hardening), and its page shape was superseded by the v2.2.18
+> foolproof pages ([2026-12-28-foolproof-pages.md](2026-12-28-foolproof-pages.md)). The current
+> page is the two-rail 工作台 / 设置 one-task page (the four-destination rail and inline
+> 本机/群组/接入与策略 pages below are the v2.2.8–2.2.15 page); the current release is v2.2.20
+> ([RELEASE.md](../RELEASE.md)) and current page truth is [PRODUCT.md](../PRODUCT.md).** The navigation redesign landed on
 > `main` at feature commit `95336984` (2026-12-21) with the labelled rail and inline pages. The
 > 2.2.8 page-design completion rebuilt the page bodies the redesign had only reused: 本机 · 工具/机器,
 > 群组 · 总览/机器/活动, 接入与策略 and the local-tools drawer, and closed the design audit's P0/P1

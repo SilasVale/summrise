@@ -1,19 +1,19 @@
 # Local-first page and self-hosted group: the operator-approved architecture
 
-> **Status note (2026-12-19):** this is a pre-release/candidate-time design record. The operator-directed 2.2.1 canary (see [RELEASE.md](../RELEASE.md)) shipped final code `211a5973` / `339c84de`; the hostless cutover (R-2/S5) was not executed; acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN).
+> **Status note (updated 2026-12-29, v2.2.20):** this is a dated design record (operator-approved
+> 2026-12-17). Its local-first / no-login / private-group principles remain. Its fixed-host parts
+> were superseded by the 2026-12-18 hostless architecture (merged at `5ef77ce9`; cutover executed
+> 2026-12-20; vm2 hub `role: node`, group `Local` 3/3) and its page/visual shape was amended by
+> the 2.2.14–2.2.18 page designs: the current page is the one-task page in
+> [2026-12-28-foolproof-pages.md](2026-12-28-foolproof-pages.md) (the 2.2.14 desktop workbench is
+> retained only under 高级 → 旧版桌面视图（调试）). `v2.2.20` is the current release
+> ([RELEASE.md](../RELEASE.md)); acceptance remains **accepted canary, PARTIAL / WAIVED** (signed
+> 2026-12-20; `R-3` NOT RUN on 2026-12-20; the 2.2.15–2.2.20 acceptance addenda record the later
+> reruns, rollbacks and cleanup). The 2026-12-19 status banners and state sentences below are that
+> date's record; where they say a direction is "in progress", a candidate is unreleased or the
+> cutover has not executed, they are superseded by this note.
 
-> **Status banner (2026-12-19).** This record's local-first and no-login principles remain. Its
-> fixed-host parts are superseded by the 2026-12-18 hostless architecture (candidate merged to
-> `main` at `5ef77ce9`; not released). Its page and visual shape are amended/superseded by the
-> final MCP/UI design [2026-12-18-mcp-api.md](2026-12-18-mcp-api.md) (rewritten 2026-12-19 under
-> operator D11) and the final page design (`.../final-ui-mcp/design/page.md`, DECISIONS D1/D3):
-> the Option D Chinese AI-operations workbench adds the topbar Task/status/pause and the AI-ops
-> sidebar + stage, makes ink the functional accent and reserves orange for brand and confirmation,
-> and keeps the one-page/no-login/local-first rules. The final direction is **in progress on
-> branch `final-ui-mcp`** at final code `211a5973` (candidate `d4eef5d6` (clippy-clean lint-only; functional code `211a5973`); local fast-forward merged; not pushed/tagged/released, not verified as a release; acceptance rows carry verdicts); history below
-> is not rewritten.
-
-**Status:** operator-approved direction (2026-12-17). Supersedes the earlier hub-entry/public-console
+**Approval status (2026-12-17):** operator-approved direction. Supersedes the earlier hub-entry/public-console
 operator-surface design record (kept in git history). Slice 1 (local page, local MCP, desktop
 shell, light brand, landing, static gates) is committed on `main` as `d86a90e8` and the landing is
 live (`0d46451d…`); the group backend is preserved WIP on `wip/lf-snapshot-20261217` — see

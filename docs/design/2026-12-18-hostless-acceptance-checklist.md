@@ -1,23 +1,24 @@
 # Hostless candidate acceptance checklist (2026-12-18)
 
-> **Status note (updated 2026-12-27, after the v2.2.15 closeout):** this is a pre-release/candidate-time
-> design record. The hostless cutover (R-2/S5) was executed on 2026-12-20; `v2.2.15` (source
-> `515e8bfa`, release `498685274`, installer `51980755738`) is the current
-> canary release on hub/9VH/84T, and the acceptance execution for `R-1`..`R-6` is recorded in
-> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`: operator sign-off 19:20 CST
-> **accepted as canary, PARTIAL / WAIVED, not a full PASS** (R-3 NOT RUN; S5.2 pilot and R-5
-> scale waived; R-1 visual/serial waived; F3 open follow-up; topology residual + lossy option-b
-> 2.2.3-only rollback accepted). **S5.8 was not met** (oracle STUN + vm2 broker/relay remain;
-> 84T broker retired). The 2026-12-27 addendum records the 2.2.15 closeout, the re-scoped `R-3`/B1
-> entry (`R3_STATUS`: PARTIAL) and the hub rollback drill (`ROLLBACK_STATUS`: PASS); the
-> signed 2026-12-20 verdict is unchanged. The rows below remain the design-time checklist; see
-> [RELEASE.md](../RELEASE.md).
+> **Status note (updated 2026-12-29, v2.2.20):** this is the design-time hostless candidate
+> acceptance checklist (2026-12-18), kept as the gate map (M1–M8, S5.1–S5.9, O8/O9/O10); no row
+> here is a current gate. The hostless cutover (R-2/S5) was executed on 2026-12-20 (vm2 hub
+> `role: node`, group `Local` 3/3); `v2.2.20` is the current release
+> ([RELEASE.md](../RELEASE.md)). The 2026-12-20 acceptance execution and operator sign-off remain
+> **accepted canary, PARTIAL / WAIVED, not a full PASS** (signed 19:20 CST; `R-3` NOT RUN; S5.2
+> pilot and R-5 scale waived; R-1 visual/serial waived; F3 open follow-up; topology residual +
+> lossy option-b rollback accepted) — see
+> `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`. **S5.8 was not met** (oracle
+> STUN + vm2 broker/relay remain; 84T broker retired). The 2.2.15–2.2.20 acceptance addenda record
+> the later reruns, rollbacks and cleanup; the signed 2026-12-20 verdict is unchanged. The rows
+> below remain the design-time checklist.
 
-Status: **design-time checklist; the hostless cutover was executed on 2026-12-20 and the
-2026-12-20 acceptance is signed accepted canary, PARTIAL / WAIVED (`R-3` NOT RUN on 2026-12-20).** This checklist supersedes the host-shaped acceptance rows for the hostless
+Status (at writing, 2026-12-18): **design-time checklist; the hostless cutover was executed on
+2026-12-20 and the 2026-12-20 acceptance is signed accepted canary, PARTIAL / WAIVED (`R-3` NOT
+RUN on 2026-12-20).** This checklist supersedes the host-shaped acceptance rows for the hostless
 candidate and complements `docs/design/2026-12-18-hostless-group-architecture.md` §12. The 2.2.0
-canary survives untouched (`v2.2.0` = `b4bf79e1`, mirror/pointer unchanged) until the operator
-signs off this candidate.
+canary was then the only released canary; the hostless replacement has since shipped and the
+cutover executed (2026-12-20), as recorded in the status note above.
 
 The top-priority user-facing requirement is **MCP reliability and usability** (the 2026-12-18
 84T/work incident: `2.2.1-mcp-ux/vm2-route-lookup-incident.md`, `84t-log-analysis.md`,

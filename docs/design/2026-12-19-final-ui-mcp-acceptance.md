@@ -7,7 +7,8 @@
 > R-1 visual/serial waived; F3 known issue; topology/rollback residuals accepted). That record
 > is `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md` and
 > `docs/RELEASE.md`; it does not re-verify or convert the 2026-12-19 rows below. A later
-> candidate shipped in 2.2.2→2.2.3→2.2.4 (2.2.2 withdrawn; 2.2.4 current, rollback 2.2.3).
+> candidate shipped in 2.2.2→2.2.3→2.2.4 (2.2.2 withdrawn); releases through **v2.2.20** have
+> since shipped (current `v2.2.20`, rollback 2.2.19 — see [RELEASE.md](../RELEASE.md)).
 
 **Status: CLOSEOUT — verification record; overall PARTIAL / NOT RELEASABLE.** The final UI/MCP
 code is on `main` (`211a5973`; candidate HEAD `d4eef5d6` — workspace clippy-clean, lint-only;

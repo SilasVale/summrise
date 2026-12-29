@@ -1,8 +1,17 @@
 # Hostless (decentralized) group architecture — approved design (2026-12-18)
 
-> **Status note (updated 2026-12-20):** this is a pre-release/candidate-time design record. The hostless cutover (R-2/S5) was executed on 2026-12-20 (vm2 hostless hub `role: node`, group `Local` 3/3 online); `v2.2.3` (source `8bb34136`) is the current canary release and installed on hub/9VH/84T (2.2.2 withdrawn; 2.2.1 rollback). Acceptance remains **PARTIAL / NOT RELEASABLE** (`R-1`..`R-6` NOT RUN). Later banners below describing the candidate as unreleased or the cutover as not executed are the 2026-12-19 record; see [RELEASE.md](../RELEASE.md).
+> **Status note (updated 2026-12-29, v2.2.20):** this is the operator-approved hostless group
+> architecture (2026-12-18) and remains the group base. It was implemented (Slices 1–5 plus
+> M1–M8/O8/O9/O10), merged to `main` at `5ef77ce9`, shipped in the 2.2.1 canary, and the hostless
+> cutover (R-2/S5) was executed on 2026-12-20 (vm2 hub `role: node`, group `Local` 3/3 online); it
+> is carried through `v2.2.20`, the current release ([RELEASE.md](../RELEASE.md)). Acceptance
+> remains **accepted canary, PARTIAL / WAIVED** (signed 2026-12-20; `R-3` NOT RUN on 2026-12-20;
+> the 2.2.15–2.2.20 acceptance addenda record the later reruns, rollbacks and cleanup). The
+> status banners and state sentences below dated 2026-12-18/19/20 are the design record of that
+> time, not current state; where they say a candidate is unreleased or the cutover was not
+> executed, they describe the date written.
 
-> **Status banner (2026-12-19).** This approved architecture remains the group base: the candidate
+> **Historical status banner (2026-12-19).** This approved architecture remains the group base: the candidate
 > (Slices 1–5 plus M1–M8/O8/O9/O10) was merged into `main` at `5ef77ce9` (local merge; not pushed,
 > not released or deployed). The **final UI/MCP direction** (Task API, lean profiles, approvals,
 > read-only observation, pause/takeover/handover, events/connections first-class with no polling,
@@ -13,9 +22,10 @@
 > `NOT RUN — verification pending`). No group-state migration is added unless approval policy is
 > made signed state (decision R2). Nothing below is rewritten; `v2.2.0` is untouched.
 
-**Status: APPROVED for implementation by the operator on 2026-12-18** (after two independent
-reviews and two narrow re-check rounds reporting no remaining approval blockers). Implementation
-is in progress starting with Slice 1; **not yet implemented or validated**. The operator
+**Approval status (2026-12-18): APPROVED for implementation by the operator on 2026-12-18**
+(after two independent reviews and two narrow re-check rounds reporting no remaining approval
+blockers). Implementation started with Slice 1 and is complete since the 2.2.1 canary (see the
+status note at the top). The operator
 confirmed all 13 decisions in §13. This record supersedes the fixed "one group host" parts of
 [2026-12-17-local-first-group-architecture.md](2026-12-17-local-first-group-architecture.md)
 as the design for the post-2.2.0 hostless candidate; the shipped 2.2.0 runtime, its published
