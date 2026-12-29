@@ -52,6 +52,7 @@ mod finish;
 mod invoke;
 mod media;
 mod operator;
+mod operator_clear;
 mod operator_stop;
 mod operator_surface;
 mod refusal;
