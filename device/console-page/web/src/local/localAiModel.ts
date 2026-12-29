@@ -1792,6 +1792,27 @@ export function aiMergeTaskList(state: AiState, tasks: readonly AiTask[]): AiSta
 }
 
 /**
+ * Remove tasks by id (after `clear-tests` removed ended probe tasks on the device) and recompute
+ * the newest-first order. Unknown ids and an empty list are a no-op; other tasks, approvals and
+ * operator state stay untouched so a refresh cannot resurrect a removed row from local state.
+ */
+export function aiRemoveTasks(state: AiState, ids: readonly string[]): AiState {
+  if (ids.length === 0) return state;
+  const remove = new Set(ids);
+  const tasks: Record<string, AiTask> = {};
+  let changed = false;
+  for (const [id, task] of Object.entries(state.tasks)) {
+    if (remove.has(id)) {
+      changed = true;
+      continue;
+    }
+    tasks[id] = task;
+  }
+  if (!changed) return state;
+  return { ...state, tasks, taskOrder: recomputeOrder(tasks), revision: state.revision + 1 };
+}
+
+/**
  * A task read carries the durable call/session fields but not the transient journal links that
  * attribute a run (`call.finished`'s `run_id`, `task.session`'s `call`). Keep those links on the
  * matching rows so a refresh or selection read cannot split one run back into a call and a run.

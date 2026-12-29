@@ -11,6 +11,7 @@
 import type { FetchLike } from "../localApi";
 import {
   aiClampText,
+  aiTaskIdOf,
   parseAiApprovalList,
   parseAiApprovalPolicy,
   parseAiApprovalsRead,
@@ -438,6 +439,48 @@ export async function endTask(
       reason: value.reason !== undefined ? aiClampText(value.reason, 200) || null : trimmed === "" ? null : trimmed
     }
   };
+}
+
+export type AiClearTestTasksResult = {
+  /** Tasks actually removed by the device. */
+  cleared: number;
+  taskIds: string[];
+  /** Running probes the device counted and deliberately kept. */
+  keptRunning: number;
+  atMs: number | null;
+};
+
+/**
+ * `POST /api/local/operator/tasks/clear-tests {}`: clear ended release/acceptance probe tasks
+ * (and only those; the device keeps running probes and all real records). A 200 must carry
+ * `ok: true` and the `task_ids` it removed, otherwise the page treats it as malformed and shows
+ * an error instead of guessing what disappeared.
+ */
+export async function clearTestTasks(fetchFn: FetchLike = defaultFetch): Promise<AiResult<AiClearTestTasksResult>> {
+  const answer = await aiRequest("POST", "/api/local/operator/tasks/clear-tests", {}, fetchFn, AI_ACTION_TIMEOUT_MS);
+  if (answer.kind !== "ok") return answer;
+  const value = answer.value;
+  if (!isRecord(value) || value.ok !== true || !Array.isArray(value.task_ids)) {
+    return { kind: "failed", code: "http_error", status: answer.status, reason: "malformed clear-tests response", retryAfterMs: null, serverCode: null };
+  }
+  const taskIds: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of value.task_ids) {
+    const id = aiTaskIdOf(raw);
+    if (id === "" || seen.has(id)) continue;
+    seen.add(id);
+    taskIds.push(id);
+  }
+  const cleared =
+    typeof value.cleared === "number" && Number.isFinite(value.cleared) && value.cleared >= 0
+      ? Math.floor(value.cleared)
+      : taskIds.length;
+  const keptRunning =
+    typeof value.kept_running === "number" && Number.isFinite(value.kept_running) && value.kept_running >= 0
+      ? Math.floor(value.kept_running)
+      : 0;
+  const atMs = typeof value.at_ms === "number" && Number.isFinite(value.at_ms) ? value.at_ms : null;
+  return { kind: "ok", value: { cleared, taskIds, keptRunning, atMs } };
 }
 
 /** Parse a list of approvals from an arbitrary read (used by tests/consumers). */

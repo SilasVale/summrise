@@ -17,6 +17,7 @@ import {
   aiFollowTarget,
   aiLiveStatus,
   aiLocalToolOf,
+  aiMergeApprovals,
   aiMergeOperator,
   aiMergeTaskList,
   aiMergeTaskRead,
@@ -26,6 +27,7 @@ import {
   aiPendingApprovals,
   aiRecentTasks,
   aiReconnectDelay,
+  aiRemoveTasks,
   aiTaskSessionQuota,
   aiTaskView,
   aiTaskWindows,
@@ -34,6 +36,7 @@ import {
   aiWindowScreenView,
   aiWindowTab,
   emptyAiState,
+  parseAiApproval,
   parseAiApprovalPolicy,
   parseAiApprovalsRead,
   parseAiCall,
@@ -1074,5 +1077,33 @@ describe("C2 summary extras (failures / lastTool / activeCall)", () => {
     expect(state.tasks["task-e"]!.failures).toBe(2);
     expect(state.tasks["task-e"]!.lastTool).toBe("runs.exec");
     expect(state.tasks["task-e"]!.activeCall).toBeNull();
+  });
+
+  it("removes cleared tasks, recomputes newest-first order and leaves approvals/operator state alone", () => {
+    let state = aiMergeTaskList(emptyAiState(), [
+      parseAiTask({ task_id: "task-a", title: "A", state: "completed", updated_at_ms: 1_000 })!,
+      parseAiTask({ task_id: "task-b", title: "B", state: "running", updated_at_ms: 3_000 })!,
+      parseAiTask({ task_id: "task-c", title: "C", state: "completed", updated_at_ms: 2_000 })!
+    ]);
+    state = aiMergeApprovals(state, [parseAiApproval({ approval_id: "apr-1", state: "allowed_once", task_id: "task-a" })!]);
+    state = { ...state, operatorPaused: true, pausedTasks: { "task-b": 5 } };
+    const revision = state.revision;
+
+    const removed = aiRemoveTasks(state, ["task-a", "missing"]);
+    expect(Object.keys(removed.tasks).sort()).toEqual(["task-b", "task-c"]);
+    expect(removed.taskOrder).toEqual(["task-b", "task-c"]);
+    expect(removed.revision).toBe(revision + 1);
+    expect(removed.approvals).toBe(state.approvals);
+    expect(removed.operatorPaused).toBe(true);
+    expect(removed.pausedTasks).toBe(state.pausedTasks);
+
+    // Unknown ids and an empty id list are no-ops (same state object, no revision bump).
+    expect(aiRemoveTasks(removed, [])).toBe(removed);
+    expect(aiRemoveTasks(removed, ["missing"])).toBe(removed);
+
+    // Removing the newest task recomputes the order from the remaining records.
+    const withoutNewest = aiRemoveTasks(removed, ["task-b"]);
+    expect(withoutNewest.taskOrder).toEqual(["task-c"]);
+    expect(withoutNewest.tasks["task-b"]).toBeUndefined();
   });
 });

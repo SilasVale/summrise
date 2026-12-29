@@ -164,7 +164,7 @@
   font-size: 11px;
 }
 
-/* ── home: recent tasks (280px) + one read-only thread (max 900px) ────────────────────────── */
+/* ── home: recent tasks (280px) + one read-only thread (max 1080px) ───────────────────────── */
 .app main.dh-home {
   grid-area: auto;
   grid-column: 2;
@@ -306,6 +306,49 @@
   line-height: 1.65;
   color: #6a6d76;
 }
+.dh-tasks-clear {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 0 2px 8px;
+  min-width: 0;
+}
+.app button.dh-clear-tests {
+  appearance: none;
+  border: 1px solid #e2e4e9;
+  background: #fff;
+  color: #4f5360;
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.app button.dh-clear-tests:hover {
+  color: #121318;
+  border-color: #c4c6ce;
+  background: #fafafb;
+}
+.app button.dh-clear-tests:focus-visible {
+  outline: 2px solid #121318;
+  outline-offset: 1px;
+}
+.app button.dh-clear-tests:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.dh-clear-error {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #8f2a20;
+  overflow-wrap: anywhere;
+}
 .dh-thread-wrap {
   min-width: 0;
   min-height: 0;
@@ -325,7 +368,7 @@
   border: 2px solid #fff;
 }
 .dh-thread {
-  max-width: 900px;
+  max-width: 1080px;
   margin: 0 auto;
   padding-bottom: 0;
   min-width: 0;
@@ -345,6 +388,9 @@
   color: #5c606b;
 }
 .dh-others {
+  appearance: none;
+  font-family: inherit;
+  line-height: 1.4;
   font-size: 11.5px;
   font-weight: 600;
   color: #5f6066;
@@ -353,6 +399,16 @@
   border-radius: 999px;
   padding: 4px 10px;
   white-space: nowrap;
+  cursor: pointer;
+}
+.app button.dh-others:hover {
+  color: #121318;
+  border-color: #c4c6ce;
+  background: #f5f6f8;
+}
+.app button.dh-others:focus-visible {
+  outline: 2px solid #121318;
+  outline-offset: 2px;
 }
 .dh-title-row {
   display: flex;
@@ -841,11 +897,6 @@
   position: sticky;
   bottom: 0;
   background: #fff;
-}
-.dh-foot-note {
-  margin-left: auto;
-  font-size: 11px;
-  color: #6a6d76;
 }
 .app button.dh-btn,
 .dh-btn {

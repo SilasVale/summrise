@@ -17,9 +17,10 @@ import type { AiTask, AiTaskView } from "./localAiModel";
 import type { ObserveState } from "./observeState";
 import { DLiveDisplay } from "./DLiveDisplay";
 import {
+  endedTestTaskCount,
   formatClock,
   formatDuration,
-  otherRunningCount,
+  otherRunningTasks,
   recentTaskMeta,
   taskOriginLabel,
   taskStateLabel,
@@ -43,6 +44,12 @@ export type DHomeProps = {
   onOpenAccess: () => void;
   /** Open the local tools drawer (this machine's Terminal/Files/Runs/Screen). */
   onOpenTools: () => void;
+  /** Clear ended release/acceptance probe tasks on this machine (never shown on a remote target). */
+  onClearTestTasks?: () => void;
+  /** True while the clear request is in flight (the action stays disabled and says so). */
+  clearTestBusy?: boolean;
+  /** Plain small failure line for the clear action; null/empty when there is nothing to say. */
+  clearTestError?: string | null;
 };
 
 const DONE_MARK = "✓";
@@ -140,7 +147,11 @@ export function DHome(props: DHomeProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [imageOpen]);
 
-  const others = otherRunningCount(tasks, selectedTask?.id ?? null);
+  const otherTasks = otherRunningTasks(tasks, selectedTask?.id ?? null);
+  const others = otherTasks.length;
+  const clearable = endedTestTaskCount(tasks);
+  const clearBusy = props.clearTestBusy === true;
+  const clearError = props.clearTestError ?? "";
   const paused = props.operatorPaused || (selectedTask !== null && selectedTask.paused);
   const history = selectedTask !== null && selectedTask.state !== "running" && selectedTask.state !== "handed_over";
   const entries = threadEntries({ task: selectedTask, view: selectedView, observation });
@@ -153,6 +164,32 @@ export function DHome(props: DHomeProps) {
         <span>{tr("任务", "Tasks")}</span>
         <span className="n">{tr(`${tasks.length} 条`, `${tasks.length} total`)}</span>
       </div>
+      {!remote && (clearable > 0 || clearError !== "") && (
+        <div className="dh-tasks-clear">
+          {clearable > 0 && (
+            <button
+              type="button"
+              className="dh-clear-tests"
+              data-lf-clear-test-tasks="true"
+              disabled={clearBusy}
+              title={tr(
+                "只清除已结束的发布测试任务；不会中断正在运行的任务，也不会删除真实记录。",
+                "Removes only ended release test tasks; it never interrupts running tasks or removes real records."
+              )}
+              onClick={() => props.onClearTestTasks?.()}
+            >
+              {clearBusy
+                ? tr("正在清除…", "Clearing…")
+                : tr(`清除测试任务 (${clearable})`, `Clear test tasks (${clearable})`)}
+            </button>
+          )}
+          {clearError !== "" && (
+            <p className="dh-clear-error" role="status">
+              {clearError}
+            </p>
+          )}
+        </div>
+      )}
       {tasks.length === 0 ? (
         <p className="dh-tasks-empty" data-lf-recent-empty="true">
           {tr("还没有任务。连接 AI 后，它做的事会显示在这里。", "No tasks yet. Connect an AI and the work it does will appear here.")}
@@ -185,9 +222,7 @@ export function DHome(props: DHomeProps) {
         </ul>
       )}
       <p className="dh-tasks-foot">
-        {tr("这里只读显示 AI 做了什么。", "This page only shows what the AI did.")}
-        <br />
-        {tr("点一条任务可以回看记录。", "Pick a task to review its record.")}
+        {tr("点一条任务回看记录。", "Pick a task to review its record.")}
       </p>
     </aside>
   );
@@ -277,14 +312,21 @@ export function DHome(props: DHomeProps) {
         >
           <div className="dh-thread-top">
             <p className="dh-eyebrow" data-lf-thread-eyebrow="true">
-              {history
-                ? tr("历史任务 · 只读", "Past task · Read-only record")
-                : tr("AI 任务 · 只读记录", "AI task · Read-only record")}
+              {history ? tr("历史任务", "Past task") : tr("AI 任务", "AI task")}
             </p>
             {others > 0 && (
-              <span className="dh-others" data-lf-home-others={String(others)}>
+              <button
+                type="button"
+                className="dh-others"
+                data-lf-home-others={String(others)}
+                title={tr("查看另一个正在运行的任务", "View another running task")}
+                onClick={() => {
+                  const next = otherTasks[0];
+                  if (next !== undefined) props.onSelectTask(next.id);
+                }}
+              >
                 {tr(`另外 ${others} 个任务在运行`, `${others} other ${others === 1 ? "task" : "tasks"} running`)}
-              </span>
+              </button>
             )}
           </div>
           <div className="dh-title-row">
@@ -324,8 +366,8 @@ export function DHome(props: DHomeProps) {
                   "This task is on another computer in the group; it is read-only here. To stop or resume the AI, use the desktop tray on that computer."
                 )
               : tr(
-                  "这里只读查看 AI 做了什么；要继续对话请到 DSH。停止 AI：桌面托盘 Stop AI Work。",
-                  "Read-only view of what the AI did; continue the conversation in DSH. Stop the AI from the desktop tray with Stop AI Work."
+                  "只读查看；继续对话请到 DSH。停止 AI：桌面托盘 Stop AI Work。",
+                  "Read-only; continue in DSH. To stop the AI: desktop tray Stop AI Work."
                 )}
           </p>
 
@@ -538,7 +580,6 @@ export function DHome(props: DHomeProps) {
                 {tr("本机工具", "Local tools")}
               </button>
             )}
-            <span className="dh-foot-note">{tr("只读记录", "Read-only record")}</span>
           </footer>
         </section>
       </div>

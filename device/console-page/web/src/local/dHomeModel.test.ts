@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   callFailureText,
+  endedTestTaskCount,
+  endedTestTasks,
   formatClock,
   formatDuration,
   homeStatus,
+  isTestTask,
   otherRunningCount,
+  otherRunningTasks,
   recentTaskMeta,
   taskOriginLabel,
   taskStateLabel,
@@ -87,6 +91,20 @@ describe("the home status matrix", () => {
     expect(homeStatus({ ...base, tasks: [running, second], selected: running }).text).toBe("2 个任务运行中");
     expect(homeStatus({ ...base, tasks: [running, second], selected: running, locale: "en" }).text).toBe("2 tasks running");
 
+    // Viewing a past record while one other task is still running names the running count instead
+    // of claiming the AI is working on what the operator is looking at.
+    const ended = task({ id: "task-old", state: "completed", endedAtMs: 1_500 });
+    const historyWithOneOther = homeStatus({ ...base, tasks: [running, ended], selected: ended });
+    expect(historyWithOneOther).toEqual({ kind: "running", tone: "operating", text: "1 个任务运行中" });
+    expect(homeStatus({ ...base, tasks: [running, ended], selected: ended, locale: "en" }).text).toBe("1 task running");
+    expect(homeStatus({ ...base, tasks: [running, ended], selected: running }).text).toBe("AI 正在操作");
+    expect(homeStatus({ ...base, tasks: [running, ended], selected: null }).text).toBe("AI 正在操作");
+    expect(homeStatus({ ...base, tasks: [running, ended], selected: null, locale: "en" }).text).toBe("AI is working");
+    expect(homeStatus({ ...base, tasks: [running, ended], selected: ended, operatorPaused: false }).kind).toBe("running");
+    const failedRunning = task({ id: "task-fail", calls: [call({ trace: "tf", tool: "runs.exec", rawState: "failed" })] });
+    expect(homeStatus({ ...base, tasks: [failedRunning, ended], selected: ended }).text).toBe("1 个任务运行中");
+    expect(homeStatus({ ...base, tasks: [failedRunning], selected: failedRunning }).text).toContain("最近运行失败");
+
     expect(homeStatus({ ...base, tasks: [running], selected: running, operatorPaused: true })).toEqual({ kind: "paused", tone: "warn", text: "AI 已暂停" });
     expect(homeStatus({ ...base, tasks: [task({ paused: true })], selected: null }).kind).toBe("paused");
 
@@ -108,6 +126,50 @@ describe("the home status matrix", () => {
     expect(otherRunningCount(tasks, "task-1")).toBe(1);
     expect(otherRunningCount(tasks, null)).toBe(2);
     expect(otherRunningCount([], "task-1")).toBe(0);
+    const third = task({ id: "task-3", state: "handed_over", lastActivityMs: 5_000 });
+    expect(otherRunningTasks([...tasks, third], "task-1").map((entry) => entry.id)).toEqual(["task-3", "task-2"]);
+    expect(otherRunningTasks(tasks, "missing").map((entry) => entry.id)).toEqual(["task-1", "task-2"]);
+  });
+});
+
+describe("release test task detection (mirrors the device clear-tests rule)", () => {
+  it("matches the probe client, Release titles and R-3 probe titles, only for api-origin tasks", () => {
+    const probeClient = { name: "Summrise Release Probe 2.2.19", version: "2.2.19" };
+    expect(isTestTask(task({ client: probeClient, title: "核对 checkout 页面" }))).toBe(true);
+    expect(isTestTask(task({ client: { name: "Summrise Release Probe", version: "" } }))).toBe(true);
+    expect(isTestTask(task({ client: { name: "Summrise Release Probe Extra", version: "" } }))).toBe(true);
+    expect(isTestTask(task({ client: { name: "Summrise Release", version: "" } }))).toBe(false);
+    expect(isTestTask(task({ client: { name: "summrise release probe", version: "" } }))).toBe(false);
+    expect(isTestTask(task({ title: "Release probe 2.2.19" }))).toBe(true);
+    expect(isTestTask(task({ title: "  Release acceptance run" }))).toBe(true);
+    expect(isTestTask(task({ title: "release probe 2.2.19" }))).toBe(false);
+    expect(isTestTask(task({ title: "R-3 probe 2.2.19" }))).toBe(true);
+    expect(isTestTask(task({ title: "R-3 acceptance PROBE" }))).toBe(true);
+    expect(isTestTask(task({ title: "  R-3 2.2.19 PROBE run" }))).toBe(true);
+    expect(isTestTask(task({ title: "R-3 probe" }))).toBe(true);
+    expect(isTestTask(task({ title: "R-3" }))).toBe(false);
+    expect(isTestTask(task({ title: "R-3 acceptance run" }))).toBe(false);
+    expect(isTestTask(task({ title: "TAPD 文档上传F盘" }))).toBe(false);
+    expect(isTestTask(task({ title: "Release probe", origin: "auto" }))).toBe(false);
+    expect(isTestTask(task({ title: "Release probe", origin: "legacy_txn" }))).toBe(false);
+    expect(isTestTask(task({ client: probeClient, origin: "auto" }))).toBe(false);
+    expect(isTestTask(task({ client: null, title: "自动巡检测试" }))).toBe(false);
+  });
+
+  it("selects only ended test tasks and excludes running/handed-over probes and real records", () => {
+    const tasks = [
+      task({ id: "ended-client", state: "completed", title: "任意标题", client: { name: "Summrise Release Probe 2.2.19", version: "2.2.19" } }),
+      task({ id: "ended-release", state: "aborted", title: "Release probe 2.2.19" }),
+      task({ id: "ended-r3", state: "expired", title: "R-3 probe 2.2.19" }),
+      task({ id: "running-probe", state: "running", title: "Release live probe 2.2.19" }),
+      task({ id: "handed-over-probe", state: "handed_over", title: "Release handed over probe" }),
+      task({ id: "auto-release", state: "completed", origin: "auto", title: "Release probe 2.2.19" }),
+      task({ id: "real-ended", state: "completed", title: "核对 checkout 页面" }),
+      task({ id: "real-running", state: "running", title: "修复 checkout 布局" })
+    ];
+    expect(endedTestTasks(tasks).map((entry) => entry.id)).toEqual(["ended-client", "ended-release", "ended-r3"]);
+    expect(endedTestTaskCount(tasks)).toBe(3);
+    expect(endedTestTaskCount([])).toBe(0);
   });
 });
 
@@ -182,5 +244,45 @@ describe("thread and task formatting", () => {
     const noPlan = task({ calls: [] });
     expect(aiTaskView(noPlan).hasPlan).toBe(false);
     expect(threadEntries({ task: noPlan, view: aiTaskView(noPlan), observation: null })).toEqual([]);
+  });
+
+  it("hides lifecycle/bookkeeping cards (and their matched frames), keeps action tools, and drops runs.exec duplicate args", () => {
+    const calls = [
+      call({ trace: "tr-begin", tool: "task.begin", title: "Start task", argsSummary: "修复 checkout 布局", startedAtMs: 900, endedAtMs: 950, ms: 50 }),
+      call({ trace: "tr-update", tool: "task.update", title: "Update task", argsSummary: "step 1", startedAtMs: 960, endedAtMs: 970, ms: 10 }),
+      call({ trace: "tr-status", tool: "task.status", title: "Check task", startedAtMs: 975, endedAtMs: 980, ms: 5 }),
+      call({ trace: "tr-list", tool: "task.list", title: "List tasks", startedAtMs: 985, endedAtMs: 990, ms: 5 }),
+      call({ trace: "tr-end", tool: "task.end", title: "End task", startedAtMs: 995, endedAtMs: 999, ms: 4 }),
+      call({ trace: "tr-handback", tool: "task.handback", title: "交还任务", argsSummary: "all", startedAtMs: 1_000, endedAtMs: 1_100, ms: 100 }),
+      call({ trace: "tr-run", tool: "runs.exec", title: "Run npm test", argsSummary: "{\"command\":\"npm\",\"args\":[\"test\"]}", rawState: "running", startedAtMs: 1_200, endedAtMs: null, ms: null, sessionId: "run:1", runId: "run-1" }),
+      call({ trace: "tr-read", tool: "files.read", title: "读取文件", argsSummary: "src/a.ts", startedAtMs: 1_300, endedAtMs: 1_400, ms: 100 })
+    ];
+    const t = task({ calls });
+    const view = aiTaskView(t, { nowMs: 2_000 });
+    const base = { task: t, view };
+    const observation = observeWith("task-1", [
+      { taskId: "task-1", sessionId: "sess-begin", kind: "terminal", tool: "task.begin", call: "tr-begin", client: null, state: "done", seq: 1, atMs: 940, frame: { format: "text", text: "begin frame", bytes: 11 } } as never,
+      { taskId: "task-1", sessionId: "run:1", kind: "run", tool: "runs.exec", call: "tr-run", client: null, state: "running", seq: 2, atMs: 1_500, frame: { format: "run", runId: "run-1", runState: "running", tail: "✓ test", bytes: 6 } } as never
+    ]);
+    const entries = threadEntries({ ...base, observation });
+    const traces = entries.map((entry) => entry.trace);
+    expect(traces).toEqual(["tr-handback", "tr-run", "tr-read"]);
+    for (const lifecycle of ["task.begin", "task.update", "task.status", "task.list", "task.end"]) {
+      expect(entries.some((entry) => entry.tool === lifecycle)).toBe(false);
+      expect(entries.some((entry) => entry.frameOnly && entry.tool === lifecycle)).toBe(false);
+    }
+    // The frame matched to a hidden lifecycle card is consumed (never re-emitted as frame-only).
+    expect(entries.some((entry) => entry.frameOnly && entry.tool === "task.begin")).toBe(false);
+    expect(entries.some((entry) => entry.output?.text === "begin frame")).toBe(false);
+    // task.handback is a meaningful action tool and stays visible with its args.
+    const handback = entries.find((entry) => entry.trace === "tr-handback")!;
+    expect(handback.tool).toBe("task.handback");
+    expect(handback.argsSummary).toBe("all");
+    // runs.exec hides the duplicate JSON args row but keeps its matched output; other tools keep args.
+    const run = entries.find((entry) => entry.trace === "tr-run")!;
+    expect(run.argsSummary).toBe("");
+    expect(run.output).toEqual({ kind: "text", text: "✓ test", truncated: false });
+    const read = entries.find((entry) => entry.trace === "tr-read")!;
+    expect(read.argsSummary).toBe("src/a.ts");
   });
 });

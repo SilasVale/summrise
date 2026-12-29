@@ -910,8 +910,8 @@ const EN_OVERRIDES: Partial<Record<keyof typeof AI_COPY_ZH, unknown>> = {
 export const AI_COPY_EN = { ...AI_COPY_ZH, ...EN_OVERRIDES } as unknown as typeof AI_COPY_ZH;
 /**
  * Locale-aware static alias for pure helpers and non-component code. Property reads follow the
- * current UI language, so default English reaches task titles, summaries and errors even when a
- * helper is outside React. Components use `useAiCopy()` to subscribe to language switches.
+ * current UI language, so the active language reaches task titles, summaries and errors even
+ * when a helper is outside React. Components use `useAiCopy()` to subscribe to language switches.
  */
 export const AI_COPY = new Proxy(AI_COPY_ZH, {
   get(_target, property) {

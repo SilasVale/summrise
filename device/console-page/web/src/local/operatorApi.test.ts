@@ -3,6 +3,7 @@ import {
   AI_ACTION_TIMEOUT_MS,
   AI_READ_TIMEOUT_MS,
   cancelCall,
+  clearTestTasks,
   decideApproval,
   endTask,
   getApprovalPolicy,
@@ -256,5 +257,43 @@ describe("operatorApi: operator read and actions", () => {
     expect(await operatorSnapshot(bare429.fetchFn)).toMatchObject({ kind: "failed", code: "rate_limited", status: 429 });
     const bare504 = server({ status: 504, body: null });
     expect(await operatorSnapshot(bare504.fetchFn)).toMatchObject({ kind: "failed", code: "timeout", status: 504 });
+  });
+
+  it("clears ended test tasks with the exact POST body, path, headers and parsed response", async () => {
+    const { fetchFn, calls } = server({
+      body: { v: 1, ok: true, cleared: 2, task_ids: ["task-release-probe", "task-r3-probe"], kept_running: 1, at_ms: 1_234 }
+    });
+    const result = await clearTestTasks(fetchFn);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe("/api/local/operator/tasks/clear-tests");
+    expect(calls[0]!.init.method).toBe("POST");
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({});
+    const headers = calls[0]!.init.headers as Record<string, string>;
+    expect(Object.keys(headers).sort()).toEqual(["accept", "content-type"]);
+    expect(JSON.stringify(headers)).not.toMatch(/authorization|cookie|token/i);
+    expect(result).toEqual({
+      kind: "ok",
+      value: { cleared: 2, taskIds: ["task-release-probe", "task-r3-probe"], keptRunning: 1, atMs: 1_234 }
+    });
+
+    const none = server({ body: { v: 1, ok: true, cleared: 0, task_ids: [], kept_running: 0, at_ms: 9 } });
+    expect(await clearTestTasks(none.fetchFn)).toEqual({
+      kind: "ok",
+      value: { cleared: 0, taskIds: [], keptRunning: 0, atMs: 9 }
+    });
+
+    // A 200 that does not confirm `ok: true` with removed ids is malformed, not "cleared".
+    const malformed = server({ body: { v: 1, ok: false, cleared: 1, task_ids: ["x"] } });
+    expect(await clearTestTasks(malformed.fetchFn)).toMatchObject({ kind: "failed", code: "http_error", status: 200 });
+    const missingIds = server({ body: { ok: true, cleared: 1 } });
+    expect(await clearTestTasks(missingIds.fetchFn)).toMatchObject({ kind: "failed", code: "http_error", status: 200 });
+
+    // Transport and HTTP failures map through the closed set and never throw.
+    const refused = server({ status: 503, body: { error: "audit_unavailable", message: "audit write failed" } });
+    expect(await clearTestTasks(refused.fetchFn)).toMatchObject({ kind: "failed", code: "audit_unavailable", status: 503 });
+    const offline = vi.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    expect(await clearTestTasks(offline as never)).toMatchObject({ kind: "failed", code: "network", status: 0 });
   });
 });

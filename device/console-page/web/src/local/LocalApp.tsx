@@ -73,7 +73,7 @@ import { ScreenPage } from "../ScreenPage";
 import { TerminalWorkspace } from "../TerminalWorkspace";
 import { callTool, type Grant } from "../terminal";
 import type { RunRecord } from "../runFormat";
-import { cancelCall, endTask as endTaskApi, handback as handbackApi, takeover as takeoverApi } from "./operatorApi";
+import { cancelCall, clearTestTasks, endTask as endTaskApi, handback as handbackApi, takeover as takeoverApi } from "./operatorApi";
 import type { PanelView } from "./LocalGroup";
 import { DGroupPanel } from "./DGroupPanel";
 import { DOnboarding } from "./DOnboarding";
@@ -94,6 +94,7 @@ import {
   aiMergeTaskReadUnderEvents,
   aiPendingApprovals,
   aiRecentTasks,
+  aiRemoveTasks,
   aiTasksNewestFirst,
   aiTaskView,
   aiTaskWindows,
@@ -539,6 +540,8 @@ export function LocalApp({
   const [decisionError, setDecisionError] = useState<DDecisionError | null>(null);
   const [pauseBusy, setPauseBusy] = useState(false);
   const [pauseError, setPauseError] = useState<string | null>(null);
+  const [clearTestBusy, setClearTestBusy] = useState(false);
+  const [clearTestError, setClearTestError] = useState<string | null>(null);
   const [opsOpen, setOpsOpen] = useState(true);
   // Follow selects the main stage task automatically (3s hysteresis, busy hold). An explicit
   // selection (live-strip card, task picker) pins the task and turns follow off; `恢复跟随` or
@@ -567,6 +570,8 @@ export function LocalApp({
   const tasksSeq = useRef(0);
   const taskDetailSeq = useRef(0);
   const approvalsSeq = useRef(0);
+  const selectedTaskIdRef = useRef<string | null>(selectedTaskId);
+  selectedTaskIdRef.current = selectedTaskId;
   // A task picked explicitly in the task picker is pinned; an auto-selected task is not.
   const selectionPinnedTaskId = useRef<string | null>(null);
   const pinnedBootstrapped = useRef(false);
@@ -616,11 +621,31 @@ export function LocalApp({
       const seq = ++taskDetailSeq.current;
       const startVersion = versionRef.current;
       const result = await getTask(taskId, fetchFn);
-      if (seq !== taskDetailSeq.current || !mountedRef.current || result.kind !== "ok") return;
+      if (seq !== taskDetailSeq.current || !mountedRef.current) return;
+      if (result.kind !== "ok") {
+        // A detail read that 404s means the record is gone (for example a test task cleared from
+        // another page or a retention sweep): drop it from local state and re-read the list so
+        // the selection cannot point at a removed task. Other failures are left to the existing
+        // reconnect/refresh paths.
+        if (result.code === "task_unknown" || result.code === "not_available") {
+          applyAi((state) => aiRemoveTasks(state, [taskId]));
+          if (selectedTaskIdRef.current === taskId) {
+            setSelectedTaskId(null);
+            writeSelectedTaskId(null);
+            selectionPinnedTaskId.current = null;
+            writeSelectedTaskPin(null);
+            setFollow(true);
+            followSwitchedAt.current = null;
+            setLockedWindow(null);
+          }
+          void loadTasks();
+        }
+        return;
+      }
       const fresh = versionRef.current === startVersion;
       applyAi((state) => (fresh ? aiMergeTaskRead(state, result.value.task) : aiMergeTaskReadUnderEvents(state, result.value.task)));
     },
-    [fetchFn, applyAi]
+    [fetchFn, applyAi, loadTasks]
   );
 
   const loadApprovals = useCallback(
@@ -1482,6 +1507,40 @@ export function LocalApp({
       void loadApprovals(selectedTaskId);
     }
   }, [selected.remote, remote.retryTasks, loadTasks, loadOperator, selectedTaskId, loadTaskDetail, loadApprovals]);
+  const onClearTestTasks = useCallback(async () => {
+    if (clearTestBusy || selected.remote) return;
+    setClearTestBusy(true);
+    setClearTestError(null);
+    const result = await clearTestTasks(fetchFn);
+    if (!mountedRef.current) return;
+    if (result.kind !== "ok") {
+      setClearTestBusy(false);
+      setClearTestError(
+        tr(
+          `清除测试任务失败：${aiErrorSentence(result.code, C)}`,
+          `Could not clear test tasks: ${aiErrorSentence(result.code, C)}`
+        )
+      );
+      return;
+    }
+    const ids = result.value.taskIds;
+    applyAi((state) => aiRemoveTasks(state, ids));
+    if (selectedTaskIdRef.current !== null && ids.includes(selectedTaskIdRef.current)) {
+      // The selected record was removed: invalidate its in-flight detail/approval reads, clear
+      // the pin and return to following so a remaining task (or the empty state) shows cleanly.
+      taskDetailSeq.current += 1;
+      approvalsSeq.current += 1;
+      setSelectedTaskId(null);
+      writeSelectedTaskId(null);
+      selectionPinnedTaskId.current = null;
+      writeSelectedTaskPin(null);
+      setFollow(true);
+      followSwitchedAt.current = null;
+      setLockedWindow(null);
+    }
+    setClearTestBusy(false);
+    void loadTasks();
+  }, [clearTestBusy, selected.remote, fetchFn, tr, C, applyAi, loadTasks]);
   const onRefresh = useCallback(() => {
     void refreshAfterChange();
     void loadGroup("retry");
@@ -1977,6 +2036,9 @@ export function LocalApp({
       nowMs={nowMs}
       onOpenAccess={goAccess}
       onOpenTools={() => openLocalTool("terminal")}
+      onClearTestTasks={() => void onClearTestTasks()}
+      clearTestBusy={clearTestBusy}
+      clearTestError={clearTestError}
     />
   );
   const homeStat = homeStatus({

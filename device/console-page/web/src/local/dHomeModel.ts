@@ -61,6 +61,12 @@ export function homeStatus(input: {
   }
   if (running.length > 0) {
     const count = running.length;
+    if (count === 1 && selected !== null && selected.id !== running[0]!.id) {
+      // Viewing a history record while another task is still running is not "AI is working on
+      // what you see": name the running task count instead. With no selection, or the selected
+      // task being that one running task, the original wording stays.
+      return { kind: "running", tone: "operating", text: t("1 个任务运行中", "1 task running") };
+    }
     if (running.some(desktopTaskHasFailure)) {
       const text =
         count === 1
@@ -159,10 +165,45 @@ export function recentTaskMeta(task: AiTask, nowMs: number, locale: HomeLocale =
   return `${client} · ${when}`;
 }
 
+/** Running tasks besides the selected one, newest activity first (the "others" jump target order). */
+export function otherRunningTasks(tasks: readonly AiTask[], selectedId: string | null): AiTask[] {
+  return desktopRunningTasks(tasks).filter((task) => task.id !== selectedId);
+}
+
 /** How many other tasks besides the selected one are running still. */
 export function otherRunningCount(tasks: readonly AiTask[], selectedId: string | null): number {
-  return desktopRunningTasks(tasks).filter((task) => task.id !== selectedId).length;
+  return otherRunningTasks(tasks, selectedId).length;
 }
+
+/** Ended states from `AiTaskState`; running and handed_over are still live work. */
+const ENDED_TASK_STATES: ReadonlySet<AiTask["state"]> = new Set(["completed", "aborted", "expired"]);
+
+/**
+ * The device's release/acceptance probe rule for `clear-tests`, mirrored exactly: an explicit
+ * (`api`) task only, with the release probe client, a trimmed title starting with `Release`, or
+ * an `R-3 … probe` title (case-insensitive "probe"). Real operator work and automatic records
+ * never match, and running probes still match the test predicate but are not ended.
+ */
+export function isTestTask(task: Pick<AiTask, "origin" | "title" | "client">): boolean {
+  if (task.origin !== "api") return false;
+  if (task.client !== null && task.client.name.startsWith("Summrise Release Probe")) return true;
+  const title = task.title.trim();
+  if (title.startsWith("Release")) return true;
+  return title.startsWith("R-3 ") && title.toLowerCase().includes("probe");
+}
+
+/** The ended probe tasks `clear-tests` would remove (running probes are counted, never selected). */
+export function endedTestTasks(tasks: readonly AiTask[]): AiTask[] {
+  return tasks.filter((task) => ENDED_TASK_STATES.has(task.state) && isTestTask(task));
+}
+
+/** Number shown on the "Clear test tasks (N)" action. */
+export function endedTestTaskCount(tasks: readonly AiTask[]): number {
+  return endedTestTasks(tasks).length;
+}
+
+/** Lifecycle/bookkeeping tools stay in the record but never render as activity rows. */
+const LIFECYCLE_TOOLS: ReadonlySet<string> = new Set(["task.begin", "task.update", "task.status", "task.end", "task.list"]);
 
 export type ThreadOutput = { kind: "text"; text: string; truncated: boolean };
 
@@ -299,6 +340,7 @@ export function threadEntries(input: {
     const call = card.call;
     const frame = matchingFrame(frames, card.trace, call.sessionId, call.runId);
     if (frame !== null) matched.add(frame.sessionId + ":" + frame.revision);
+    if (LIFECYCLE_TOOLS.has(card.tool)) return;
     const text = frame !== null ? frameBodyText(frame) : null;
     const image = frame !== null ? frameBodyImage(frame) : null;
     const attachment =
@@ -316,7 +358,9 @@ export function threadEntries(input: {
         elapsedMs: card.elapsedMs,
         startedAtMs: call.startedAtMs,
         endedAtMs: call.endedAtMs,
-        argsSummary: card.meta,
+        // runs.exec titles already carry the command ("Run <command>"); its JSON args summary
+        // would repeat the same line under the title. Other tools keep their args.
+        argsSummary: card.tool === "runs.exec" ? "" : card.meta,
         refusal: card.refusal,
         sessionId: call.sessionId,
         runId: call.runId,

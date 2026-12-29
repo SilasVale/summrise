@@ -17,9 +17,9 @@ await wasmReady;
 // harmless.
 afterEach(() => cleanup());
 
-// The product default is English. The legacy page suite asserts the Chinese chrome this repository
-// shipped before the bilingual switch; pin those cases to Chinese and let the local i18n/default
-// tests explicitly exercise the English default (and the topbar switch).
+// The legacy page suite asserts the Chinese chrome this repository shipped before the bilingual
+// switch; pin those cases to Chinese and let the local i18n/default tests explicitly exercise the
+// browser-language default (and the topbar switch).
 beforeEach(() => {
   resetLocaleForTest("zh");
 });

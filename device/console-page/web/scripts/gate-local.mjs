@@ -12,9 +12,10 @@
 // from `/api/local/observe` SSE (one for the selected task, at most three session-filtered tail
 // streams); the gate counts requests to prove the page never polls or re-reads after a
 // successful action, and asserts the fixture's task order, copy and no horizontal overflow.
-// Legs: local, ai (A/B), states (failure, disconnect+reconnect, idle), layout (Browser/Terminal/
-// overview + windows at 1600/1200/980), access, remote (read-only group machine), en (default
-// English, 中/EN switch, EN pages and desktop).
+// Legs: local, home (task thread, clickable other-running jump, clear-test-tasks), states (failure,
+// history + single-other status, disconnect+reconnect, idle), layout (1878/1600/1280/1200/980/
+// 860/760/560/390), access, update, devices (remote read-only group machine), en (explicit English,
+// 中/EN switch, EN pages).
 //
 // Usage: node scripts/gate-local.mjs [--only local,ai,states,layout,access,remote,en] [--evidence DIR]
 import { chromium } from '../../../../tools/playwright/node_modules/playwright-core/index.mjs';
@@ -128,6 +129,9 @@ const MAIN_ID = 'task-demo';
 const AUTO_ID = 'task-auto';
 const VERIFY_ID = 'task-verify';
 const RELEASE_ID = 'task-release';
+const CLEAR_ENDED_ID = 'task-release-probe';
+const CLEAR_RUNNING_ID = 'task-release-live';
+const REAL_ENDED_ID = 'task-real-ended';
 const MAIN_TITLE = '修复 checkout 布局';
 const MAIN_PLAN = ['复现错位并定位原因', '修复栅格与订单摘要布局', '验证结算流程（端到端）', '核对提交后的页面跳转', '记录结果并交付'];
 const RUN_TAIL_FIRST = [
@@ -195,6 +199,9 @@ function createState({ joined, role = 'admin', scenario = joined ? 'multi' : 'em
     held: new Set(),
     taskState: { [MAIN_ID]: 'running', [AUTO_ID]: 'running', [VERIFY_ID]: 'running', [RELEASE_ID]: 'running' },
     paused: { [MAIN_ID]: false, [AUTO_ID]: false, [VERIFY_ID]: false, [RELEASE_ID]: false },
+    removedTasks: new Set(),
+    clearBodies: [],
+    lastClearResponse: null,
     operatorPaused: false,
     takeover409: true,
     cancelled: new Set(),
@@ -336,6 +343,15 @@ function demoTask(state) {
     { trace: 'tr-f5', tool: 'files.write', planStep: 1, title: '写入布局修复', args: 'src/pages/checkout/checkout.css', ms: 400, at: start5 - 5_000 }
   ];
   for (const f of files) calls.push({ trace: f.trace, task_id: MAIN_ID, tool: f.tool, plan_step: f.planStep, title: f.title, args_summary: f.args, state: 'done', started_at_ms: f.at, ended_at_ms: f.at + f.ms, ms: f.ms });
+  // Bookkeeping lifecycle calls are recorded on the task but must never render as activity rows.
+  for (const lifecycle of [
+    { trace: 'tr-tb', tool: 'task.begin', title: 'Start task', at: start5 - 9_000 },
+    { trace: 'tr-tu', tool: 'task.update', title: 'Update task', at: start5 - 8_800 },
+    { trace: 'tr-ts', tool: 'task.status', title: 'Check task status', at: start5 - 8_700 },
+    { trace: 'tr-tl', tool: 'task.list', title: 'List tasks', at: start5 - 8_600 }
+  ]) {
+    calls.push({ trace: lifecycle.trace, task_id: MAIN_ID, tool: lifecycle.tool, plan_step: 0, title: lifecycle.title, args_summary: '{}', state: 'done', started_at_ms: lifecycle.at, ended_at_ms: lifecycle.at + 50, ms: 50 });
+  }
   for (const r of demoHistoryRuns(state)) {
     calls.push({ trace: r.trace, task_id: MAIN_ID, tool: 'runs.exec', plan_step: r.planStep, title: r.title, args_summary: commandArgs(r.command, r.args), state: 'done', started_at_ms: r.startedAtMs, ended_at_ms: r.endedAtMs, ms: r.durationMs, run_id: r.runId, session_id: `run:${r.runId}` });
   }
@@ -433,22 +449,106 @@ function releaseTask(state) {
   };
 }
 
+/** An ended real operator task with lifecycle rows, a handback action and a runs.exec call. */
+function realEndedTask(state) {
+  const day = state.dayBase;
+  const endedAt = day - 20_000;
+  const started = day - 30_000;
+  const calls = [
+    { trace: 'tr-rb', task_id: REAL_ENDED_ID, tool: 'task.begin', plan_step: 0, title: 'Start task', args_summary: '核对 checkout 页面', state: 'done', started_at_ms: started, ended_at_ms: started + 100, ms: 100 },
+    { trace: 'tr-rh', task_id: REAL_ENDED_ID, tool: 'task.handback', plan_step: 0, title: '交还任务', args_summary: 'all', state: 'done', started_at_ms: started + 500, ended_at_ms: started + 700, ms: 200 },
+    { trace: 'tr-rx', task_id: REAL_ENDED_ID, tool: 'runs.exec', plan_step: 1, title: 'npm test', args_summary: commandArgs('npm', ['test']), state: 'done', started_at_ms: started + 1_000, ended_at_ms: started + 2_000, ms: 1_000, run_id: 'run-real-1', session_id: 'run:run-real-1' },
+    { trace: 'tr-rf', task_id: REAL_ENDED_ID, tool: 'files.read', plan_step: 1, title: '读取 checkout 页面', args_summary: 'src/pages/checkout/index.tsx', state: 'done', started_at_ms: started + 2_500, ended_at_ms: started + 2_700, ms: 200 },
+    { trace: 'tr-re', task_id: REAL_ENDED_ID, tool: 'task.end', plan_step: null, title: 'End task', args_summary: '{}', state: 'done', started_at_ms: endedAt - 100, ended_at_ms: endedAt, ms: 100 }
+  ];
+  const sessions = [{ session_id: 'run:run-real-1', kind: 'run', tool: 'runs.exec', state: 'closed', target: 'run-real-1', call: 'tr-rx', started_at_ms: started + 1_000 }];
+  return {
+    task_id: REAL_ENDED_ID, title: '核对 checkout 页面', state: 'completed', origin: 'api', plan: null,
+    started_at_ms: started, updated_at_ms: endedAt, last_activity_ms: endedAt,
+    ended_at_ms: endedAt, duration_ms: endedAt - started,
+    paused: false, ai_detached: false, current_step: null,
+    sessions, calls, client: { name: 'claude-code', version: '1.0' }
+  };
+}
+
+/** A running release probe: counted by clear-tests as kept_running and never removed. */
+function clearRunningProbeTask(state) {
+  const now = state.now();
+  const day = state.dayBase;
+  const started = day - 6_000;
+  const calls = [
+    { trace: 'tr-lb', task_id: CLEAR_RUNNING_ID, tool: 'task.begin', plan_step: 0, title: 'Start task', args_summary: 'Release live probe 2.2.19', state: 'done', started_at_ms: started, ended_at_ms: started + 100, ms: 100 },
+    { trace: 'tr-lp', task_id: CLEAR_RUNNING_ID, tool: 'runs.exec', plan_step: 0, title: 'npm run verify:release', args_summary: commandArgs('npm', ['run', 'verify:release']), state: 'running', started_at_ms: started + 200, run_id: 'run-live-1', session_id: 'run:run-live-1' }
+  ];
+  const sessions = [{ session_id: 'run:run-live-1', kind: 'run', tool: 'runs.exec', state: 'running', target: 'run-live-1', call: 'tr-lp', started_at_ms: started + 200 }];
+  return {
+    task_id: CLEAR_RUNNING_ID, title: 'Release live probe 2.2.19', state: 'running', origin: 'api', plan: null,
+    started_at_ms: started, updated_at_ms: now - 30_000, last_activity_ms: now - 30_000,
+    paused: false, ai_detached: false, current_step: null,
+    sessions, calls, client: { name: 'Summrise Release Probe 2.2.19', version: '2.2.19' }
+  };
+}
+
+/** An ended release probe that `clear-tests` removes (real records stay). */
+function clearEndedProbeTask(state) {
+  const day = state.dayBase;
+  const endedAt = day - 5_000;
+  const started = day - 8_000;
+  const calls = [
+    { trace: 'tr-cb', task_id: CLEAR_ENDED_ID, tool: 'task.begin', plan_step: 0, title: 'Start task', args_summary: 'Release probe 2.2.19', state: 'done', started_at_ms: started, ended_at_ms: started + 100, ms: 100 },
+    { trace: 'tr-cp', task_id: CLEAR_ENDED_ID, tool: 'runs.exec', plan_step: 0, title: 'npm run verify:release', args_summary: commandArgs('npm', ['run', 'verify:release']), state: 'done', started_at_ms: started + 500, ended_at_ms: endedAt - 500, ms: endedAt - 500 - (started + 500), run_id: 'run-clear-1', session_id: 'run:run-clear-1' },
+    { trace: 'tr-ce', task_id: CLEAR_ENDED_ID, tool: 'task.end', plan_step: null, title: 'End task', args_summary: '{}', state: 'done', started_at_ms: endedAt - 200, ended_at_ms: endedAt, ms: 200 }
+  ];
+  const sessions = [{ session_id: 'run:run-clear-1', kind: 'run', tool: 'runs.exec', state: 'closed', target: 'run-clear-1', call: 'tr-cp', started_at_ms: started + 500 }];
+  return {
+    task_id: CLEAR_ENDED_ID, title: 'Release probe 2.2.19', state: 'completed', origin: 'api', plan: null,
+    started_at_ms: started, updated_at_ms: endedAt, last_activity_ms: endedAt,
+    ended_at_ms: endedAt, duration_ms: endedAt - started,
+    paused: false, ai_detached: false, current_step: null,
+    sessions, calls, client: { name: 'Summrise Release Probe 2.2.19', version: '2.2.19' }
+  };
+}
+
+/** The device's clear-tests predicate (mirrors device/device/src/mcp/operator.rs). */
+function isTestTask(task) {
+  if (task.origin !== 'api') return false;
+  if (typeof task.client?.name === 'string' && task.client.name.startsWith('Summrise Release Probe')) return true;
+  const title = String(task.title ?? '').trim();
+  return title.startsWith('Release') || (title.startsWith('R-3 ') && title.toLowerCase().includes('probe'));
+}
+
+function isEndedTask(task) {
+  return task.state === 'completed' || task.state === 'aborted' || task.state === 'expired';
+}
+
 /** Full task documents for the current scenario (newest activity first). */
 function tasksOf(state) {
+  let list;
   switch (state.scenario) {
     case 'empty':
-      return [];
+      list = [];
+      break;
     case 'idle':
-      return [releaseTask(state), verifyTask(state), autoTask(state), demoTask(state)];
+      list = [releaseTask(state), verifyTask(state), autoTask(state), demoTask(state)];
+      break;
     case 'single':
     case 'failure':
-      return [demoTask(state)];
+      list = [demoTask(state)];
+      break;
     case 'windows':
       // The browser task lets the live card show its picture and the single-kind panel state.
-      return [demoTask(state), verifyTask(state)];
+      list = [demoTask(state), verifyTask(state)];
+      break;
+    case 'history-other':
+      list = [demoTask(state), realEndedTask(state)];
+      break;
+    case 'clear':
+      list = [demoTask(state), clearRunningProbeTask(state), realEndedTask(state), clearEndedProbeTask(state)];
+      break;
     default:
-      return [demoTask(state), autoTask(state), verifyTask(state), releaseTask(state)];
+      list = [demoTask(state), autoTask(state), verifyTask(state), releaseTask(state)];
   }
+  return list.filter((task) => !state.removedTasks.has(task.task_id));
 }
 
 function taskDetail(state, taskId) {
@@ -787,6 +887,23 @@ function handle(state, req, res) {
       tasks: tasks.map((task) => ({ task_id: task.task_id, state: task.state, paused: task.paused })),
       observe: { connections: state.observeOpen, task_id: MAIN_ID, sessions: [] }
     });
+  }
+  if (method === 'POST' && pathname === '/api/local/operator/tasks/clear-tests') {
+    // Mirrors the device route: only `{}` is accepted, only ended release probes are removed,
+    // running probes are counted in kept_running and every other task stays untouched.
+    state.clearBodies.push(state.lastBody);
+    const body = state.lastBody;
+    if (body === null || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length > 0) {
+      return reply(400, { error: 'invalid_request', message: 'the clear-tests body must be {}' });
+    }
+    const tasks = tasksOf(state);
+    const probes = tasks.filter(isTestTask);
+    const keptRunning = probes.filter((task) => !isEndedTask(task)).length;
+    const ids = probes.filter(isEndedTask).map((task) => task.task_id);
+    for (const id of ids) state.removedTasks.add(id);
+    const response = { v: 1, ok: true, cleared: ids.length, task_ids: ids, kept_running: keptRunning, at_ms: state.now() };
+    state.lastClearResponse = response;
+    return reply(200, response);
   }
   if (method === 'GET' && pathname === '/api/local/approvals') {
     const a = state.demo.approval;
@@ -1674,14 +1791,16 @@ async function runHomeLeg(browser, html, evidenceDir) {
     await waitFor(async () => (await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status')) === 'running', { label: 'running status' });
     await waitFor(async () => (await page.locator('[data-lf-home-others]').count()) === 1, { label: 'other running count' });
 
-    // Header: eyebrow, title, state, source/client/time meta, read-only + tray/CLI stop note.
-    assertEqual(await page.locator('[data-lf-thread-eyebrow]').innerText(), 'AI 任务 · 只读记录', 'thread eyebrow');
+    // Header: eyebrow, title, state, source/client/time meta, one read-only + tray stop note.
+    assertEqual(await page.locator('[data-lf-thread-eyebrow]').innerText(), 'AI 任务', 'thread eyebrow');
     assertEqual(await page.locator('[data-lf-thread-title]').innerText(), MAIN_TITLE, 'thread title');
     assert((await page.locator('[data-lf-thread-state-tag]').innerText()).includes('进行中'), 'running state tag');
     const meta = await page.locator('[data-lf-thread-meta]').innerText();
     for (const needle of ['来源 本机 AI', '客户端 claude-code 1.0', '开始']) assert(meta.includes(needle), `thread meta ${needle}: ${meta}`);
     const ro = await page.locator('[data-lf-readonly-note]').innerText();
     for (const needle of ['只读查看', 'DSH', 'Stop AI Work']) assert(ro.includes(needle), `read-only note ${needle}: ${ro}`);
+    assertEqual(await page.locator('.dh-foot-note').count(), 0, 'no footer read-only record note');
+    assert(!(await page.locator('[data-lf-thread]').innerText()).includes('只读记录'), 'thread copy has no 只读记录 suffix');
     // 操作显示: the task-attached live card follows the running call and shows the real observe frame.
     await waitFor(async () => (await page.locator('[data-lf-live-output="run"]').innerText().catch(() => '')).includes('等待跳转 /checkout/success'), { label: 'live run tail' });
     assertEqual(await page.locator('[data-lf-live-display]').count(), 1, 'one live display card');
@@ -1699,6 +1818,7 @@ async function runHomeLeg(browser, html, evidenceDir) {
     assert(statusText.includes('4 个任务运行中'), `topbar status 4 running: ${statusText}`);
     assertEqual(await page.locator('[data-lf-home-others]').getAttribute('data-lf-home-others'), '3', 'three other running tasks');
     assert((await page.locator('[data-lf-home-others]').innerText()).includes('另外 3 个任务在运行'), 'others sentence');
+    assertEqual(await page.locator('[data-lf-home-others]').evaluate((el) => el.tagName), 'BUTTON', 'others indicator is a button');
 
     // Plan block exists with the client-supplied 5 steps; progress uses real step states.
     assertEqual(await page.locator('[data-lf-thread-plan] [data-lf-thread-step]').count(), 5, 'five plan steps');
@@ -1716,15 +1836,28 @@ async function runHomeLeg(browser, html, evidenceDir) {
     assertEqual(recentIds, 'task-auto,task-demo,task-release,task-verify', 'recent task membership');
     const recentText = await page.locator('[data-lf-recent-tasks]').innerText();
     assert(recentText.includes('4 条'), 'recent count');
-    for (const needle of ['修复 checkout 布局', '自动巡检测试', '核对 checkout 页面', '发布前校验', '这里只读显示 AI 做了什么']) assert(recentText.includes(needle), `recent list ${needle}`);
+    for (const needle of ['修复 checkout 布局', '自动巡检测试', '核对 checkout 页面', '发布前校验', '点一条任务回看记录。']) assert(recentText.includes(needle), `recent list ${needle}`);
+    assert(!recentText.includes('这里只读显示 AI 做了什么'), 'old long tasks foot copy is gone');
+    assert(!recentText.includes('只读记录'), 'tasks column has no read-only record label');
+    assertEqual(await page.locator('[data-lf-clear-test-tasks]').count(), 0, 'no clear test-tasks action without ended probes');
 
     // Thread entries come from records only: calls with tool/title/time/args, inline output, file attachments.
     const entryIds = await page.locator('[data-lf-thread-entry]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-thread-entry')));
     for (const trace of ['tr-f1', 'tr-f5', 'tr-r4', 'tr-r5']) assert(entryIds.includes(trace), `thread entry ${trace}`);
+    // Lifecycle/bookkeeping cards never render as activity rows; their ids are absent too.
+    const entryTools = await page.locator('[data-lf-thread-entry] .dh-tool').evaluateAll((els) => els.map((el) => el.textContent));
+    for (const tool of ['task.begin', 'task.update', 'task.status', 'task.end', 'task.list']) {
+      assert(!entryTools.includes(tool), `lifecycle row hidden: ${tool}`);
+    }
+    for (const trace of ['tr-tb', 'tr-tu', 'tr-ts', 'tr-tl']) assert(!entryIds.includes(trace), `lifecycle entry hidden: ${trace}`);
     const r5 = page.locator('[data-lf-thread-entry="tr-r5"]');
     assert((await r5.innerText()).includes('runs.exec'), 'entry tool chip');
     assert((await r5.innerText()).includes('端到端测试'), 'entry title');
     assert((await r5.getAttribute('data-lf-thread-entry-state')) === 'running', 'running call state');
+    assertEqual(await r5.locator('[data-lf-thread-args]').count(), 0, 'runs.exec duplicate args row hidden');
+    assertEqual(await page.locator('[data-lf-thread-entry="tr-r4"] [data-lf-thread-args]').count(), 0, 'history runs.exec args row hidden');
+    assertEqual(await page.locator('[data-lf-thread-entry="tr-f1"] [data-lf-thread-args]').count(), 1, 'non-run tool keeps its args row');
+    assert((await page.locator('[data-lf-thread-entry="tr-f1"] [data-lf-thread-args]').innerText()).includes('src/pages/checkout'), 'non-run args text');
     assertEqual(await page.locator('[data-lf-thread-entry="tr-f1"] [data-lf-thread-attachment]').count(), 1, 'files.read attachment strip');
     assert((await page.locator('[data-lf-thread-entry="tr-f1"] [data-lf-thread-attachment]').innerText()).includes('src/pages/checkout'), 'attachment path');
     // Long output is collapsed with 展开; expanding shows the rest (including the latest tail),
@@ -1861,6 +1994,16 @@ async function runHomeLeg(browser, html, evidenceDir) {
     await waitFor(async () => (await page.locator('[data-lf-home="true"]').count()) === 1, { label: 'home after legacy view' });
     assertEqual(await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status'), 'running', 'Escape never pauses');
 
+    // Clicking the other-running indicator jumps to another running task (first other task). This
+    // pins the picked task (follow off), so it runs after the legacy-overlay Escape checks above.
+    await page.click('[data-lf-home-others]');
+    await waitFor(async () => (await page.locator('[data-lf-thread-task]').getAttribute('data-lf-thread-task')) !== MAIN_ID, { label: 'others jumps to another running task' });
+    const jumpedTask = await page.locator('[data-lf-thread-task]').getAttribute('data-lf-thread-task');
+    assert(['task-auto', 'task-verify', 'task-release'].includes(jumpedTask), `others jumps to a running task: ${jumpedTask}`);
+    assertEqual(await page.locator(`[data-lf-recent-task="${jumpedTask}"]`).getAttribute('aria-current'), 'true', 'jumped task is selected in the list');
+    await page.click(`[data-lf-recent-task="${MAIN_ID}"]`);
+    await waitFor(async () => (await page.locator('[data-lf-thread-task]').getAttribute('data-lf-thread-task')) === MAIN_ID, { label: 'back to the main task' });
+
     assertEqual(operatorWriteRequests(state).length, 0, 'no operator writes on the home leg');
     assertEqual(await count(state, 'GET', '/events'), 1, 'one /events stream');
     assertEqual(await count(state, 'GET', '/api/local/tasks'), 1, 'one tasks list read (no polling)');
@@ -1939,7 +2082,71 @@ async function runHomeLeg(browser, html, evidenceDir) {
       await fixture.close();
     }
   }
-  evidence.shots = ['home-running.png', 'home-paused.png', 'live-card-browser.png', 'live-expanded.png', 'live-expanded-browser.png', 'live-expanded-390.png', 'home-local-tools.png', 'settings-advanced-legacy.png'];
+
+  // ── clear test tasks: only the ended probe goes; a running probe and real records stay ───────
+  {
+    const state = createState({ joined: true, scenario: 'clear' });
+    const fixture = await startFixture(state, html);
+    const { context, page } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
+    try {
+      await page.setViewportSize({ width: 1878, height: 896 });
+      await goto(page, fixture.base);
+      await waitFor(async () => (await page.locator('[data-lf-thread-task]').getAttribute('data-lf-thread-task')) === MAIN_ID, { label: 'clear scenario main thread' });
+      await waitFor(async () => (await page.locator('[data-lf-clear-test-tasks]').count()) === 1, { label: 'clear test tasks action' });
+      await noHorizontalOverflow(page, 'clear scenario 1878');
+      const clearButton = page.locator('[data-lf-clear-test-tasks]');
+      assertEqual(await clearButton.innerText(), '清除测试任务 (1)', 'clear action counts only ended probes');
+      const clearTitle = (await clearButton.getAttribute('title')) ?? '';
+      for (const needle of ['已结束', '不会中断', '真实记录']) assert(clearTitle.includes(needle), `clear tooltip ${needle}: ${clearTitle}`);
+      assertEqual(await page.locator('[data-lf-recent-task]').count(), 4, 'four fixture tasks before clear');
+      // The new action fits the narrow drawer too (390) without horizontal overflow or clipping.
+      await page.setViewportSize({ width: 390, height: 844 });
+      await settle(page);
+      await noHorizontalOverflow(page, 'clear scenario 390', { allowHeight: true });
+      await noClippedBoxes(page, '[data-lf-home="true"]', 'clear scenario 390');
+      await page.setViewportSize({ width: 1878, height: 896 });
+      await settle(page);
+
+      // Pick the ended probe: a history record beside two running tasks (one real, one probe).
+      await page.click(`[data-lf-recent-task="${CLEAR_ENDED_ID}"]`);
+      await waitFor(async () => (await page.locator('[data-lf-thread-task]').getAttribute('data-lf-thread-task')) === CLEAR_ENDED_ID, { label: 'ended probe thread' });
+      await waitFor(async () => (await page.locator('[data-lf-thread-entry="tr-cp"]').count()) === 1, { label: 'ended probe detail' });
+      assertEqual(await page.locator('[data-lf-thread-eyebrow]').innerText(), '历史任务', 'probe history eyebrow');
+      assert((await page.locator('[data-lf-thread-state-tag]').innerText()).includes('已完成'), 'probe state tag');
+      assertEqual(await page.locator('[data-lf-thread-entry="tr-cb"], [data-lf-thread-entry="tr-ce"]').count(), 0, 'probe lifecycle rows hidden');
+      assertEqual(await page.locator('[data-lf-thread-entry="tr-cp"] [data-lf-thread-args]').count(), 0, 'probe runs.exec args row hidden');
+      await settle(page);
+      await shot(page, evidenceDir, 'home-clear-before.png');
+
+      await clearButton.click();
+      await waitFor(async () => (await page.locator('[data-lf-clear-test-tasks]').count()) === 0, { label: 'clear action gone after clearing' });
+      await waitFor(async () => (await page.locator('[data-lf-thread-task]').getAttribute('data-lf-thread-task')) === MAIN_ID, { label: 'selection falls back to the remaining running task' });
+      assertEqual(state.clearBodies.length, 1, 'one clear POST');
+      assertEqual(JSON.stringify(state.clearBodies[0]), '{}', 'clear request body is {}');
+      assertEqual(state.requests.filter((r) => r.method === 'POST' && r.path === '/api/local/operator/tasks/clear-tests').length, 1, 'clear route hit once');
+      assertEqual(state.lastClearResponse?.ok, true, 'clear response ok');
+      assertEqual(state.lastClearResponse?.cleared, 1, 'clear response cleared count');
+      assertEqual(JSON.stringify(state.lastClearResponse?.task_ids), JSON.stringify([CLEAR_ENDED_ID]), 'clear response task ids');
+      assertEqual(state.lastClearResponse?.kept_running, 1, 'running probe counted as kept');
+      const remainingIds = await page.locator('[data-lf-recent-task]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-recent-task')).sort());
+      assertEqual(remainingIds.join(','), [CLEAR_RUNNING_ID, MAIN_ID, REAL_ENDED_ID].sort().join(','), 'only the ended probe was removed');
+      assertEqual(await page.locator(`[data-lf-recent-task="${CLEAR_RUNNING_ID}"]`).getAttribute('data-lf-recent-state'), 'running', 'running probe kept running');
+      assertEqual(await page.locator(`[data-lf-recent-task="${REAL_ENDED_ID}"]`).getAttribute('data-lf-recent-state'), 'completed', 'real ended record kept');
+      await waitFor(async () => (await page.locator('[data-lf-home-status]').innerText()).includes('2 个任务运行中'), { label: 'two tasks running after clear' });
+      assertEqual(await page.locator('[data-lf-home-others]').getAttribute('data-lf-home-others'), '1', 'running probe remains the other running task');
+      assert((await page.locator('[data-lf-thread-title]').innerText()).includes(MAIN_TITLE), 'falls back to the main running task');
+      const operatorWrites = operatorWriteRequests(state);
+      assertEqual(operatorWrites.length, 1, `one operator write (clear): ${operatorWrites.map((r) => `${r.method} ${r.path}`).join(' | ')}`);
+      assertEqual(operatorWrites[0]?.path, '/api/local/operator/tasks/clear-tests', 'the only operator write is clear-tests');
+      assertEqual(await count(state, 'GET', '/api/local/tasks'), 2, 'the task list is re-read once after clearing');
+      await settle(page);
+      await shot(page, evidenceDir, 'home-clear-after.png');
+    } finally {
+      await context.close();
+      await fixture.close();
+    }
+  }
+  evidence.shots = ['home-running.png', 'home-paused.png', 'live-card-browser.png', 'live-expanded.png', 'live-expanded-browser.png', 'live-expanded-390.png', 'home-local-tools.png', 'settings-advanced-legacy.png', 'home-clear-before.png', 'home-clear-after.png'];
   return evidence;
 }
 
@@ -1988,7 +2195,7 @@ async function runStatesLeg(browser, html, evidenceDir) {
       assertEqual(await page.locator('[data-lf-live-display]').count(), 0, 'idle empty page has no live card');
       await settle(page);
       await shot(page, evidenceDir, 'home-idle-history.png');
-      // Clicking a past task opens the same thread marked 历史任务 · 只读.
+      // Clicking a past task opens the same thread marked 历史任务 (the one read-only note lives in the header).
       await page.click('[data-lf-recent-task="task-demo"]');
       await waitFor(async () => (await page.locator('[data-lf-thread]').count()) === 1, { label: 'history thread' });
       assertEqual(await page.locator('[data-lf-thread-task]').getAttribute('data-lf-thread-task'), 'task-demo', 'history thread is the picked task');
@@ -1996,7 +2203,7 @@ async function runStatesLeg(browser, html, evidenceDir) {
       assertEqual(await page.locator('[data-lf-recent-task][aria-current="true"]').count(), 1, 'one selected history task');
       assertEqual(await page.locator('[data-lf-thread]').getAttribute('data-lf-thread-history'), 'true', 'history marker');
       const eyebrow = await page.locator('[data-lf-thread-eyebrow]').innerText();
-      assertEqual(eyebrow, '历史任务 · 只读', 'history eyebrow');
+      assertEqual(eyebrow, '历史任务', 'history eyebrow');
       assert((await page.locator('[data-lf-thread-state-tag]').innerText()).includes('已中止'), 'history state tag');
       assertEqual(await page.locator('[data-lf-home-paused], [data-lf-home-disconnected], [data-lf-home-reconnect]').count(), 0, 'history has no live banners');
       assertEqual(await page.locator('[data-lf-live-display]').count(), 0, 'history task has no live card');
@@ -2004,6 +2211,46 @@ async function runStatesLeg(browser, html, evidenceDir) {
       await settle(page);
       await shot(page, evidenceDir, 'home-history.png');
       evidence.history = { eyebrow, state: await page.locator('[data-lf-thread-state-tag]').innerText() };
+    } finally {
+      await context.close();
+      await fixture.close();
+    }
+  }
+  // ── history beside one running task: the topbar names the running count, not "AI is working" ──
+  {
+    const state = createState({ joined: false, scenario: 'history-other' });
+    const fixture = await startFixture(state, html);
+    const { context, page } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
+    try {
+      await goto(page, fixture.base);
+      await waitFor(async () => (await page.locator('[data-lf-thread-task]').getAttribute('data-lf-thread-task')) === MAIN_ID, { label: 'history-other main thread' });
+      await page.click(`[data-lf-recent-task="${REAL_ENDED_ID}"]`);
+      await waitFor(async () => (await page.locator('[data-lf-thread-task]').getAttribute('data-lf-thread-task')) === REAL_ENDED_ID, { label: 'history-other ended task selected' });
+      await waitFor(async () => (await page.locator('[data-lf-thread-entry="tr-rx"]').count()) === 1, { label: 'history-other detail loaded' });
+      assertEqual(await page.locator('[data-lf-thread-eyebrow]').innerText(), '历史任务', 'history-other eyebrow');
+      assert((await page.locator('[data-lf-thread-state-tag]').innerText()).includes('已完成'), 'history-other state tag');
+      // One other task is running; the selected record is not it, so the topbar names the count.
+      const statusText = await page.locator('[data-lf-home-status]').innerText();
+      assert(statusText.includes('1 个任务运行中'), `history-other status names the running count: ${statusText}`);
+      assert(!statusText.includes('AI 正在操作'), `history-other status does not claim AI is working: ${statusText}`);
+      const othersButton = page.locator('[data-lf-home-others]');
+      assertEqual(await othersButton.getAttribute('data-lf-home-others'), '1', 'one other running task');
+      assertEqual(await othersButton.evaluate((el) => el.tagName), 'BUTTON', 'others indicator is clickable');
+      assert((await othersButton.innerText()).includes('另外 1 个任务在运行'), 'history-other others sentence');
+      // Lifecycle rows stay hidden; task.handback stays visible; runs.exec args stay hidden.
+      assertEqual(await page.locator('[data-lf-thread-entry="tr-rb"], [data-lf-thread-entry="tr-re"]').count(), 0, 'history-other lifecycle rows hidden');
+      assertEqual(await page.locator('[data-lf-thread-entry="tr-rh"]').count(), 1, 'history-other handback action visible');
+      assert((await page.locator('[data-lf-thread-entry="tr-rh"]').innerText()).includes('task.handback'), 'handback tool chip');
+      assertEqual(await page.locator('[data-lf-thread-entry="tr-rx"] [data-lf-thread-args]').count(), 0, 'history-other runs.exec args hidden');
+      await scrollThreadTop(page);
+      await settle(page);
+      await shot(page, evidenceDir, 'home-history-other.png');
+      // Clicking the indicator jumps to that running task and restores "AI is working".
+      await othersButton.click();
+      await waitFor(async () => (await page.locator('[data-lf-thread-task]').getAttribute('data-lf-thread-task')) === MAIN_ID, { label: 'others jumps to the running task' });
+      await waitFor(async () => (await page.locator('[data-lf-home-status]').innerText()).includes('AI 正在操作'), { label: 'running task restores AI is working' });
+      assertEqual(await page.locator('[data-lf-home-others]').count(), 0, 'no others left on the running task');
+      await assertNoHumanControls(page, state, 'history-other');
     } finally {
       await context.close();
       await fixture.close();
@@ -2042,7 +2289,7 @@ async function runStatesLeg(browser, html, evidenceDir) {
       await fixture.close();
     }
   }
-  evidence.shots = ['home-failure.png', 'home-idle-history.png', 'home-history.png', 'home-reconnecting.png'];
+  evidence.shots = ['home-failure.png', 'home-idle-history.png', 'home-history.png', 'home-history-other.png', 'home-reconnecting.png'];
   return evidence;
 }
 
@@ -2056,7 +2303,7 @@ async function runLayoutLeg(browser, html, evidenceDir) {
     await waitFor(async () => (await page.locator('[data-lf-thread]').count()) === 1, { label: 'layout thread' });
     await waitFor(async () => (await page.locator('[data-lf-thread-entry="tr-r5"]').count()) === 1, { label: 'layout entries' });
     await settle(page);
-    for (const width of [1600, 1280, 1200, 980, 860, 760, 560, 390]) {
+    for (const width of [1878, 1600, 1280, 1200, 980, 860, 760, 560, 390]) {
       const height = width <= 760 ? 844 : 896;
       await page.setViewportSize({ width, height });
       await settle(page);
@@ -2081,6 +2328,8 @@ async function runLayoutLeg(browser, html, evidenceDir) {
       assert(info.topbarOverflow <= 1, `home@${width}: topbar fits: ${JSON.stringify(info)}`);
       assert(info.rail !== null && info.rail.r <= info.innerWidth + 1, `home@${width}: rail inside viewport`);
       assert(info.thread !== null && info.thread.l >= info.rail.r - 1 && info.thread.r <= info.innerWidth + 1, `home@${width}: thread inside the main column: ${JSON.stringify(info)}`);
+      assert(info.thread.w <= 1080 + 1, `home@${width}: thread column is capped at 1080px: ${JSON.stringify(info)}`);
+      if (width === 1878) assert(info.thread.w >= 1000, `home@1878: thread column uses the wider cap: ${JSON.stringify(info)}`);
       evidence.widths.push({ width, info });
       if (width === 1600) await shot(page, evidenceDir, 'layout-home-1600.png');
       if (width === 390) await shot(page, evidenceDir, 'layout-home-390.png');
@@ -2540,14 +2789,19 @@ async function runEnLeg(browser, html, evidenceDir) {
     await goto(page, fixture.base);
     await waitFor(async () => (await page.locator('[data-lf-thread]').count()) === 1, { label: 'EN thread' });
     await waitFor(async () => (await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status')) === 'running', { label: 'EN running status' });
-    assertEqual(await page.locator('[data-lf-thread-eyebrow]').innerText(), 'AI task · Read-only record', 'EN thread eyebrow');
+    assertEqual(await page.locator('[data-lf-thread-eyebrow]').innerText(), 'AI task', 'EN thread eyebrow');
     const meta = await page.locator('[data-lf-thread-meta]').innerText();
     for (const needle of ['Source This machine AI', 'Client claude-code 1.0']) assert(meta.includes(needle), `EN thread meta ${needle}: ${meta}`);
-    assert((await page.locator('[data-lf-readonly-note]').innerText()).includes('desktop tray with Stop AI Work'), 'EN read-only stop note');
+    const enNote = await page.locator('[data-lf-readonly-note]').innerText();
+    for (const needle of ['Read-only', 'DSH', 'desktop tray Stop AI Work']) assert(enNote.includes(needle), `EN read-only note ${needle}: ${enNote}`);
+    assertEqual(await page.locator('.dh-foot-note').count(), 0, 'EN has no footer read-only record note');
     const railText = await page.locator('[data-lf-rail]').innerText();
     for (const label of ['Workbench', 'Settings']) assert(railText.includes(label), `EN rail ${label}`);
     assert((await page.locator('[data-lf-home-status]').innerText()).includes('tasks running'), 'EN status text');
     assert((await page.locator('[data-lf-recent-tasks]').innerText()).includes('4 total'), 'EN recent count');
+    const enRecent = await page.locator('[data-lf-recent-tasks]').innerText();
+    assert(enRecent.includes('Pick a task to review its record.'), 'EN short tasks foot');
+    assert(!enRecent.includes('This page only shows what the AI did.') && !enRecent.includes('Read-only record'), 'EN old read-only tasks copy is gone');
     assert((await page.locator('[data-lf-home-others]').innerText()).includes('3 other tasks running'), 'EN others sentence');
     // Topbar is English apart from the 中文 language button.
     const topbar = (await page.locator('[data-lf-topbar]').innerText()).replace(/中文/g, '');
@@ -2581,7 +2835,7 @@ async function runEnLeg(browser, html, evidenceDir) {
     await page.click('[data-lf-locale="zh"]');
     await waitFor(async () => (await page.locator('[data-lf-rail]').innerText()).includes('工作台'), { label: 'zh rail after switch' });
     await page.click('[data-lf-rail-btn="home"]');
-    await waitFor(async () => (await page.locator('[data-lf-thread-eyebrow]').innerText()) === 'AI 任务 · 只读记录', { label: 'zh thread after switch' });
+    await waitFor(async () => (await page.locator('[data-lf-thread-eyebrow]').innerText()) === 'AI 任务', { label: 'zh thread after switch' });
     evidence.shots = ['en-home.png'];
     return evidence;
   } finally {

@@ -1,10 +1,12 @@
 /**
- * The local page's UI language: English by default, Chinese on request.
+ * The local page's UI language: Chinese when the browser prefers Chinese (or the operator
+ * switched to it), English otherwise.
  *
  * A tiny external store (no provider) so the language switch in the topbar updates every
- * mounted component at once and survives reloads in localStorage. AI-provided task titles,
- * tool names, paths and other device data are never translated; only page-owned chrome uses
- * this store.
+ * mounted component at once and survives reloads in localStorage. A stored manual choice
+ * (`summrise.locale` = "zh" | "en") always wins; with no stored choice the browser's preferred
+ * language decides. AI-provided task titles, tool names, paths and other device data are never
+ * translated; only page-owned chrome uses this store.
  */
 import { useCallback, useSyncExternalStore } from "react";
 
@@ -13,14 +15,46 @@ export type Locale = "en" | "zh";
 export const LOCALE_STORAGE_KEY = "summrise.locale";
 export const DEFAULT_LOCALE: Locale = "en";
 
+/**
+ * The browser-language rule: the preferred language tag (`navigator.languages[0]`, else
+ * `navigator.language`) starting with "zh" (case-insensitive) selects Chinese; every other
+ * language falls back to {@link DEFAULT_LOCALE}. Pure so the rule is testable without a DOM.
+ */
+export function localeFromBrowserLanguage(
+  languages?: readonly string[] | null,
+  language?: string | null
+): Locale {
+  const preferred = (languages?.[0] ?? language ?? "").trim().toLowerCase();
+  return preferred.startsWith("zh") ? "zh" : DEFAULT_LOCALE;
+}
+
+/** The complete initial-language rule: a stored manual choice wins, else the browser language. */
+export function resolveInitialLocale(
+  stored: string | null | undefined,
+  languages?: readonly string[] | null,
+  language?: string | null
+): Locale {
+  if (stored === "zh" || stored === "en") return stored;
+  return localeFromBrowserLanguage(languages, language);
+}
+
+function readBrowserLanguage(): { languages: readonly string[] | undefined; language: string | undefined } {
+  if (typeof navigator === "undefined") return { languages: undefined, language: undefined };
+  return {
+    languages: Array.isArray(navigator.languages) ? navigator.languages : undefined,
+    language: typeof navigator.language === "string" ? navigator.language : undefined
+  };
+}
+
 function readInitialLocale(): Locale {
+  let stored: string | null = null;
   try {
-    const stored = window.localStorage.getItem(LOCALE_STORAGE_KEY);
-    if (stored === "zh" || stored === "en") return stored;
+    stored = window.localStorage.getItem(LOCALE_STORAGE_KEY);
   } catch {
-    /* storage unavailable: keep the default */
+    /* storage unavailable: fall back to the browser language */
   }
-  return DEFAULT_LOCALE;
+  const { languages, language } = readBrowserLanguage();
+  return resolveInitialLocale(stored, languages, language);
 }
 
 let currentLocale: Locale | null = null;
@@ -49,9 +83,13 @@ export function setLocale(next: Locale): void {
   for (const listener of listeners) listener();
 }
 
-/** Test seam: reset the in-memory language without throwing when storage is absent. */
-export function resetLocaleForTest(next: Locale = DEFAULT_LOCALE): void {
-  currentLocale = next === "zh" ? "zh" : "en";
+/**
+ * Test seam: reset the in-memory language and clear the stored manual choice without throwing
+ * when storage is absent. With `next`, pin that language; without it, the next read resolves from
+ * the browser language again.
+ */
+export function resetLocaleForTest(next?: Locale): void {
+  currentLocale = next === undefined ? null : next === "zh" ? "zh" : "en";
   try {
     window.localStorage.removeItem(LOCALE_STORAGE_KEY);
   } catch {
