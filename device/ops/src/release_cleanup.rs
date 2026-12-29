@@ -1,18 +1,23 @@
 //! `release-cleanup`: the detached SYSTEM task that ends the release's auto tasks and leaked probe
-//! tasks after a release rollout, posts the facts to the hub receiver, and unregisters itself.
+//! tasks after a release rollout, clears the ended test records from the page's retained list,
+//! posts the facts to the hub receiver, and unregisters itself.
 //!
 //! It only talks to the local loopback API (the AI doors are paused by design at that moment):
 //! `GET /`, `GET /api/panel`, `GET /api/local/tasks`, then for each matching running task
 //! `POST /api/local/operator/pause {"scope":"task","task_id":ID,"paused":true}` followed by
 //! `POST /api/local/operator/tasks/ID/end {"outcome":"completed","reason":"release_cleanup"}`.
-//! Matching is exactly the old cleanup's rule: `origin=auto` tasks started at or after
-//! `--cutoff-ms`, and `origin=api` tasks whose title starts with `Release`
-//! started at or after the cutoff. Unrelated tasks are never touched.
+//! Then it calls `POST /api/local/operator/tasks/clear-tests {}`, which drops the *ended*
+//! release/acceptance probe tasks (explicit `api` tasks whose client starts with `Summrise
+//! Release Probe`, whose title starts with `Release`, or whose title is an `R-3 … probe`) from the
+//! page's retained task list without touching running tasks, operator work or real records.
+//! Matching for the running end step follows the old cleanup's rule plus the same probe rule:
+//! `origin=auto` tasks started at or after `--cutoff-ms`, and `origin=api` probe tasks started at
+//! or after the cutoff. Unrelated tasks are never touched.
 //!
-//! Order: sleep ~12 s (the register/start probe task must finish), probe before, end matches, probe
-//! after, POST `{label, at, cutoff, page, panel, tasks_before, running_before, ended, tasks_after}`
-//! to `--receiver-url`, unregister `LeadCleanup216` (`--if-present`), print one JSON object. It
-//! never deletes `summrise-ops.exe`.
+//! Order: sleep ~12 s (the register/start probe task must finish), probe before, end matches,
+//! clear ended test records, probe after, POST `{label, at, cutoff, page, panel, tasks_before,
+//! running_before, ended, cleared_tests, tasks_after}` to `--receiver-url`, unregister
+//! `LeadCleanup216` (`--if-present`), print one JSON object. It never deletes `summrise-ops.exe`.
 
 // Windows-only helpers are dead code on non-Windows builds; the library still compiles and
 // tests there, and the CLI reports `unsupported_platform`.
@@ -77,9 +82,26 @@ fn encode_path_segment(segment: &str) -> String {
     out
 }
 
+/// Whether a task title is a release/acceptance probe: `Release…`, or an `R-3 … probe`. The
+/// release-cleanup rule is version-agnostic so a rollout never needs a code edit to clean up its
+/// own probe tasks.
+fn is_probe_title(title: &str) -> bool {
+    title.starts_with("Release")
+        || (title.starts_with("R-3 ") && title.to_ascii_lowercase().contains("probe"))
+}
+
+/// Whether a task summary carries the release-probe client attribution (`Summrise Release Probe…`).
+fn is_probe_client(task: &Value) -> bool {
+    task.get("client")
+        .and_then(|client| client.get("name"))
+        .and_then(Value::as_str)
+        .is_some_and(|name| name.starts_with("Summrise Release Probe"))
+}
+
 /// Whether a task summary is one the cleanup owns: `origin=auto` at/after the cutoff, or an
-/// `origin=api` release probe (`title` starts with `Release`) at/after the cutoff. The rule is
-/// version-agnostic so a rollout never needs a code edit to clean up its own probe tasks.
+/// `origin=api` release/acceptance probe (probe client, `title` starts with `Release`, or an
+/// `R-3 … probe`) at/after the cutoff. The rule is version-agnostic so a rollout never needs a
+/// code edit to clean up its own probe tasks.
 pub fn is_cleanup_target(task: &Value, cutoff_ms: u64) -> bool {
     let started = task
         .get("started_at_ms")
@@ -94,7 +116,7 @@ pub fn is_cleanup_target(task: &Value, cutoff_ms: u64) -> bool {
     }
     if origin == "api" {
         let title = task.get("title").and_then(Value::as_str).unwrap_or("");
-        return title.starts_with("Release");
+        return is_probe_client(task) || is_probe_title(title);
     }
     false
 }
@@ -193,6 +215,49 @@ fn post_json(base: &str, path: &str, body: &Value) -> Result<u16, String> {
     }
 }
 
+/// POST a JSON body to a local route and return either the parsed object answer or a JSON error
+/// object (`{ok:false, status, error}` so the cleanup result document always carries the facts).
+fn post_json_value(base: &str, path: &str, body: &Value) -> Value {
+    let url = format!("{base}{path}");
+    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
+    match crate::http::fetch(
+        "POST",
+        &url,
+        Some(base),
+        &[("Content-Type".to_owned(), "application/json".to_owned())],
+        Some(&bytes),
+        HTTP_TIMEOUT_MS,
+        BODY_CAP,
+    ) {
+        Ok(response) => {
+            if !(200..300).contains(&response.status) {
+                return json!({
+                    "ok": false,
+                    "status": response.status,
+                    "error": format!("HTTP {}: {}", response.status, body_preview(&response.body)),
+                });
+            }
+            match serde_json::from_slice::<Value>(&response.body) {
+                Ok(value @ Value::Object(_)) => value,
+                Ok(_) => json!({
+                    "ok": false,
+                    "status": response.status,
+                    "error": "the endpoint answered with a non-object JSON value",
+                }),
+                Err(error) => json!({
+                    "ok": false,
+                    "status": response.status,
+                    "error": format!(
+                        "the endpoint answered a non-JSON body ({error}): {}",
+                        body_preview(&response.body)
+                    ),
+                }),
+            }
+        }
+        Err(error) => json!({ "ok": false, "status": Value::Null, "error": error.message }),
+    }
+}
+
 /// POST the result JSON to the receiver. Returns `(http_status, error_message)`.
 fn post_result(receiver_url: &str, result: &Value) -> (Option<u16>, Option<String>) {
     let bytes = match serde_json::to_vec(result) {
@@ -287,14 +352,24 @@ pub fn run(command: &ReleaseCleanupCommand) -> (Value, i32) {
             }));
         }
 
-        // 4) After probes.
+        // 4) Clear ended release/acceptance test records from the page's retained task list. The
+        // route never removes running or non-test tasks; it only drops ended probes and audits
+        // `operator.tasks_cleared`.
+        let cleared_tests = post_json_value(
+            &base,
+            "/api/local/operator/tasks/clear-tests",
+            &json!({}),
+        );
+        let cleared_ok = cleared_tests.get("ok").and_then(Value::as_bool) == Some(true);
+
+        // 5) After probes.
         let tasks_after = get_json(&base, "/api/local/tasks");
         let still_running = matching_running(&tasks_after, command.cutoff_ms);
         let running_after = ids_of(&still_running);
         let page_after = get_page(&base);
         let panel_after = get_json(&base, "/api/panel");
 
-        // 5) Build the result: the receiver-shaped document (the old keys) plus diagnostics.
+        // 6) Build the result: the receiver-shaped document (the old keys) plus diagnostics.
         let mut result = Map::new();
         result.insert("label".into(), json!(command.label));
         result.insert("at".into(), json!(now_iso_utc()));
@@ -305,13 +380,14 @@ pub fn run(command: &ReleaseCleanupCommand) -> (Value, i32) {
         result.insert("tasks_before".into(), tasks_before);
         result.insert("running_before".into(), json!(running_before));
         result.insert("ended".into(), json!(ended));
+        result.insert("cleared_tests".into(), cleared_tests);
         result.insert("tasks_after".into(), tasks_after);
         result.insert("running_after".into(), json!(running_after));
         result.insert("ended_detail".into(), json!(ended_detail));
         result.insert("page_before".into(), page);
         result.insert("panel_before".into(), panel);
 
-        // 6) POST to the receiver.
+        // 7) POST to the receiver.
         let result_value = Value::Object(result.clone());
         let (receiver_status, receiver_error) = post_result(&command.receiver_url, &result_value);
         let receiver_ok = receiver_error.is_none();
@@ -325,7 +401,7 @@ pub fn run(command: &ReleaseCleanupCommand) -> (Value, i32) {
             }),
         );
 
-        // 7) Unregister this task (--if-present) and record the outcome; never delete the runner.
+        // 8) Unregister this task (--if-present) and record the outcome; never delete the runner.
         let unregistered = match crate::task::unregister(CLEANUP_TASK_NAME, true) {
             Ok(removed) => json!(removed),
             Err(error) => {
@@ -339,7 +415,10 @@ pub fn run(command: &ReleaseCleanupCommand) -> (Value, i32) {
         result.insert("unregistered".into(), unregistered);
 
         let complete =
-            receiver_ok && running_after.is_empty() && ended.len() == running_before.len();
+            receiver_ok
+                && cleared_ok
+                && running_after.is_empty()
+                && ended.len() == running_before.len();
         result.insert("ok".into(), json!(complete));
         let exit = if complete {
             EXIT_OK
@@ -377,11 +456,30 @@ mod tests {
                 task("probe-nonrelease", "api", "Other 2.2.16", "running", 1_500),
                 task("probe-any-version", "api", "Release probe 2.2.15", "running", 1_500),
                 task("probe-old", "api", "Release probe 2.2.16", "running", 500),
+                task("r3-new", "api", "R-3 2026-12-29 real DSH attribution probe (2.2.19)", "running", 1_500),
+                task("r3-old", "api", "R-3 2026-12-29 real DSH attribution probe (2.2.18)", "running", 500),
+                task("r3-not-probe", "api", "R-3 2026-12-29 report", "running", 1_500),
+                json!({
+                    "task_id": "probe-client",
+                    "origin": "api",
+                    "title": "Nightly verification",
+                    "client": { "name": "Summrise Release Probe 2.2.19" },
+                    "state": "running",
+                    "started_at_ms": 1_500,
+                }),
+                json!({
+                    "task_id": "real-client",
+                    "origin": "api",
+                    "title": "Nightly verification",
+                    "client": { "name": "work.saisi.online" },
+                    "state": "running",
+                    "started_at_ms": 1_500,
+                }),
                 task("api-other", "api", "Operator work", "running", 2_000),
                 task("auto-done", "auto", "anything", "completed", 2_000),
                 task("page-new", "page", "Release 2.2.16", "running", 2_000),
             ],
-            "total": 9
+            "total": 14
         });
         let matched = matching_running(&tasks, cutoff);
         assert_eq!(
@@ -390,8 +488,13 @@ mod tests {
                 "auto-new".to_owned(),
                 "probe-new".to_owned(),
                 "probe-any-version".to_owned(),
+                "r3-new".to_owned(),
+                "probe-client".to_owned(),
             ]
         );
+        // The same predicate, applied to an ended task, identifies the clear-tests targets.
+        let ended = task("ended-probe", "api", "Release probe 2.2.19", "completed", 1_500);
+        assert!(is_cleanup_target(&ended, cutoff));
     }
 
     #[test]
