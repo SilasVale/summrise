@@ -1289,7 +1289,7 @@ mod tests {
         reg.end_task(&running.id, &h, TaskState::Aborted, None, 1_400)
             .unwrap();
         assert_eq!(
-            reg.remove_ended_tasks(&[running.id.clone()]),
+            reg.remove_ended_tasks(std::slice::from_ref(&running.id)),
             vec![running.id.clone()]
         );
         assert!(reg.task(&running.id).is_none());
