@@ -2870,7 +2870,11 @@ async fn operator_stop_while_already_paused_still_cancels_in_flight_calls() {
 
 // ── Operator clear-tests: remove ended release/acceptance probes only ────────────────────────
 
-async fn clear_tests_begin(device: &Device, title: &str, client_name: Option<&str>) -> (Client, String) {
+async fn clear_tests_begin(
+    device: &Device,
+    title: &str,
+    client_name: Option<&str>,
+) -> (Client, String) {
     let mut client = Client::authorized(device).with_manual_task();
     if let Some(name) = client_name {
         client = client.with_header("X-Summrise-Client-Name", name);
@@ -2963,7 +2967,10 @@ async fn clear_tests_route_removes_only_ended_release_and_r3_probes() {
         .filter_map(Value::as_str)
         .collect();
     for id in [&release_id, &r3_id, &attributed_id] {
-        assert!(cleared_ids.contains(&id.as_str()), "cleared {id}: {cleared}");
+        assert!(
+            cleared_ids.contains(&id.as_str()),
+            "cleared {id}: {cleared}"
+        );
     }
 
     // The page list keeps the real task and the running probe, dropping only the three ended
@@ -2977,7 +2984,10 @@ async fn clear_tests_route_removes_only_ended_release_and_r3_probes() {
         .filter_map(|task| task["task_id"].as_str())
         .collect();
     for id in [&release_id, &r3_id, &attributed_id] {
-        assert!(!listed.contains(&id.as_str()), "cleared task {id} still listed: {list}");
+        assert!(
+            !listed.contains(&id.as_str()),
+            "cleared task {id} still listed: {list}"
+        );
     }
     assert!(listed.contains(&real_id.as_str()), "real task kept: {list}");
     assert!(

@@ -355,11 +355,8 @@ pub fn run(command: &ReleaseCleanupCommand) -> (Value, i32) {
         // 4) Clear ended release/acceptance test records from the page's retained task list. The
         // route never removes running or non-test tasks; it only drops ended probes and audits
         // `operator.tasks_cleared`.
-        let cleared_tests = post_json_value(
-            &base,
-            "/api/local/operator/tasks/clear-tests",
-            &json!({}),
-        );
+        let cleared_tests =
+            post_json_value(&base, "/api/local/operator/tasks/clear-tests", &json!({}));
         let cleared_ok = cleared_tests.get("ok").and_then(Value::as_bool) == Some(true);
 
         // 5) After probes.
@@ -414,11 +411,10 @@ pub fn run(command: &ReleaseCleanupCommand) -> (Value, i32) {
         };
         result.insert("unregistered".into(), unregistered);
 
-        let complete =
-            receiver_ok
-                && cleared_ok
-                && running_after.is_empty()
-                && ended.len() == running_before.len();
+        let complete = receiver_ok
+            && cleared_ok
+            && running_after.is_empty()
+            && ended.len() == running_before.len();
         result.insert("ok".into(), json!(complete));
         let exit = if complete {
             EXIT_OK
@@ -493,7 +489,13 @@ mod tests {
             ]
         );
         // The same predicate, applied to an ended task, identifies the clear-tests targets.
-        let ended = task("ended-probe", "api", "Release probe 2.2.19", "completed", 1_500);
+        let ended = task(
+            "ended-probe",
+            "api",
+            "Release probe 2.2.19",
+            "completed",
+            1_500,
+        );
         assert!(is_cleanup_target(&ended, cutoff));
     }
 

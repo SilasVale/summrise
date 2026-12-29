@@ -1995,7 +1995,6 @@ impl DeviceServer {
             "task": task_json,
         }))
     }
-
 }
 
 /// The approval wait's terminal outcome.
