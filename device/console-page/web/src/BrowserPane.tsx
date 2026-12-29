@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRequestGate } from "./requests";
 import { callTool, toolFailure, type Grant } from "./terminal";
 import { PageHeading } from "./PageHeading";
+import { tr, useTr } from "./local/locale";
 import "./styles/workspaces.css";
 
 type Target = { id: string; url?: string; title?: string; type?: string };
@@ -21,14 +22,24 @@ function isPageTarget(entry: Target): boolean {
 /** How slow "live" is: one screenshot per interval, because a CDP screencast is a transport of its own. */
 const LIVE_MS = 1_500;
 /** The interval the operator reads comes from the interval the timer uses. */
-const LIVE_LABEL = `Live · ${LIVE_MS / 1_000} s`;
+const liveLabel = () => tr(`实时 · ${LIVE_MS / 1_000} 秒`, `Live · ${LIVE_MS / 1_000} s`);
 /** No browser, or no usable page: the address form below is what starts one. */
-const NO_BROWSER =
-  "No browser is open on this machine. Type an address below and choose Open new tab to start one.";
-const NO_PAGE =
-  "No browser page is open on this machine. Type an address below and choose Open new tab to start one.";
+const noBrowser = () =>
+  tr(
+    "这台电脑上没有打开的浏览器。在下方输入地址并选择“打开新标签页”来启动一个。",
+    "No browser is open on this machine. Type an address below and choose Open new tab to start one."
+  );
+const noPage = () =>
+  tr(
+    "这台电脑上没有打开的浏览器页面。在下方输入地址并选择“打开新标签页”来启动一个。",
+    "No browser page is open on this machine. Type an address below and choose Open new tab to start one."
+  );
 /** A down machine cannot list or open a browser; the empty state must not invite the click. */
-const OFFLINE = "The machine is offline; its browser cannot be listed or opened until it reconnects.";
+const offlineSentence = () =>
+  tr(
+    "机器离线；重新连接前无法列出或打开浏览器。",
+    "The machine is offline; its browser cannot be listed or opened until it reconnects."
+  );
 
 /**
  * The two sentences a browser launch failure earns, and the one recovery the pane already offers.
@@ -39,19 +50,25 @@ const OFFLINE = "The machine is offline; its browser cannot be listed or opened 
  * a protocol or HTTP error, the grant — keeps its own answer: "did not come up" would state a cause
  * the answer does not prove, and its fix is not this pane's Stop/Refresh pair.
  */
-const BROWSER_DOWN = "The machine's browser did not come up.";
-const PAGE_ENDPOINT_SILENT = "The machine's browser page endpoint did not answer.";
-const START_AGAIN = "Stop the browser, then choose Refresh pages to start it again.";
+const browserDown = () =>
+  tr("这台电脑上的浏览器未能启动。", "The machine's browser did not come up.");
+const pageEndpointSilent = () =>
+  tr("这台电脑上的浏览器页面端点没有响应。", "The machine's browser page endpoint did not answer.");
+const startAgain = () =>
+  tr(
+    "请先停止浏览器，再点“刷新页面”重新启动。",
+    "Stop the browser, then choose Refresh pages to start it again."
+  );
 
 function browserStartSentence(raw: string): string | null {
   if (
     raw.includes("the browser did not start: chrome exited with") &&
     raw.includes("before it answered")
   ) {
-    return BROWSER_DOWN;
+    return browserDown();
   }
   if (raw.includes("the browser did not start: chrome did not answer")) {
-    return PAGE_ENDPOINT_SILENT;
+    return pageEndpointSilent();
   }
   return null;
 }
@@ -87,6 +104,7 @@ export function BrowserPane({
   /** Called once the address is in the field. */
   onOpenBrowserHandled?: () => void;
 }) {
+  const t = useTr();
   const offline = deviceOnline === false;
   const [targets, setTargets] = useState<Target[]>([]);
   const [target, setTarget] = useState("");
@@ -95,13 +113,15 @@ export function BrowserPane({
   const [text, setText] = useState("");
   // The first paint must not invite a control the same props have already disabled; the effect
   // below keeps the sentence right when the fleet's word changes later.
-  const [status, setStatus] = useState(offline ? OFFLINE : NO_BROWSER);
+  const [status, setStatus] = useState(() => (offline ? offlineSentence() : noBrowser()));
+  const [statusIsError, setStatusIsError] = useState(false);
   // The raw `browser.list` answer when the sentence above it is the mapped launch failure. A new
   // sentence replaces both, so the evidence can never outlive the failure it belongs to.
   const [rawAnswer, setRawAnswer] = useState<string | null>(null);
-  const say = (sentence: string, raw: string | null = null) => {
+  const say = (sentence: string, raw: string | null = null, error = false) => {
     setStatus(sentence);
     setRawAnswer(raw);
+    setStatusIsError(error);
   };
   const [live, setLive] = useState(false);
   const [frames, setFrames] = useState(0);
@@ -196,7 +216,7 @@ export function BrowserPane({
       if (pages.length === 0) {
         selectTarget("");
         setImage(null);
-        say(answer.length === 0 ? NO_BROWSER : NO_PAGE);
+        say(answer.length === 0 ? noBrowser() : noPage());
         return pages;
       }
       const next = prefer && pages.some((entry) => entry.id === prefer) ? prefer : pages[0].id;
@@ -206,7 +226,12 @@ export function BrowserPane({
         launchFailed.delete(deviceId);
         launchFailure.delete(deviceId);
       }
-      say(`${pages.length} ${pages.length === 1 ? "page" : "pages"}.`);
+      say(
+        tr(
+          `${pages.length} 个页面。`,
+          `${pages.length} ${pages.length === 1 ? "page" : "pages"}.`
+        )
+      );
       return pages;
     } catch (cause) {
       // A stale error describes a view that is gone, exactly like stale data does.
@@ -219,7 +244,11 @@ export function BrowserPane({
       }
       // The device's loopback port and exit status are evidence, not the line: the mapped sentence
       // says only what the answer proves and names the two controls that can try again.
-      say(mapped ?? "List failed: " + raw, mapped ? raw : null);
+      say(
+        mapped ?? tr("列出页面失败：", "List failed: ") + raw,
+        mapped ? raw : null,
+        true
+      );
       return null;
     }
   };
@@ -245,7 +274,7 @@ export function BrowserPane({
   const paint = (answer: BrowserCapture): boolean => {
     if (!isCurrentView(answer.view)) return false;
     setImage({ dataUrl: `data:image/png;base64,${answer.data}`, view: answer.view });
-    say(`Captured ${answer.bytes} bytes.`);
+    say(tr(`已截取 ${answer.bytes} 字节。`, `Captured ${answer.bytes} bytes.`));
     return true;
   };
 
@@ -261,7 +290,14 @@ export function BrowserPane({
       // The picture on screen is of a page this call could not read. Leaving it under a failure
       // sentence would present the old frame as the current one.
       setImage(null);
-      say("The screenshot could not be taken. Try Refresh view again.", toolFailure(cause));
+      say(
+        tr(
+          "无法截取屏幕截图。请重试“刷新视图”。",
+          "The screenshot could not be taken. Try Refresh view again."
+        ),
+        toolFailure(cause),
+        true
+      );
     }
   };
 
@@ -285,7 +321,7 @@ export function BrowserPane({
       if (isCurrentContext() && listed) await capture(answer.target);
     } catch (cause) {
       if (!isCurrentContext()) return;
-      say("Open failed: " + toolFailure(cause));
+      say(tr("打开失败：", "Open failed: ") + toolFailure(cause), null, true);
     }
   };
 
@@ -301,7 +337,7 @@ export function BrowserPane({
       if (isCurrentContext() && listed?.some((entry) => entry.id === wanted)) await capture(wanted);
     } catch (cause) {
       if (!isCurrentContext()) return;
-      say("Navigate failed: " + toolFailure(cause));
+      say(tr("导航失败：", "Navigate failed: ") + toolFailure(cause), null, true);
     }
   };
 
@@ -315,7 +351,7 @@ export function BrowserPane({
       if (isCurrentContext() && listed && listed.length > 0) await capture(listed[0].id);
     } catch (cause) {
       if (!isCurrentContext()) return;
-      say("Close failed: " + toolFailure(cause));
+      say(tr("关闭失败：", "Close failed: ") + toolFailure(cause), null, true);
     }
   };
 
@@ -331,10 +367,10 @@ export function BrowserPane({
       setTargets([]);
       selectTarget("");
       setImage(null);
-      say("The browser is stopped. " + NO_BROWSER);
+      say(tr("浏览器已停止。", "The browser is stopped. ") + noBrowser());
     } catch (cause) {
       if (!isCurrentContext()) return;
-      say("Stop failed: " + toolFailure(cause));
+      say(tr("停止失败：", "Stop failed: ") + toolFailure(cause), null, true);
     }
   };
 
@@ -370,11 +406,12 @@ export function BrowserPane({
         value?: unknown;
       };
       if (!isCurrentView(view)) return;
-      say("Clicked " + (answer.value ?? "the page") + ".");
+      const clicked = answer.value ?? tr("页面", "the page");
+      say(tr(`已点击 ${clicked}。`, `Clicked ${clicked}.`));
       await capture();
     } catch (cause) {
       if (!isCurrentView(view)) return;
-      say("Click failed: " + toolFailure(cause));
+      say(tr("点击失败：", "Click failed: ") + toolFailure(cause), null, true);
     }
   };
 
@@ -393,12 +430,19 @@ export function BrowserPane({
         value?: unknown;
       };
       if (!isCurrentView(view)) return;
-      say(String(answer.value ?? "typed"));
+      say(String(answer.value ?? tr("已输入", "typed")));
       setText("");
       await capture();
     } catch (cause) {
       if (!isCurrentView(view)) return;
-      say("The text could not be typed. Click the page and try again.", toolFailure(cause));
+      say(
+        tr(
+          "无法输入文字。请点击页面后重试。",
+          "The text could not be typed. Click the page and try again."
+        ),
+        toolFailure(cause),
+        true
+      );
     }
   };
 
@@ -409,7 +453,7 @@ export function BrowserPane({
       setTargets([]);
       selectTarget("");
       setImage(null);
-      say(OFFLINE);
+      say(offlineSentence());
       return;
     }
     // **A MACHINE WHOSE LAUNCH ALREADY FAILED IS NOT ASKED AGAIN BY ITSELF.** The sentence it earned stays on screen, and the operator's
@@ -418,7 +462,7 @@ export function BrowserPane({
       setTargets([]);
       selectTarget("");
       setImage(null);
-      say(BROWSER_DOWN, launchFailure.get(deviceId) ?? null);
+      say(browserDown(), launchFailure.get(deviceId) ?? null);
       return;
     }
     void list();
@@ -443,7 +487,7 @@ export function BrowserPane({
       // so the timer restarts on that target instead of stopping.
       liveView.current = null;
       setLive(false);
-      say("Live stopped: the grant changed.");
+      say(tr("实时视图已停止：权限已变更。", "Live stopped: the grant changed."));
       return;
     }
     liveView.current = { grant, target };
@@ -471,7 +515,14 @@ export function BrowserPane({
         // A refusal and any other failure both end the watch; the operator restarts it with the
         // button. The sentence is the one the on-demand path already uses.
         setImage(null);
-        say("The screenshot could not be taken. Try Refresh view again.", toolFailure(cause));
+        say(
+          tr(
+            "无法截取屏幕截图。请重试“刷新视图”。",
+            "The screenshot could not be taken. Try Refresh view again."
+          ),
+          toolFailure(cause),
+          true
+        );
         setLive(false);
       } finally {
         inFlight.current = false;
@@ -514,25 +565,34 @@ export function BrowserPane({
     <div className="browser-pane media-workspace">
       <PageHeading
         level={2}
-        title="Browser"
-        kicker="Remote workspace"
-        description="A browser running on this machine, with page controls beside the remote view."
+        title={t("浏览器", "Browser")}
+        kicker={t("远程工作区", "Remote workspace")}
+        description={t(
+          "在这台电脑上运行的浏览器，页面控制位于远程视图旁。",
+          "A browser running on this machine, with page controls beside the remote view."
+        )}
       />
       <div className="browser-workarea media-workspace-body">
-        <section className="browser-canvas media-stage" aria-label="Remote page view">
+        <section className="browser-canvas media-stage" aria-label={t("远程页面视图", "Remote page view")}>
           <header className="media-stage-head">
             <div>
-              <p className="page-kicker">Selected page</p>
-              <h3>{targets.find((entry) => entry.id === target)?.title || "Page view"}</h3>
+              <p className="page-kicker">{t("已选页面", "Selected page")}</p>
+              <h3>
+                {targets.find((entry) => entry.id === target)?.title || t("页面视图", "Page view")}
+              </h3>
             </div>
-            <span className="chip">{live ? "Live view" : "On demand"}</span>
+            <span className="chip">{live ? t("实时视图", "Live view") : t("按需", "On demand")}</span>
           </header>
-          {live && shot && <p className="hint">{LIVE_LABEL} · frame {frames}</p>}
+          {live && shot && (
+            <p className="hint">
+              {t(`${liveLabel()} · 第 ${frames} 帧`, `${liveLabel()} · frame ${frames}`)}
+            </p>
+          )}
           {shot ? (
             <>
               <div className="browser-meta">
                 <span className="hint">
-                  Remote view
+                  {t("远程视图", "Remote view")}
                   {size ? (
                     <>
                       {" · "}
@@ -548,21 +608,29 @@ export function BrowserPane({
                   className="mini"
                   onClick={() => setZoom(zoom === "fit" ? "actual" : "fit")}
                 >
-                  {zoom === "fit" ? "Actual size" : "Fit width"}
+                  {zoom === "fit" ? t("实际大小", "Actual size") : t("适应宽度", "Fit width")}
                 </button>
               </div>
-              <div className={`browser-view table-scroll ${zoom}`} role="region" aria-label="Remote browser screenshot" tabIndex={0}>
+              <div
+                className={`browser-view table-scroll ${zoom}`}
+                role="region"
+                aria-label={t("远程浏览器截图", "Remote browser screenshot")}
+                tabIndex={0}
+              >
                 {/* The pointer still maps to the image's own coordinates; Enter clicks its centre. */}
                 <button
                   type="button"
                   className="browser-shot-button"
-                  aria-label="Click the remote page; a keyboard click lands at its centre"
+                  aria-label={t(
+                    "点击远程页面；键盘点击会落在页面中心",
+                    "Click the remote page; a keyboard click lands at its centre"
+                  )}
                   onClick={(event) => void click(event)}
                 >
                   <img
                     className="browser-shot"
                     src={shot}
-                    alt="the machine's browser page"
+                    alt={t("这台电脑的浏览器页面", "the machine's browser page")}
                     onLoad={(event) =>
                       setSize({
                         width: event.currentTarget.naturalWidth,
@@ -577,20 +645,36 @@ export function BrowserPane({
             <div className="browser-view-empty">
               <p className="hint">
                 {target
-                  ? "Refresh view takes a screenshot of the selected page."
-                  : "No page view yet. Choose Refresh view to take one."}
+                  ? t(
+                      "“刷新视图”会截取所选页面的截图。",
+                      "Refresh view takes a screenshot of the selected page."
+                    )
+                  : t(
+                      "还没有页面视图。请点击“刷新视图”截取一张。",
+                      "No page view yet. Choose Refresh view to take one."
+                    )}
               </p>
             </div>
           )}
         </section>
-        <aside className="media-controls browser-controls" aria-label="Browser controls">
-          <section className="browser-control-section browser-navigation" aria-label="Browser navigation">
-            <h3>Pages</h3>
+        <aside className="media-controls browser-controls" aria-label={t("浏览器控制", "Browser controls")}>
+          <section
+            className="browser-control-section browser-navigation"
+            aria-label={t("浏览器导航", "Browser navigation")}
+          >
+            <h3>{t("页面", "Pages")}</h3>
         {targets.length > 0 && (
           <div className="browser-page-picker">
             <div className="field">
-              <label className="field-label" htmlFor="browser-page">Page</label>
-              <select id="browser-page" aria-label="Page" value={target} onChange={(event) => choose(event.target.value)}>
+              <label className="field-label" htmlFor="browser-page">
+                {t("页面", "Page")}
+              </label>
+              <select
+                id="browser-page"
+                aria-label={t("页面", "Page")}
+                value={target}
+                onChange={(event) => choose(event.target.value)}
+              >
                 {targets.map((entry) => (
                   <option key={entry.id} value={entry.id}>
                     {entry.title || entry.url || entry.id}
@@ -603,77 +687,114 @@ export function BrowserPane({
             )}
           </div>
         )}
-        <div className="actions" role="group" aria-label="Browser pages">
-          <button type="button" disabled={offline} onClick={() => void list()}>Refresh pages</button>
-          <button type="button" disabled={!target || offline} onClick={() => void close()}>Close tab</button>
-          <button type="button" disabled={offline} onClick={() => void stop()}>Stop browser</button>
+        <div className="actions" role="group" aria-label={t("浏览器页面", "Browser pages")}>
+          <button type="button" disabled={offline} onClick={() => void list()}>
+            {t("刷新页面", "Refresh pages")}
+          </button>
+          <button type="button" disabled={!target || offline} onClick={() => void close()}>
+            {t("关闭标签页", "Close tab")}
+          </button>
+          <button type="button" disabled={offline} onClick={() => void stop()}>
+            {t("停止浏览器", "Stop browser")}
+          </button>
         </div>
           </section>
-          <section className="browser-control-section" aria-label="Address controls">
-            <h3>Navigate</h3>
+          <section className="browser-control-section" aria-label={t("地址控制", "Address controls")}>
+            <h3>{t("导航", "Navigate")}</h3>
         <div className="field">
-          <label className="field-label" htmlFor="browser-address">Address</label>
+          <label className="field-label" htmlFor="browser-address">
+            {t("地址", "Address")}
+          </label>
           <div className="row browser-address">
             <input
               id="browser-address"
-              aria-label="Address"
-              placeholder="https://example.test — opens a new tab, or navigates the selected one"
+              aria-label={t("地址", "Address")}
+              placeholder={t(
+                "https://example.test — 打开新标签页，或导航当前选中的页面",
+                "https://example.test — opens a new tab, or navigates the selected one"
+              )}
               value={url}
               onChange={(event) => setUrl(event.target.value)}
             />
-            <div className="browser-address-actions" role="group" aria-label="Address actions">
+            <div
+              className="browser-address-actions"
+              role="group"
+              aria-label={t("地址操作", "Address actions")}
+            >
               <button type="button" disabled={!url.trim() || offline} onClick={() => void open()}>
-                Open new tab
+                {t("打开新标签页", "Open new tab")}
               </button>
               <button type="button" disabled={!target || !url.trim() || offline} onClick={() => void navigate()}>
-                Navigate
+                {t("导航", "Navigate")}
               </button>
             </div>
           </div>
         </div>
           </section>
-          <section className="browser-control-section" aria-label="Capture controls">
-            <h3>View controls</h3>
-            <div className="actions" role="group" aria-label="View controls">
-              <button type="button" disabled={!target || offline} onClick={() => void capture()}>Refresh view</button>
+          <section className="browser-control-section" aria-label={t("截取控制", "Capture controls")}>
+            <h3>{t("视图控制", "View controls")}</h3>
+            <div className="actions" role="group" aria-label={t("视图控制", "View controls")}>
+              <button type="button" disabled={!target || offline} onClick={() => void capture()}>
+                {t("刷新视图", "Refresh view")}
+              </button>
               <button
                 type="button"
                 disabled={!target || offline}
-                title={`One screenshot every ${LIVE_MS / 1_000} s`}
+                title={t(
+                  `每 ${LIVE_MS / 1_000} 秒截取一张截图`,
+                  `One screenshot every ${LIVE_MS / 1_000} s`
+                )}
                 aria-pressed={live}
                 onClick={toggleLive}
               >
-                {live ? "Stop live view" : "Start live view"}
+                {live ? t("停止实时视图", "Stop live view") : t("开始实时视图", "Start live view")}
               </button>
             </div>
           </section>
-          <section className="browser-control-section browser-input" aria-label="Remote page input">
-          <header><h3>Page input</h3></header>
-          <p className="hint">Click a field in the page view, then add text to it.</p>
+          <section className="browser-control-section browser-input" aria-label={t("远程页面输入", "Remote page input")}>
+          <header><h3>{t("页面输入", "Page input")}</h3></header>
+          <p className="hint">
+            {t(
+              "先在页面视图中点击一个输入框，然后向其中添加文字。",
+              "Click a field in the page view, then add text to it."
+            )}
+          </p>
           <div className="field">
-            <label className="field-label" htmlFor="browser-input-text">Text for the focused field</label>
+            <label className="field-label" htmlFor="browser-input-text">
+              {t("输入到聚焦输入框的文字", "Text for the focused field")}
+            </label>
             <div className="row browser-type">
               <input
                 id="browser-input-text"
-                aria-label="Text to type into the focused field"
-                placeholder="text to type into the focused field"
+                aria-label={t("要输入到聚焦输入框的文字", "Text to type into the focused field")}
+                placeholder={t("要输入到聚焦输入框的文字", "text to type into the focused field")}
                 value={text}
                 onChange={(event) => setText(event.target.value)}
               />
-              <button type="button" disabled={!shot || offline} onClick={() => void type()}>Type</button>
+              <button type="button" disabled={!shot || offline} onClick={() => void type()}>
+                {t("输入", "Type")}
+              </button>
             </div>
           </div>
-          <p className="hint">Input is DOM-level, not a local browser window.</p>
+          <p className="hint">
+            {t("输入作用于 DOM 层面，不是本地浏览器窗口。", "Input is DOM-level, not a local browser window.")}
+          </p>
           </section>
-          <section className="browser-control-section browser-state" aria-label="Browser status">
-            <h3>Browser status</h3>
+          <section className="browser-control-section browser-state" aria-label={t("浏览器状态", "Browser status")}>
+            <h3>{t("浏览器状态", "Browser status")}</h3>
       <div className="browser-status">
-        <p className={rawAnswer !== null || status.includes("failed") ? "error" : "hint"}>{status}</p>
+        <p
+          className={
+            rawAnswer !== null || statusIsError || status.includes("failed") ? "error" : "hint"
+          }
+        >
+          {status}
+        </p>
         {rawAnswer !== null && (
           <>
-            <p className="hint">{START_AGAIN}</p>
+            <p className="hint">{startAgain()}</p>
             <details className="browser-answer">
-              <summary>The machine's answer</summary>
+              <summary>{t("机器的原始应答", "The machine's answer")}</summary>
               <p className="mono">{rawAnswer}</p>
             </details>
           </>

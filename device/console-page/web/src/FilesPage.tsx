@@ -16,6 +16,7 @@ import { FileDiffPane } from "./FileDiffPane";
 import { callTool, type Grant } from "./terminal";
 import { ErrorLine } from "./ui/ErrorLine";
 import { Skeleton } from "./ui/Skeleton";
+import { tr, useTr } from "./local/locale";
 import "./styles/records.css";
 
 /** What a listed entry is: the three values `files.list`'s `kind` can take. */
@@ -75,6 +76,7 @@ export function FilesPage({
    */
   deviceOnline?: boolean;
 }) {
+  const t = useTr();
   const offline = deviceOnline === false;
   // Files are read from one of the operator-configured roots. `workspace` is the default and the
   // only one always present; `shared` is H:\tmp-style storage that the device exposes only when
@@ -85,7 +87,7 @@ export function FilesPage({
   const [entries, setEntries] = useState<Entry[]>([]);
   /** The client-side filter over the listing; a folder with 900 names is not read by scrolling. */
   const [filter, setFilter] = useState("");
-  const [note, setNote] = useState("Reading the machine's files root…");
+  const [note, setNote] = useState(() => readingRoot());
   const [loadingDir, setLoadingDir] = useState(false);
   const [listError, setListError] = useState<Failure | null>(null);
   // The root's first listing failed: there is no folder here that a write could target. Only the
@@ -151,17 +153,26 @@ export function FilesPage({
         setFilter("");
         setDir(wanted);
         dirRef.current = wanted;
-        setNote(listNote(rows));
+        setNote(listNote(rows, tr));
       } catch (cause) {
         if (listGate.stale(ticket)) return;
         // The previous listing stays, and its breadcrumb still says where it is. Only a first read
         // has no note to keep, and only a first read leaves no folder a write could target.
         if (!listed.current) {
-          setNote("The machine's files could not be read.");
+          setNote(tr("无法读取这台电脑上的文件。", "The machine's files could not be read."));
           setRootUnreadable(true);
         }
         setListError({
-          text: `${wanted === "" ? "The files root" : "The folder " + displayFile(wanted)} could not be read. Refresh the list, or check that the machine is online.`,
+          text:
+            wanted === ""
+              ? tr(
+                  "无法读取文件根目录。请刷新列表，或检查机器是否在线。",
+                  "The files root could not be read. Refresh the list, or check that the machine is online."
+                )
+              : tr(
+                  `无法读取文件夹 ${displayFile(wanted)}。请刷新列表，或检查机器是否在线。`,
+                  `The folder ${displayFile(wanted)} could not be read. Refresh the list, or check that the machine is online.`
+                ),
           detail: message(cause)
         });
       } finally {
@@ -187,7 +198,7 @@ export function FilesPage({
     setClosing(false);
     setListError(null);
     setRootUnreadable(false);
-    setNote("Reading the machine's files root…");
+    setNote(readingRoot());
   };
 
   // Only a grant/root change replaces the tree and its draft. Reachability is a read boundary,
@@ -199,7 +210,7 @@ export function FilesPage({
     setDir("");
     setEntries([]);
     setFilter("");
-    setNote("Reading the machine's files root…");
+    setNote(readingRoot());
     setListError(null);
     setRootUnreadable(false);
     setOpen(null);
@@ -220,11 +231,11 @@ export function FilesPage({
     setActionNote(null);
     setActionError(null);
     if (offline) {
-      if (!listed.current) setNote("Its files cannot be read.");
+      if (!listed.current) setNote(tr("无法读取它的文件。", "Its files cannot be read."));
       setLoadingDir(false);
       return;
     }
-    if (!listed.current) setNote("Reading the machine's files root…");
+    if (!listed.current) setNote(readingRoot());
     void read(dirRef.current);
   }, [read, listGate, fileGate, mutationGate, offline]);
 
@@ -272,7 +283,10 @@ export function FilesPage({
       } else {
         setOpen(null);
         setFileError({
-          text: `The file ${displayFile(path)} could not be opened. Try again.`,
+          text: tr(
+            `无法打开文件 ${displayFile(path)}。请重试。`,
+            `The file ${displayFile(path)} could not be opened. Try again.`
+          ),
           detail: sentence
         });
       }
@@ -301,7 +315,10 @@ export function FilesPage({
       // The refusal card stays where it is: this second read failing is extra information, not a
       // reason to throw away the sentence the device gave for the first one.
       setFileError({
-        text: `The file ${displayFile(path)} could not be read as base64. Try again.`,
+        text: tr(
+          `无法以 base64 读取文件 ${displayFile(path)}。请重试。`,
+          `The file ${displayFile(path)} could not be read as base64. Try again.`
+        ),
         detail: sentence
       });
     } finally {
@@ -347,13 +364,21 @@ export function FilesPage({
           ? { ...current, saved: content }
           : current
       );
-      setActionNote(`Saved ${displayFile(path)} (${bytes(answer.bytes)}).`);
+      setActionNote(
+        tr(
+          `已保存 ${displayFile(path)}（${bytes(answer.bytes)}）。`,
+          `Saved ${displayFile(path)} (${bytes(answer.bytes)}).`
+        )
+      );
       // The listing shows the old size; re-read it only when it is still the folder on screen.
       if (parentOf(path) === dirRef.current) await read(dirRef.current);
     } catch (cause) {
       if (mutationGate.stale(ticket) || viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
       setFileError({
-        text: `The file ${displayFile(path)} could not be saved. Your draft is still here; try again.`,
+        text: tr(
+          `无法保存文件 ${displayFile(path)}。你的草稿仍在这里；请重试。`,
+          `The file ${displayFile(path)} could not be saved. Your draft is still here; try again.`
+        ),
         detail: message(cause)
       });
     } finally {
@@ -368,10 +393,15 @@ export function FilesPage({
     if (rootUnreadable || offline || creating) return;
     const ticket = mutationEpoch.current;
     const name = folderName.trim();
-    const problem = nameProblem(name);
+    const problem = nameProblem(name, tr);
     if (problem !== null) {
       setActionNote(null);
-      setActionError({ text: "The folder was not created: " + problem + "." });
+      setActionError({
+        text: tr(
+          `未创建文件夹：${problem}。`,
+          "The folder was not created: " + problem + "."
+        )
+      });
       return;
     }
     const folder = dir;
@@ -383,12 +413,15 @@ export function FilesPage({
       await callTool(grant, "files.mkdir", { path, ...rootArg });
       if (mutationGate.stale(ticket) || viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
       setFolderName("");
-      setActionNote(`Created ${displayFile(path)}.`);
+      setActionNote(tr(`已创建 ${displayFile(path)}。`, `Created ${displayFile(path)}.`));
       if (dirRef.current === folder) await read(folder);
     } catch (cause) {
       if (mutationGate.stale(ticket) || viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
       setActionError({
-        text: `The folder ${displayFile(path)} could not be created. Check its name, then try again.`,
+        text: tr(
+          `无法创建文件夹 ${displayFile(path)}。请检查名称，然后重试。`,
+          `The folder ${displayFile(path)} could not be created. Check its name, then try again.`
+        ),
         detail: message(cause)
       });
     } finally {
@@ -407,17 +440,25 @@ export function FilesPage({
     if (!file) return;
 
     const name = file.name;
-    const problem = nameProblem(name);
+    const problem = nameProblem(name, tr);
     if (problem !== null) {
       setActionNote(null);
-      setActionError({ text: "The file was not uploaded: " + problem + "." });
+      setActionError({
+        text: tr(
+          `未上传文件：${problem}。`,
+          "The file was not uploaded: " + problem + "."
+        )
+      });
       return;
     }
     if (file.size > MAX_FILE_BYTES) {
       // The device would refuse this too; saying it here saves the round trip and names the limit.
       setActionNote(null);
       setActionError({
-        text: `${name} is ${bytes(file.size)}; an upload is capped at 1 MiB (1,048,576 bytes), so it was not sent to the machine.`
+        text: tr(
+          `${name} 有 ${bytes(file.size)}；上传上限为 1 MiB（1,048,576 字节），因此未发送到机器。`,
+          `${name} is ${bytes(file.size)}; an upload is capped at 1 MiB (1,048,576 bytes), so it was not sent to the machine.`
+        )
       });
       return;
     }
@@ -432,12 +473,20 @@ export function FilesPage({
       if (mutationGate.stale(ticket) || viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
       await callTool(grant, "files.write", { path, content, encoding: "base64", ...rootArg });
       if (mutationGate.stale(ticket) || viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
-      setActionNote(`Uploaded ${name} (${bytes(file.size)}) to ${displayFile(path)}.`);
+      setActionNote(
+        tr(
+          `已将 ${name}（${bytes(file.size)}）上传到 ${displayFile(path)}。`,
+          `Uploaded ${name} (${bytes(file.size)}) to ${displayFile(path)}.`
+        )
+      );
       if (dirRef.current === folder) await read(folder);
     } catch (cause) {
       if (mutationGate.stale(ticket) || viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
       setActionError({
-        text: `The file ${name} could not be uploaded. Check it and try again.`,
+        text: tr(
+          `无法上传文件 ${name}。请检查后重试。`,
+          `The file ${name} could not be uploaded. Check it and try again.`
+        ),
         detail: message(cause)
       });
     } finally {
@@ -479,12 +528,15 @@ export function FilesPage({
     <div className="files-page records-workspace">
       <PageHeading
         level={2}
-        title="Files"
-        description="Browse folders and edit text files on this machine."
+        title={t("文件", "Files")}
+        description={t(
+          "浏览这台电脑上的文件夹并编辑文本文件。",
+          "Browse folders and edit text files on this machine."
+        )}
         actions={
         <div className="files-actions">
           <label className="files-root">
-            Root
+            {t("根目录", "Root")}
             <select
               value={root}
               disabled={loadingDir || offline}
@@ -493,23 +545,30 @@ export function FilesPage({
                 requestReplace(() => switchRoot(next));
               }}
             >
-              <option value="workspace">Workspace</option>
-              <option value="shared">Shared</option>
+              <option value="workspace">{t("工作区", "Workspace")}</option>
+              <option value="shared">{t("共享", "Shared")}</option>
             </select>
           </label>
           <button
             type="button"
             disabled={loadingDir || offline}
-            title={offline ? "The machine is offline; the list refreshes when it reconnects" : undefined}
+            title={
+              offline
+                ? t(
+                    "机器离线；重新连接后会刷新列表",
+                    "The machine is offline; the list refreshes when it reconnects"
+                  )
+                : undefined
+            }
             onClick={() => void read(dir)}
           >
-            {loadingDir ? "Reading…" : "Refresh list"}
+            {loadingDir ? t("读取中…", "Reading…") : t("刷新列表", "Refresh list")}
           </button>
         </div>
         }
       />
       <div className="files-bar">
-        <nav className="files-crumbs" aria-label="Breadcrumb">
+        <nav className="files-crumbs" aria-label={t("面包屑导航", "Breadcrumb")}>
           {trail.map((crumb, index) => {
             const current = index === trail.length - 1;
             return (
@@ -544,27 +603,34 @@ export function FilesPage({
       </div>
 
       <div className="files-workarea">
-        <section className="files-browser" aria-label="Folder contents" aria-busy={loadingDir}>
+        <section className="files-browser" aria-label={t("文件夹内容", "Folder contents")} aria-busy={loadingDir}>
           {listError && <ErrorLine title={listError.detail}>{listError.text}</ErrorLine>}
           {listError && listed.current && (
-            <p className="hint">Showing the last successful listing for {displayPath(dir)}.</p>
+            <p className="hint">
+              {t(
+                `正在显示 ${displayPath(dir, t)} 上次成功读取的列表。`,
+                `Showing the last successful listing for ${displayPath(dir, t)}.`
+              )}
+            </p>
           )}
           {rootUnreadable && (
             <p className="hint">
-              New folder and Upload a file are unavailable until this root can be listed; Refresh tries
-              again.
+              {t(
+                "在根目录可以列出之前，无法使用“新建文件夹”和“上传文件”；请点“刷新”重试。",
+                "New folder and Upload a file are unavailable until this root can be listed; Refresh tries again."
+              )}
             </p>
           )}
 
           <div className="panel-head files-list-head">
-            <h3>Folder contents</h3>
+            <h3>{t("文件夹内容", "Folder contents")}</h3>
             {(entries.length > 0 || up !== null) && (
               <label className="files-filter">
-                <span className="sr-only">Filter this folder</span>
+                <span className="sr-only">{t("筛选此文件夹", "Filter this folder")}</span>
                 <input
                   type="search"
-                  aria-label="Filter this folder"
-                  placeholder="Filter this folder"
+                  aria-label={t("筛选此文件夹", "Filter this folder")}
+                  placeholder={t("筛选此文件夹", "Filter this folder")}
                   value={filter}
                   onChange={(event) => setFilter(event.target.value)}
                 />
@@ -574,7 +640,7 @@ export function FilesPage({
 
           <div className="files-summary">
             {loadingDir && entries.length === 0 ? (
-              <Skeleton label="Reading the machine's files root">
+              <Skeleton label={t("正在读取这台电脑的文件根目录", "Reading the machine's files root")}>
                 {[0, 1, 2].map((row) => (
                   <Skeleton.Row key={row} />
                 ))}
@@ -583,22 +649,33 @@ export function FilesPage({
               <p className="hint">{note}</p>
             )}
             {offline && listed.current && (
-              <p className="hint" role="status">Showing the last readable folder while offline. Your draft is kept.</p>
+              <p className="hint" role="status">
+                {t(
+                  "离线期间显示上次可读取的文件夹。你的草稿会保留。",
+                  "Showing the last readable folder while offline. Your draft is kept."
+                )}
+              </p>
             )}
           </div>
 
           {needle !== "" && shown.length === 0 ? (
             <div className="files-filter-empty">
               <p className="hint" role="status">
-                No entry matches “{filter.trim()}” in this folder.
+                {t(
+                  `此文件夹中没有与“${filter.trim()}”匹配的条目。`,
+                  `No entry matches “${filter.trim()}” in this folder.`
+                )}
               </p>
               <button type="button" onClick={() => setFilter("")}>
-                Clear filter
+                {t("清除筛选", "Clear filter")}
               </button>
             </div>
           ) : needle !== "" ? (
             <p className="hint" role="status">
-              {`${shown.length} of ${entries.length} ${entries.length === 1 ? "entry" : "entries"} match “${filter.trim()}”.`}
+              {t(
+                `${entries.length} 个条目中有 ${shown.length} 个匹配“${filter.trim()}”。`,
+                `${shown.length} of ${entries.length} ${entries.length === 1 ? "entry" : "entries"} match “${filter.trim()}”.`
+              )}
             </p>
           ) : null}
 
@@ -608,20 +685,20 @@ export function FilesPage({
           {/* The list has no tab stop of its own: every row below is a focusable button, and
               focusing one scrolls it into view. A list is not a control. */}
           {(entries.length > 0 || up !== null) && (
-            <ul className="files-list" aria-label="Folder entries">
+            <ul className="files-list" aria-label={t("文件夹条目", "Folder entries")}>
               {up !== null && (
                 <li className="files-row files-up">
                   <span className="files-glyph" aria-hidden="true">↑</span>
                   <button
                     type="button"
                     className="files-name"
-                    aria-label="Parent folder"
+                    aria-label={t("上级文件夹", "Parent folder")}
                     disabled={loadingDir || offline}
                     onClick={() => void read(up)}
                   >
                     ..
                   </button>
-                  <span className="files-kind">parent</span>
+                  <span className="files-kind">{t("上级", "parent")}</span>
                   <span className="files-size">—</span>
                 </li>
               )}
@@ -631,7 +708,10 @@ export function FilesPage({
                   {entry.kind === "other" ? (
                     <span
                       className="files-name"
-                      title="not a regular file or folder; the console cannot open it"
+                      title={t(
+                        "不是普通文件或文件夹；控制台无法打开它",
+                        "not a regular file or folder; the console cannot open it"
+                      )}
                     >
                       {entry.name}
                     </span>
@@ -647,7 +727,7 @@ export function FilesPage({
                       {entry.kind === "directory" ? "/" : ""}
                     </button>
                   )}
-                  <span className="files-kind">{entry.kind}</span>
+                  <span className="files-kind">{kindLabel(entry.kind, t)}</span>
                   <span className="files-size">
                     {entry.kind === "file" ? bytes(entry.len) : "—"}
                   </span>
@@ -657,16 +737,16 @@ export function FilesPage({
           )}
 
           <div className="files-add">
-            <h3>Add to this folder</h3>
+            <h3>{t("添加到此文件夹", "Add to this folder")}</h3>
             <div className="files-tools">
               <form className="files-new" onSubmit={(event) => void createFolder(event)}>
-                <label htmlFor="files-new-folder">New folder</label>
+                <label htmlFor="files-new-folder">{t("新建文件夹", "New folder")}</label>
                 <div className="files-new-row">
                   <input
                     id="files-new-folder"
                     value={folderName}
                     onChange={(event) => setFolderName(event.target.value)}
-                    placeholder="name"
+                    placeholder={t("名称", "name")}
                     autoComplete="off"
                     spellCheck={false}
                   />
@@ -676,43 +756,58 @@ export function FilesPage({
                     disabled={creating || folderName.trim() === "" || offline || rootUnreadable}
                     title={
                       offline
-                        ? "The machine is offline; a folder can be made when it reconnects"
+                        ? t(
+                            "机器离线；重新连接后即可创建文件夹",
+                            "The machine is offline; a folder can be made when it reconnects"
+                          )
                         : rootUnreadable
-                          ? "The root could not be listed; Refresh tries again"
+                          ? t(
+                              "无法列出根目录；请点“刷新”重试",
+                              "The root could not be listed; Refresh tries again"
+                            )
                           : undefined
                     }
                   >
-                    {creating ? "Creating…" : "Create"}
+                    {creating ? t("正在创建…", "Creating…") : t("创建", "Create")}
                   </button>
                 </div>
               </form>
 
               <div className="files-upload">
                 <label className="upload-control">
-                  Upload a file
+                  {t("上传文件", "Upload a file")}
                   <input
                     id="files-upload"
                     type="file"
                     disabled={uploading || offline || rootUnreadable}
                     title={
                       offline
-                        ? "The machine is offline; an upload can be sent when it reconnects"
+                        ? t(
+                            "机器离线；重新连接后即可上传",
+                            "The machine is offline; an upload can be sent when it reconnects"
+                          )
                         : rootUnreadable
-                          ? "The root could not be listed; Refresh tries again"
+                          ? t(
+                              "无法列出根目录；请点“刷新”重试",
+                              "The root could not be listed; Refresh tries again"
+                            )
                           : undefined
                     }
                     onChange={(event) => void upload(event)}
                   />
                 </label>
-                {uploading && <span className="hint">Uploading…</span>}
+                {uploading && <span className="hint">{t("正在上传…", "Uploading…")}</span>}
               </div>
 
             </div>
           </div>
         </section>
-        <section className="files-editor-area" aria-label="File workspace">
+        <section className="files-editor-area" aria-label={t("文件工作区", "File workspace")}>
           {opening !== null && (
-            <Skeleton label={`Reading ${displayFile(opening)}…`} className="files-reading">
+            <Skeleton
+              label={t(`正在读取 ${displayFile(opening)}…`, `Reading ${displayFile(opening)}…`)}
+              className="files-reading"
+            >
               <Skeleton.Block height={96} />
               <Skeleton.Text lines={4} />
             </Skeleton>
@@ -725,7 +820,9 @@ export function FilesPage({
                 <div className="files-file-heading">
                   <strong className="mono">{displayFile(open.path)}</strong>
                   {open.mode === "text" && dirty && (
-                    <p className="hint" aria-live="polite">Unsaved changes.</p>
+                    <p className="hint" aria-live="polite">
+                      {t("有未保存的更改。", "Unsaved changes.")}
+                    </p>
                   )}
                 </div>
                 <div className="actions">
@@ -736,7 +833,7 @@ export function FilesPage({
                       disabled={saving || opening !== null || offline || !dirty}
                       onClick={() => void save()}
                     >
-                      {saving ? "Saving…" : "Save"}
+                      {saving ? t("正在保存…", "Saving…") : t("保存", "Save")}
                     </button>
                   )}
                   <button
@@ -745,14 +842,14 @@ export function FilesPage({
                     disabled={saving}
                     onClick={requestClose}
                   >
-                    Close
+                    {t("关闭", "Close")}
                   </button>
                 </div>
               </header>
 
               {open.mode === "text" && (
                 <>
-                  <label htmlFor="files-editor">Text editor</label>
+                  <label htmlFor="files-editor">{t("文本编辑器", "Text editor")}</label>
                   <textarea
                     id="files-editor"
                     className="files-editor"
@@ -768,9 +865,10 @@ export function FilesPage({
                     }}
                   />
                   <p className="hint">
-                    
-                    Saving calls files.write and replaces the whole file with this text — the machine
-                    has no partial write. The file is capped at 1 MiB.
+                    {t(
+                      "保存会调用 files.write，并用这段文本替换整个文件——机器不支持部分写入。文件上限为 1 MiB。",
+                      "Saving calls files.write and replaces the whole file with this text — the machine has no partial write. The file is capped at 1 MiB."
+                    )}
                   </p>
                   {/* Device-local only (the pane renders nothing without the bootstrapped
                       panel token) and workspace-root only (the endpoint's baselines are
@@ -783,10 +881,10 @@ export function FilesPage({
                 <>
                   <p className="hint">{open.sentence}</p>
                   <p className="hint">
-                    
-                    The machine refused a UTF-8 read. That is a fact about the file, not a failure of
-                    this page: opening it as base64 reads its bytes and offers them as a download
-                    instead of a textarea.
+                    {t(
+                      "机器拒绝了 UTF-8 读取。这是文件本身的事实，不是本页的故障：以 base64 打开可以读取其字节，并以下载而不是文本框的形式提供。",
+                      "The machine refused a UTF-8 read. That is a fact about the file, not a failure of this page: opening it as base64 reads its bytes and offers them as a download instead of a textarea."
+                    )}
                   </p>
                   <div className="files-actions">
                     <button
@@ -795,7 +893,9 @@ export function FilesPage({
                       disabled={busy || offline}
                       onClick={() => void openBase64(open.path)}
                     >
-                      {opening === open.path ? "Reading…" : "Open as base64"}
+                      {opening === open.path
+                        ? t("读取中…", "Reading…")
+                        : t("以 base64 打开", "Open as base64")}
                     </button>
                   </div>
                 </>
@@ -804,15 +904,23 @@ export function FilesPage({
               {open.mode === "too-large" && (
                 <>
                   <p className="hint">
-                    <strong>Too large to read.</strong>{" "}
+                    <strong>{t("文件太大，无法读取。", "Too large to read.")}</strong>{" "}
                     {open.sentence ??
                       (open.len === null
-                        ? "The machine's read cap is 1 MiB, and this file is larger than that."
-                        : `The file is ${bytes(open.len)}; the machine's read cap is 1 MiB (1,048,576 bytes).`)}
+                        ? t(
+                            "机器的读取上限为 1 MiB，此文件超过上限。",
+                            "The machine's read cap is 1 MiB, and this file is larger than that."
+                          )
+                        : t(
+                            `文件大小为 ${bytes(open.len)}；机器的读取上限为 1 MiB（1,048,576 字节）。`,
+                            `The file is ${bytes(open.len)}; the machine's read cap is 1 MiB (1,048,576 bytes).`
+                          ))}
                   </p>
                   <p className="hint">
-                    The cap applies to files.read in both UTF-8 and base64, so the page cannot open or
-                    download this file.
+                    {t(
+                      "该上限同时适用于 UTF-8 和 base64 的 files.read，因此本页无法打开或下载此文件。",
+                      "The cap applies to files.read in both UTF-8 and base64, so the page cannot open or download this file."
+                    )}
                   </p>
                 </>
               )}
@@ -820,9 +928,10 @@ export function FilesPage({
               {open.mode === "base64" && (
                 <>
                   <p className="hint">
-                    
-                    The machine returned {bytes(base64Bytes(open.data))} as base64. This page does not
-                    edit binary files; the download saves the exact bytes under the file's name.
+                    {t(
+                      `机器以 base64 返回了 ${bytes(base64Bytes(open.data))}。本页不编辑二进制文件；下载会以文件的原名保存完全一致的字节。`,
+                      `The machine returned ${bytes(base64Bytes(open.data))} as base64. This page does not edit binary files; the download saves the exact bytes under the file's name.`
+                    )}
                   </p>
                   <div className="files-actions">
                     <button
@@ -833,13 +942,16 @@ export function FilesPage({
                           download(open.path, open.data);
                         } catch (cause) {
                           setFileError({
-                            text: `The file ${displayFile(open.path)} could not be decoded for download. Open it again and retry the download.`,
+                            text: tr(
+                              `无法解码文件 ${displayFile(open.path)} 以供下载。请重新打开它并重试下载。`,
+                              `The file ${displayFile(open.path)} could not be decoded for download. Open it again and retry the download.`
+                            ),
                             detail: message(cause)
                           });
                         }
                       }}
                     >
-                      Download
+                      {t("下载", "Download")}
                     </button>
                   </div>
                 </>
@@ -850,12 +962,17 @@ export function FilesPage({
           {!open && !opening && !fileError && (
             <div className="files-unselected">
               <span className="records-empty-mark" aria-hidden="true">▤</span>
-              <h3>File workspace</h3>
+              <h3>{t("文件工作区", "File workspace")}</h3>
               {/* THE LIST BESIDE THIS PANE IS THE ACTION: its file names are buttons and this
                   pane is the answer to pressing one. A Browse files button here would repeat
                   that list, so the sentence names the choice instead (copy-audit #19 kept as
                   PARTIAL). */}
-              <p className="hint">Choose a file to read its contents. Text files up to 1 MiB open in the editor.</p>
+              <p className="hint">
+                {t(
+                  "选择一个文件以读取其内容。不超过 1 MiB 的文本文件会在编辑器中打开。",
+                  "Choose a file to read its contents. Text files up to 1 MiB open in the editor."
+                )}
+              </p>
             </div>
           )}
         </section>
@@ -865,36 +982,42 @@ export function FilesPage({
           dialog role, Escape, the focus trap and focus restored to Close; the body names the
           file and the loss, and Cancel is the first control so focus starts on the way back. */}
       {closing && open && open.mode === "text" && (
-        <Modal title="Discard unsaved changes?" onClose={cancelDiscard}>
+        <Modal title={t("放弃未保存的更改？", "Discard unsaved changes?")} onClose={cancelDiscard}>
           <p>
-            There are unsaved changes to <span className="mono">{displayFile(open.path)}</span>.
-            Leaving this draft discards them, and the file on the machine keeps the bytes last
-            saved.
+            {t(
+              "有未保存的更改：",
+              "There are unsaved changes to "
+            )}
+            <span className="mono">{displayFile(open.path)}</span>
+            {t(
+              "。离开此草稿会丢弃这些更改，机器上的文件保留上次保存的字节。",
+              ". Leaving this draft discards them, and the file on the machine keeps the bytes last saved."
+            )}
           </p>
           <p className="hint">
-            Save keeps the edit. Discard changes continues without writing it.
+            {t(
+              "“保存”会保留编辑。“放弃更改”会不写入直接继续。",
+              "Save keeps the edit. Discard changes continues without writing it."
+            )}
           </p>
           <div className="modal-actions">
             <button type="button" onClick={cancelDiscard}>
-              Cancel
+              {t("取消", "Cancel")}
             </button>
             <button type="button" className="danger" onClick={confirmDiscard}>
-              Discard changes
+              {t("放弃更改", "Discard changes")}
             </button>
           </div>
         </Modal>
       )}
 
       <details className="limits">
-        <summary>Limits</summary>
+        <summary>{t("限制", "Limits")}</summary>
         <p className="hint">
-          
-          Paths are relative to the machine's files root. A folder with more than 1000 entries is
-          refused with the machine's sentence, and a UTF-8 read that refuses because the file is not
-          text can be opened as base64. The 1 MiB read cap applies to base64 too, so an over-cap file
-          cannot be opened or downloaded. Saving replaces the whole file; an upload replaces a file
-          of the same name. Both are capped at 1 MiB. The machine has no delete or rename tool, so
-          this page offers neither.
+          {t(
+            "路径相对于机器的文件根目录。条目超过 1000 个的文件夹会被拒绝，并显示机器给出的说明；如果 UTF-8 读取因文件不是文本而被拒绝，可以改用 base64 打开。1 MiB 的读取上限同样适用于 base64，因此超限文件无法打开或下载。保存会替换整个文件；上传会替换同名文件。两者上限均为 1 MiB。机器没有删除或重命名工具，所以本页也不提供这两项操作。",
+            "Paths are relative to the machine's files root. A folder with more than 1000 entries is refused with the machine's sentence, and a UTF-8 read that refuses because the file is not text can be opened as base64. The 1 MiB read cap applies to base64 too, so an over-cap file cannot be opened or downloaded. Saving replaces the whole file; an upload replaces a file of the same name. Both are capped at 1 MiB. The machine has no delete or rename tool, so this page offers neither."
+          )}
         </p>
       </details>
     </div>
@@ -911,10 +1034,29 @@ function childPath(parent: string, name: string): string {
 /// Why a name cannot be one path component, or null when it can. The device would refuse a bad path
 /// anyway; rejecting it here keeps the page's invariant — only the current directory plus one listed
 /// or validated component is sent — and replaces a device refusal with the page's own sentence.
-function nameProblem(name: string): string | null {
-  if (name === "") return "the name is empty";
-  if (name === "." || name === "..") return `“${name}” is a relative path, not a name`;
-  if (name.includes("/") || name.includes("\\")) return "a name cannot contain a path separator";
+type Tr = (zh: string, en: string) => string;
+const EN: Tr = (_zh, en) => en;
+
+function readingRoot(): string {
+  return tr("正在读取这台电脑的文件根目录…", "Reading the machine's files root…");
+}
+
+function kindLabel(kind: Kind, t: Tr): string {
+  return kind === "directory"
+    ? t("文件夹", "directory")
+    : kind === "file"
+      ? t("文件", "file")
+      : t("其他", "other");
+}
+
+function nameProblem(name: string, tr: Tr = EN): string | null {
+  if (name === "") return tr("名称为空", "the name is empty");
+  if (name === "." || name === "..") {
+    return tr(`“${name}”是相对路径，不是名称`, `“${name}” is a relative path, not a name`);
+  }
+  if (name.includes("/") || name.includes("\\")) {
+    return tr("名称不能包含路径分隔符", "a name cannot contain a path separator");
+  }
   return null;
 }
 
@@ -956,8 +1098,8 @@ function isTooLargeRefusal(sentence: string): boolean {
 }
 
 /// A path as the page shows it: the root is a word, everything else is rooted with `/`.
-function displayPath(path: string): string {
-  return path === "" ? "the files root" : displayFile(path);
+function displayPath(path: string, tr: Tr = EN): string {
+  return path === "" ? tr("文件根目录", "the files root") : displayFile(path);
 }
 
 function displayFile(path: string): string {
@@ -975,26 +1117,43 @@ function entryOrder(left: Entry, right: Entry): number {
   return KIND_ORDER[left.kind] - KIND_ORDER[right.kind] || left.name.localeCompare(right.name);
 }
 
-function listNote(rows: Entry[]): string {
+function listNote(rows: Entry[], tr: Tr = EN): string {
   if (rows.length === 0) {
     // THE CONTROLS ARE BELOW THIS SENTENCE, and the sentence used to say "above": it named a
     // direction the page does not have. Naming the two controls is true at every width.
     // NO SECOND BUTTON: the add form is the next block of this same section ("Add to this
     // folder"), not a menu or another page, so a button in the note would draw the same two
     // controls twice (copy-audit #18 kept as PARTIAL, per the Lead's ruling).
-    return "This folder is empty. Use New folder or Upload a file to add something.";
+    return tr(
+      "此文件夹为空。使用“新建文件夹”或“上传文件”添加内容。",
+      "This folder is empty. Use New folder or Upload a file to add something."
+    );
   }
   const folders = rows.filter((entry) => entry.kind === "directory").length;
   const files = rows.filter((entry) => entry.kind === "file").length;
   const others = rows.length - folders - files;
   const counts: string[] = [];
-  if (folders > 0) counts.push(folders === 1 ? "1 folder" : `${folders} folders`);
-  if (files > 0) counts.push(files === 1 ? "1 file" : `${files} files`);
-  if (others > 0) {
-    counts.push(others === 1 ? "1 other entry" : `${others} other entries`);
+  if (folders > 0) {
+    counts.push(
+      folders === 1
+        ? tr("1 个文件夹", "1 folder")
+        : tr(`${folders} 个文件夹`, `${folders} folders`)
+    );
   }
-  const noun = rows.length === 1 ? "entry" : "entries";
-  return `${rows.length} ${noun}: ${counts.join(", ")}.`;
+  if (files > 0) {
+    counts.push(files === 1 ? tr("1 个文件", "1 file") : tr(`${files} 个文件`, `${files} files`));
+  }
+  if (others > 0) {
+    counts.push(
+      others === 1
+        ? tr("1 个其他条目", "1 other entry")
+        : tr(`${others} 个其他条目`, `${others} other entries`)
+    );
+  }
+  return tr(
+    `${rows.length} 个条目：${counts.join("，")}。`,
+    `${rows.length} ${rows.length === 1 ? "entry" : "entries"}: ${counts.join(", ")}.`
+  );
 }
 
 /// A textarea's API value uses LF; a CRLF file must not start out looking edited.

@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { deviceLocalPanelToken, isLocalScope } from "./deviceLocal";
 import { fetchWithTimeout } from "./net/timeouts";
 import { ErrorLine } from "./ui/ErrorLine";
+import { tr, useTr } from "./local/locale";
 
 /**
  * G3 (panel-retirement design §2): the Owner recovery abort for one working transaction, as the
@@ -39,6 +40,7 @@ const panelWrite: (input: string, init?: RequestInit) => Promise<Response> = (in
   fetchWithTimeout(input, init, "write");
 
 export function TxnAbort({ txnId, enabled, fetchFn = panelWrite, getToken = deviceLocalPanelToken }: TxnAbortProps) {
+  const t = useTr();
   const hintId = useId();
   const [stage, setStage] = useState<Stage>("idle");
   const [error, setError] = useState<string | null>(null);
@@ -50,7 +52,12 @@ export function TxnAbort({ txnId, enabled, fetchFn = panelWrite, getToken = devi
     // The local-first entry has no panel token: the loopback page gate is the proof, so the abort
     // is posted with no header there. The legacy console-served page keeps its token requirement.
     if ((token === null || token === "") && !isLocalScope()) {
-      setError("The panel token is not available yet; reload the page to create one.");
+      setError(
+        tr(
+          "面板令牌尚不可用；请重新加载页面以创建令牌。",
+          "The panel token is not available yet; reload the page to create one."
+        )
+      );
       setStage("refused");
       return null;
     }
@@ -67,7 +74,10 @@ export function TxnAbort({ txnId, enabled, fetchFn = panelWrite, getToken = devi
       });
       if (!response.ok) {
         setError(
-          `The machine refused the abort (HTTP ${response.status}). Nothing was ended by this press; reload Activity to see the current record.`
+          tr(
+            `机器拒绝了中止请求（HTTP ${response.status}）。本次点击没有结束任何内容；请重新加载“活动”以查看当前记录。`,
+            `The machine refused the abort (HTTP ${response.status}). Nothing was ended by this press; reload Activity to see the current record.`
+          )
         );
         setStage("refused");
         return null;
@@ -75,7 +85,10 @@ export function TxnAbort({ txnId, enabled, fetchFn = panelWrite, getToken = devi
       return response;
     } catch {
       setError(
-        "The abort request did not reach the machine. Nothing was ended by this press. Check the connection and try again."
+        tr(
+          "中止请求未到达机器。本次点击没有结束任何内容。请检查连接后重试。",
+          "The abort request did not reach the machine. Nothing was ended by this press. Check the connection and try again."
+        )
       );
       setStage("refused");
       return null;
@@ -95,7 +108,10 @@ export function TxnAbort({ txnId, enabled, fetchFn = panelWrite, getToken = devi
   if (stage === "done") {
     return (
       <p className="txn-abort-done" role="status">
-        Transaction aborted — the working record is ended. Work already done is not undone.
+        {t(
+          "事务已中止——工作记录已结束。已经完成的工作不会被撤销。",
+          "Transaction aborted — the working record is ended. Work already done is not undone."
+        )}
       </p>
     );
   }
@@ -104,16 +120,22 @@ export function TxnAbort({ txnId, enabled, fetchFn = panelWrite, getToken = devi
     <div className="txn-abort">
       <p className="hint" id={hintId}>
         {stage === "asking"
-          ? "The machine asks to confirm: aborting ends this working record. It does not undo work already done."
-          : "Ends this working transaction record. It does not undo work already done."}
+          ? t(
+              "机器要求确认：中止会结束此工作记录。它不会撤销已经完成的工作。",
+              "The machine asks to confirm: aborting ends this working record. It does not undo work already done."
+            )
+          : t(
+              "结束此工作事务记录。它不会撤销已经完成的工作。",
+              "Ends this working transaction record. It does not undo work already done."
+            )}
       </p>
       {stage === "asking" ? (
         <>
           <button type="button" className="danger" aria-describedby={hintId} onClick={() => void confirmAbort()}>
-            Abort transaction
+            {t("中止事务", "Abort transaction")}
           </button>
           <button type="button" onClick={() => { setStage("idle"); setError(null); }}>
-            Keep it running
+            {t("保持运行", "Keep it running")}
           </button>
         </>
       ) : (
@@ -124,7 +146,7 @@ export function TxnAbort({ txnId, enabled, fetchFn = panelWrite, getToken = devi
           disabled={stage === "pending"}
           onClick={() => void ask()}
         >
-          Abort transaction
+          {t("中止事务", "Abort transaction")}
         </button>
       )}
       {error !== null && (

@@ -1,5 +1,15 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { resetLocaleForTest } from "./local/locale";
+
+// The shared test setup pins the legacy suite to Chinese; these English assertions pin English.
+beforeEach(() => {
+  resetLocaleForTest("en");
+});
+
+afterEach(() => {
+  resetLocaleForTest("en");
+});
 import { OfflineNotice } from "./OfflineNotice";
 
 describe("OfflineNotice", () => {

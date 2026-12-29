@@ -72,8 +72,18 @@ export function isTerminalRunState(s: RunState): boolean {
 }
 
 /** Fixed copy: no command, argument, path, secret, output body or invented exit code. */
-export function runStateSentence(s: RunState): string {
-  return runStateSentenceWasm(s);
+export function runStateSentence(s: RunState, tr?: (zh: string, en: string) => string): string {
+  const en = runStateSentenceWasm(s);
+  if (!tr) return en;
+  const zh: Record<string, string> = {
+    "The machine accepted this run; the result is not recorded yet": "机器已接受这次运行；结果尚未记录",
+    "The run is still running": "运行仍在进行中",
+    "The run completed with exit 0": "运行已完成，退出码为 0",
+    "The run failed with a non-zero exit": "运行失败，退出码非 0",
+    "No run has that id": "没有这个 ID 的运行",
+    "The result is not confirmed": "结果未确认"
+  };
+  return tr(zh[en] ?? en, en);
 }
 
 /** The matching chip: only an observed exit may claim `chip-ok`. */
@@ -122,8 +132,16 @@ export function commandLine(row: RunRecord): string {
 
 /// The exit as one phrase. A timed-out run and a run killed by a signal both have no exit code, and
 /// the timeout is the one the page can name.
-export function exitSentence(run: { exit_code: number | null; timed_out: boolean }): string {
-  return runExitSentence(JSON.stringify(run));
+export function exitSentence(
+  run: { exit_code: number | null; timed_out: boolean },
+  tr?: (zh: string, en: string) => string
+): string {
+  const en = runExitSentence(JSON.stringify(run));
+  if (!tr) return en;
+  if (en === "timed out") return tr("已超时", en);
+  if (en === "no exit status") return tr("无退出状态", en);
+  if (en.startsWith("exit ")) return tr(`退出码 ${en.slice(5)}`, en);
+  return en;
 }
 
 /// The chip that colours the same phrase: 0 is success, any other exit is a failure, and a run with

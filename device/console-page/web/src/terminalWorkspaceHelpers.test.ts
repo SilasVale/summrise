@@ -2,7 +2,17 @@
 // (jsdom), but they are still a copy of the palette. This test keeps that copy equal to
 // tokens.css, the sheet generated from device/ui: a remembered literal once painted the old
 // warm terminal palette wherever the sheet did not load. The palette is the source, not memory.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { resetLocaleForTest } from "./local/locale";
+
+// The shared test setup pins the legacy suite to Chinese; these English assertions pin English.
+beforeEach(() => {
+  resetLocaleForTest("en");
+});
+
+afterEach(() => {
+  resetLocaleForTest("en");
+});
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

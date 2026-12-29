@@ -9,7 +9,17 @@
 // A row render is counted without a test-only hook: `kind` is read exactly once per rendered row,
 // through a getter on the entry, so the number of getter reads IS the number of row renders.
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { resetLocaleForTest } from "./local/locale";
+
+// The shared test setup pins the legacy suite to Chinese; these English assertions pin English.
+beforeEach(() => {
+  resetLocaleForTest("en");
+});
+
+afterEach(() => {
+  resetLocaleForTest("en");
+});
 import type { SessionListEntry } from "./sessionActivity";
 import { reconcileSessionRows, SessionPicker, sessionRowRev } from "./sessionRows";
 

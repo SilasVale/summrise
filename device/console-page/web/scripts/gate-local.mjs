@@ -442,8 +442,10 @@ function tasksOf(state) {
       return [releaseTask(state), verifyTask(state), autoTask(state), demoTask(state)];
     case 'single':
     case 'failure':
-    case 'windows':
       return [demoTask(state)];
+    case 'windows':
+      // The browser task lets the live card show its picture and the single-kind panel state.
+      return [demoTask(state), verifyTask(state)];
     default:
       return [demoTask(state), autoTask(state), verifyTask(state), releaseTask(state)];
   }
@@ -1056,6 +1058,7 @@ function handle(state, req, res) {
         return text(found.record);
       }
       if (name === 'runs.list') return text(allRunRecords(state));
+      if (name === 'terminal.list') return text([]);
       if (name === 'files.list') return text(args.root === 'shared' ? [] : [{ name: 'notes.txt', kind: 'file', len: 12 }, { name: 'docs', kind: 'directory', len: 0 }]);
       if (name === 'files.read') return text('meeting notes\nthe checkout layout fix is tracked in task-demo');
       if (name === 'plugins.list') return text([
@@ -1508,6 +1511,10 @@ async function compareRefDom(browser, page) {
 // ── legs ────────────────────────────────────────────────────────────────────────────────────────
 // ── legs (2026-12-27 one-task/one-thread shell) ────────────────────────────────────────────────
 const shot = (page, evidenceDir, name) => page.screenshot({ path: path.join(evidenceDir, name) });
+const scrollThreadTop = (page) => page.evaluate(() => {
+  const wrap = document.querySelector('.dh-thread-wrap');
+  if (wrap) wrap.scrollTop = 0;
+});
 
 async function runLocalLeg(browser, html, evidenceDir) {
   const state = createState({ joined: false });
@@ -1672,6 +1679,18 @@ async function runHomeLeg(browser, html, evidenceDir) {
     for (const needle of ['来源 本机 AI', '客户端 claude-code 1.0', '开始']) assert(meta.includes(needle), `thread meta ${needle}: ${meta}`);
     const ro = await page.locator('[data-lf-readonly-note]').innerText();
     for (const needle of ['只读查看', 'DSH', 'Stop AI Work']) assert(ro.includes(needle), `read-only note ${needle}: ${ro}`);
+    // 操作显示: the task-attached live card follows the running call and shows the real observe frame.
+    await waitFor(async () => (await page.locator('[data-lf-live-output="run"]').innerText().catch(() => '')).includes('等待跳转 /checkout/success'), { label: 'live run tail' });
+    assertEqual(await page.locator('[data-lf-live-display]').count(), 1, 'one live display card');
+    assertEqual(await page.locator('[data-lf-live-display]').getAttribute('data-lf-live-kind'), 'run', 'live card follows the running runs.exec call');
+    assertEqual(await page.locator('[data-lf-live-display]').getAttribute('data-lf-live-badge'), 'live', 'live card badge');
+    assert((await page.locator('[data-lf-live-action]').innerText()).includes('AI 正在：端到端测试'), 'live action line');
+    const liveStep = await page.locator('[data-lf-live-step]').innerText();
+    for (const needle of ['第 3 步 / 共 5 步', '验证结算流程（端到端）']) assert(liveStep.includes(needle), `live step ${needle}: ${liveStep}`);
+    const liveCardText = await page.locator('[data-lf-live-display]').innerText();
+    for (const needle of ['操作显示', '只读查看，不会打断 AI', '桌面托盘 Stop AI Work']) assert(liveCardText.includes(needle), `live card ${needle}`);
+    assertEqual(await page.locator('[data-lf-live-display] [data-lf-live-expand]').count(), 1, 'live card expand button');
+    assertEqual(await page.locator('[data-lf-live-display] button').count(), 1, 'the live card has exactly one view-only control (Expand)');
     assertEqual(await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status'), 'running', 'running status');
     const statusText = await page.locator('[data-lf-home-status]').innerText();
     assert(statusText.includes('4 个任务运行中'), `topbar status 4 running: ${statusText}`);
@@ -1719,6 +1738,7 @@ async function runHomeLeg(browser, html, evidenceDir) {
     assert(!/用户说|你说：|User:/.test(await page.locator('[data-lf-thread]').innerText()), 'no fabricated prompt copy');
 
     await assertNoHumanControls(page, state, 'home running');
+    await scrollThreadTop(page);
     await settle(page);
     await noHorizontalOverflow(page, 'home running 1600');
     await shot(page, evidenceDir, 'home-running.png');
@@ -1730,6 +1750,10 @@ async function runHomeLeg(browser, html, evidenceDir) {
     const pausedText = await page.locator('[data-lf-home-paused]').innerText();
     for (const needle of ['AI 已暂停', 'Resume AI Work', '桌面托盘', '已完成的结果保留']) assert(pausedText.includes(needle), `paused banner ${needle}: ${pausedText.replace(/\n/g, ' | ')}`);
     assert((await page.locator('[data-lf-home-status]').innerText()).includes('AI 已暂停'), 'topbar paused text');
+    await waitFor(async () => (await page.locator('[data-lf-live-display]').getAttribute('data-lf-live-badge')) === 'paused', { label: 'paused live badge' });
+    assert((await page.locator('[data-lf-live-action]').innerText()).includes('AI 已暂停'), 'paused live action');
+    assert((await page.locator('[data-lf-live-output="run"]').innerText()).includes('等待跳转 /checkout/success'), 'paused live card keeps the last frame');
+    await scrollThreadTop(page);
     await settle(page);
     await shot(page, evidenceDir, 'home-paused.png');
     // The page itself has no pause/resume control: only the status text changed.
@@ -1741,10 +1765,14 @@ async function runHomeLeg(browser, html, evidenceDir) {
     assertEqual(await page.locator('[data-lf-home-disconnected]').count(), 1, 'disconnected banner');
     assert((await page.locator('[data-lf-home-disconnected]').innerText()).includes('AI 已断开'), 'disconnected copy');
     assert((await page.locator('[data-lf-home-status]').innerText()).includes('AI 已断开'), 'topbar disconnected text');
+    await waitFor(async () => (await page.locator('[data-lf-live-display]').getAttribute('data-lf-live-badge')) === 'disconnected', { label: 'disconnected live badge' });
+    assert((await page.locator('[data-lf-live-action]').innerText()).includes('AI 已断开'), 'disconnected live action');
+    assert((await page.locator('[data-lf-live-output="run"]').innerText()).includes('等待跳转 /checkout/success'), 'disconnected live card keeps the last frame');
     emit(state, 'task.updated', { task_id: MAIN_ID, ai_detached: false, updated_at_ms: state.now() });
     emit(state, 'operator.resumed', { scope: 'all', paused: false, paused_at_ms: state.now() });
     await waitFor(async () => (await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status')) === 'running', { label: 'recovered running status' });
     assertEqual(await page.locator('[data-lf-home-paused], [data-lf-home-disconnected]').count(), 0, 'banners cleared after recover');
+    await waitFor(async () => (await page.locator('[data-lf-live-display]').getAttribute('data-lf-live-badge')) === 'live', { label: 'live badge returns after recover' });
 
     // 本机工具: local Terminal/Files/Runs/Screen opens as a plain drawer, not through a
     // live-view overlay and without leaving the task thread behind.
@@ -1754,7 +1782,32 @@ async function runHomeLeg(browser, html, evidenceDir) {
     assertEqual(new URL(page.url()).hash, '#home', 'local tools drawer does not change the address');
     assertEqual(await page.locator('[data-lf-overlay]').count(), 0, 'local tools open without a live-view overlay');
     const toolsText = await page.locator('[data-lf-local-tools]').innerText();
-    for (const needle of ['本机工具', 'Terminal', 'Files', 'Runs', 'Screen']) assert(toolsText.includes(needle), `local tools ${needle}`);
+    for (const needle of ['本机工具', '终端', '文件', '运行', '屏幕']) assert(toolsText.includes(needle), `local tools ${needle}`);
+    // The drawer's legacy Terminal page follows the page locale: Chinese chrome, English-free
+    // first screen, and the button keeps its control padding (the old reset clipped "New session").
+    await waitFor(async () => (await page.locator('[data-lf-local-tools-body="terminal"]').innerText()).includes('这台电脑上的终端会话'), { label: 'local tools Chinese terminal panel' });
+    // Saved connections fold: open it to read the presets empty state.
+    await page.click('[data-lf-local-tools-body="terminal"] details.terminal-presets summary');
+    await waitFor(async () => (await page.locator('[data-lf-local-tools-body="terminal"]').innerText()).includes('还没有保存的连接。'), { label: 'local tools Chinese saved connections' });
+    const terminalText = await page.locator('[data-lf-local-tools-body="terminal"]').innerText();
+    for (const needle of ['新建会话', '连接…', '刷新', '保存的连接', '保存连接', '还没有保存的连接。']) {
+      assert(terminalText.includes(needle), `local tools Chinese ${needle}: ${terminalText.replace(/\n/g, ' | ').slice(0, 500)}`);
+    }
+    for (const banned of ['New session', 'Connect…', 'Saved connections', 'Refresh', 'No saved connections', 'Sessions on this machine']) {
+      assert(!terminalText.includes(banned), `local tools terminal has no raw English ${banned}`);
+    }
+    await noOverflowingContent(page, '[data-lf-local-tools-body="terminal"]', 'local tools terminal');
+    const newSessionFit = await page.locator('[data-lf-local-tools-body="terminal"] button', { hasText: '新建会话' }).first().evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        sw: el.scrollWidth,
+        cw: el.clientWidth,
+        pl: parseFloat(style.paddingLeft),
+        pr: parseFloat(style.paddingRight)
+      };
+    });
+    assert(newSessionFit.sw <= newSessionFit.cw + 2, `New session label fits its button: ${JSON.stringify(newSessionFit)}`);
+    assert(newSessionFit.pl > 0 && newSessionFit.pr > 0, `New session button keeps control padding: ${JSON.stringify(newSessionFit)}`);
     await assertNoHumanControls(page, state, 'local tools');
     await settle(page);
     await shot(page, evidenceDir, 'home-local-tools.png');
@@ -1810,12 +1863,81 @@ async function runHomeLeg(browser, html, evidenceDir) {
     assertEqual(await count(state, 'GET', '/api/local/tasks'), 1, 'one tasks list read (no polling)');
     assertEqual(external.length, 0, 'no external requests');
     assertEqual(consoleErrors.filter((line) => !/favicon/.test(line)).length, 0, `console errors: ${consoleErrors.join(' | ')}`);
-    evidence.shots = ['home-running.png', 'home-paused.png', 'home-local-tools.png', 'settings-advanced-legacy.png'];
-    return evidence;
   } finally {
     await context.close();
     await fixture.close();
   }
+
+  // ── live panel with several kinds: the tabs switch between the real frames ──────────────────
+  {
+    const state = createState({ joined: true, scenario: 'windows' });
+    const fixture = await startFixture(state, html);
+    const { context, page } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
+    try {
+      await goto(page, fixture.base);
+      await waitFor(async () => (await page.locator('[data-lf-live-display]').getAttribute('data-lf-live-kind')) === 'run', { label: 'windows live card' });
+      // A browser task shows its live page picture in the card; a single-kind task gets no tabs.
+      await page.click('[data-lf-recent-task="task-verify"]');
+      await waitFor(async () => (await page.locator('[data-lf-live-display]').getAttribute('data-lf-live-kind')) === 'browser', { label: 'live card on the browser task' });
+      await waitFor(async () => (await page.locator('[data-lf-live-display] [data-lf-live-image]').count()) === 1, { label: 'live card browser image' });
+      const cardImage = await page.locator('[data-lf-live-display] [data-lf-live-image]').getAttribute('src');
+      assert(cardImage !== null && cardImage.startsWith('data:image/png;base64,'), 'live card browser image is a PNG data URL');
+      assert((await page.locator('[data-lf-live-action]').innerText()).includes('AI 正在：填写卡号'), 'live browser action');
+      assert((await page.locator('[data-lf-live-step]').innerText()).includes('第 2 步 / 共 3 步'), 'live browser step');
+      await scrollThreadTop(page);
+      await settle(page);
+      await shot(page, evidenceDir, 'live-card-browser.png');
+      await page.click('[data-lf-live-display] [data-lf-live-expand]');
+      await waitFor(async () => (await page.locator('[data-lf-live-panel]').count()) === 1, { label: 'live panel open' });
+      const panelText = await page.locator('[data-lf-live-panel]').innerText();
+      for (const needle of ['操作显示', '核对 checkout 页面', 'AI 正在：填写卡号', '只读查看，不会打断 AI', 'Esc']) assert(panelText.includes(needle), `live panel ${needle}`);
+      assertEqual(await page.locator('[data-lf-live-panel-stage] [data-lf-live-image]').count(), 1, 'live panel browser image');
+      assertEqual(await page.locator('[data-lf-live-tab]').count(), 0, 'a single-kind task shows no tabs');
+      await noHorizontalOverflow(page, 'live panel 1600', { allowHeight: true });
+      await noClippedBoxes(page, '[data-lf-live-overlay]', 'live panel 1600');
+      await noOverflowingContent(page, '[data-lf-live-overlay]', 'live panel 1600');
+      await settle(page);
+      await shot(page, evidenceDir, 'live-expanded.png');
+      await page.keyboard.press('Escape');
+      await waitFor(async () => (await page.locator('[data-lf-live-overlay]').count()) === 0, { label: 'Escape closes the live panel' });
+      assertEqual(await page.evaluate(() => document.activeElement?.getAttribute('data-lf-live-expand')), 'true', 'focus returns to Expand');
+
+      // Back on the multi-kind task, the expanded view offers 画面 / 终端 / 命令 and each tab
+      // shows the matching real frame; the panel fits a 390 phone without clipping.
+      await page.click('[data-lf-recent-task="task-demo"]');
+      await waitFor(async () => (await page.locator('[data-lf-live-display]').getAttribute('data-lf-live-kind')) === 'run', { label: 'live card back on the main task' });
+      await page.click('[data-lf-live-display] [data-lf-live-expand]');
+      await waitFor(async () => (await page.locator('[data-lf-live-tab]').count()) === 3, { label: 'three live tabs' });
+      assertEqual(await page.locator('[data-lf-live-panel] [role="tab"][aria-selected="true"]').getAttribute('data-lf-live-tab'), 'run', 'expanded view follows the current run');
+      const tabsText = await page.locator('[data-lf-live-tabs], .dh-live-tabs').innerText();
+      for (const needle of ['画面', '终端', '命令']) assert(tabsText.includes(needle), `live tab ${needle}`);
+      await page.click('[data-lf-live-tab="browser"]');
+      await waitFor(async () => (await page.locator('[data-lf-live-panel-stage] [data-lf-live-image]').count()) === 1, { label: 'panel browser image' });
+      const src = await page.locator('[data-lf-live-panel-stage] [data-lf-live-image]').getAttribute('src');
+      assert(src !== null && src.startsWith('data:image/png;base64,'), 'panel browser image is a PNG data URL');
+      await settle(page);
+      await shot(page, evidenceDir, 'live-expanded-browser.png');
+      await page.click('[data-lf-live-tab="terminal"]');
+      await waitFor(async () => (await page.locator('[data-lf-live-panel-stage] [data-lf-live-output="terminal"]').count()) === 1, { label: 'panel terminal frame' });
+      assert((await page.locator('[data-lf-live-panel-stage] [data-lf-live-output="terminal"]').innerText()).includes('npm run build'), 'panel terminal text');
+      // The full-window view still fits a 390 phone: no box past the viewport, no content overflowing.
+      await page.setViewportSize({ width: 390, height: 844 });
+      await settle(page);
+      await noHorizontalOverflow(page, 'live panel 390', { allowHeight: true });
+      await noClippedBoxes(page, '[data-lf-live-overlay]', 'live panel 390');
+      await noOverflowingContent(page, '[data-lf-live-overlay]', 'live panel 390');
+      await shot(page, evidenceDir, 'live-expanded-390.png');
+      await page.keyboard.press('Escape');
+      await waitFor(async () => (await page.locator('[data-lf-live-overlay]').count()) === 0, { label: 'Escape closes the 390 live panel' });
+      assertEqual(await page.locator('[data-lf-live-display]').count(), 1, 'card remains after closing the panel');
+      assertEqual(operatorWriteRequests(state).length, 0, 'no operator writes from the live panel');
+    } finally {
+      await context.close();
+      await fixture.close();
+    }
+  }
+  evidence.shots = ['home-running.png', 'home-paused.png', 'live-card-browser.png', 'live-expanded.png', 'live-expanded-browser.png', 'live-expanded-390.png', 'home-local-tools.png', 'settings-advanced-legacy.png'];
+  return evidence;
 }
 
 async function runStatesLeg(browser, html, evidenceDir) {
@@ -1835,6 +1957,10 @@ async function runStatesLeg(browser, html, evidenceDir) {
       assert((await page.locator('[data-lf-home-status]').innerText()).includes('最近运行失败'), 'failed status text');
       assertEqual(await page.locator('[data-lf-home-others]').count(), 0, 'single failure task has no others count');
       assertEqual(await page.locator('[data-lf-home-paused]').count(), 0, 'failed is not paused');
+      await waitFor(async () => (await page.locator('[data-lf-live-output="run"]').innerText().catch(() => '')).includes('Error: expected URL'), { label: 'failure live tail' });
+      assertEqual(await page.locator('[data-lf-live-display]').getAttribute('data-lf-live-badge'), 'live', 'failure live badge');
+      assert((await page.locator('[data-lf-live-action]').innerText()).includes('最近一步失败'), 'failure live action');
+      assert((await page.locator('[data-lf-live-display]').innerText()).includes('只读查看，不会打断 AI'), 'failure live note');
       await assertNoHumanControls(page, state, 'failure');
       await settle(page);
       await shot(page, evidenceDir, 'home-failure.png');
@@ -1856,6 +1982,7 @@ async function runStatesLeg(browser, html, evidenceDir) {
       assertEqual(await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status'), 'idle', 'idle status');
       assertEqual(await page.locator('[data-lf-thread]').count(), 0, 'no selected thread while idle');
       assertEqual(await page.locator('[data-lf-recent-task]').count(), 4, 'recent history tasks listed');
+      assertEqual(await page.locator('[data-lf-live-display]').count(), 0, 'idle empty page has no live card');
       await settle(page);
       await shot(page, evidenceDir, 'home-idle-history.png');
       // Clicking a past task opens the same thread marked 历史任务 · 只读.
@@ -1869,6 +1996,7 @@ async function runStatesLeg(browser, html, evidenceDir) {
       assertEqual(eyebrow, '历史任务 · 只读', 'history eyebrow');
       assert((await page.locator('[data-lf-thread-state-tag]').innerText()).includes('已中止'), 'history state tag');
       assertEqual(await page.locator('[data-lf-home-paused], [data-lf-home-disconnected], [data-lf-home-reconnect]').count(), 0, 'history has no live banners');
+      assertEqual(await page.locator('[data-lf-live-display]').count(), 0, 'history task has no live card');
       await assertNoHumanControls(page, state, 'history');
       await settle(page);
       await shot(page, evidenceDir, 'home-history.png');
@@ -1895,11 +2023,15 @@ async function runStatesLeg(browser, html, evidenceDir) {
       assert((await page.locator('[data-lf-home-reconnect]').innerText()).includes('正在重连'), 'reconnect sentence');
       assert((await page.locator('[data-lf-home-status]').innerText()).includes('实时连接中断'), 'topbar reconnect text');
       assertEqual(await page.locator('[data-lf-thread-entry="tr-r5"]').count(), 1, 'last frame kept during reconnect');
+      await waitFor(async () => (await page.locator('[data-lf-live-display]').getAttribute('data-lf-live-badge')) === 'reconnecting', { label: 'reconnecting live badge' });
+      assert((await page.locator('[data-lf-live-action]').innerText()).includes('连接中断，正在重连'), 'reconnect live action');
+      assert((await page.locator('[data-lf-live-output="run"]').innerText()).includes('等待跳转 /checkout/success'), 'reconnect live card keeps the last frame');
       await settle(page);
       await shot(page, evidenceDir, 'home-reconnecting.png');
       state.offline = false;
       await waitFor(async () => ['running', 'failed', 'idle'].includes(await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status')), { label: 'recovered after reconnect', timeoutMs: 20000 });
       await waitFor(async () => (await page.locator('[data-lf-home-reconnect]').count()) === 0, { label: 'reconnect banner cleared' });
+      await waitFor(async () => (await page.locator('[data-lf-live-display]').getAttribute('data-lf-live-badge')) === 'live', { label: 'live badge returns after reconnect' });
       assertEqual(operatorWriteRequests(state).length, 0, 'no operator writes while reconnecting');
       evidence.reconnect = { recovered: await page.locator('[data-lf-home-status]').innerText() };
     } finally {
@@ -1926,6 +2058,7 @@ async function runLayoutLeg(browser, html, evidenceDir) {
       await page.setViewportSize({ width, height });
       await settle(page);
       await noHorizontalOverflow(page, `home@${width}`, { allowHeight: true });
+      await noClippedBoxes(page, '[data-lf-home="true"]', `home@${width}`);
       const info = await page.evaluate(() => {
         const wrap = document.querySelector('.dh-thread-wrap');
         const home = document.querySelector('[data-lf-home]');
@@ -1979,11 +2112,26 @@ async function runLayoutLeg(browser, html, evidenceDir) {
     await noHorizontalOverflow(page, 'overlay@1600', { allowHeight: true });
     const overlayFit = await page.evaluate(() => { const b = document.querySelector('.dh-live-body'); const o = document.querySelector('[data-lf-overlay]'); return { body: b ? b.scrollWidth - b.clientWidth : -1, overlay: o ? o.scrollWidth - o.clientWidth : -1 }; });
     assert(overlayFit.body <= 1 && overlayFit.overlay <= 1, `overlay@1600 fits: ${JSON.stringify(overlayFit)}`);
+    await noClippedBoxes(page, '[data-lf-overlay]', 'overlay@1600');
     await shot(page, evidenceDir, 'layout-overlay-1600.png');
     for (const width of [980, 760, 390]) {
       await page.setViewportSize({ width, height: width <= 760 ? 844 : 896 });
       await settle(page);
       await noHorizontalOverflow(page, `overlay@${width}`, { allowHeight: true });
+      await noClippedBoxes(page, '[data-lf-overlay]', `overlay@${width}`);
+      await noOverflowingContent(page, '[data-lf-overlay]', `overlay@${width}`);
+      if (process.env.DEBUG_OVERLAY) {
+        const dump = await page.evaluate(() => {
+          const root = document.querySelector('[data-lf-overlay]');
+          if (!root) return null;
+          const boxes = [...root.querySelectorAll('*')].map((el) => {
+            const r = el.getBoundingClientRect();
+            return { tag: el.tagName.toLowerCase(), cls: String(el.className?.baseVal ?? el.className ?? '').slice(0, 50), l: Math.round(r.left), r: Math.round(r.right), w: Math.round(r.width), sw: el.scrollWidth, cw: el.clientWidth };
+          }).filter((b) => b.r > window.innerWidth || b.l < 0 || b.sw > b.cw + 2).slice(0, 60);
+          return { vw: window.innerWidth, boxes };
+        });
+        console.log('DEBUG_OVERLAY', width, JSON.stringify(dump));
+      }
       const fit = await page.evaluate(() => { const b = document.querySelector('.dh-live-body'); return b ? b.scrollWidth - b.clientWidth : -1; });
       assert(fit <= 1, `overlay@${width}: live workbench body fits (${fit})`);
     }
@@ -2174,6 +2322,11 @@ async function runUpdateLeg(browser, html, evidenceDir) {
       await waitFor(async () => (await page.locator('[data-lf-update-message]').getAttribute('data-lf-update-message')) === 'done', { label: 'rollback done message', timeoutMs: 15000 });
       const message = await page.locator('[data-lf-update-message]').innerText();
       assert(message.includes('已切换到 2.2.7'), `rollback done copy: ${message}`);
+      // After the switch the API can report the version just switched to as `previous`; the page
+      // must not offer "restore 2.2.7" while it is already on 2.2.7.
+      assertEqual(await page.locator('[data-lf-update-rollback]').count(), 0, 'no restore button once on the recorded previous version');
+      assertEqual(await page.locator('[data-lf-update-reason]').getAttribute('data-lf-update-reason'), 'same_version', 'same-version reason');
+      assert((await page.locator('[data-lf-update-section="rollback"]').innerText()).includes('当前已经是记录中的上一版'), 'same-version explanation');
       assertEqual(await page.locator('[data-lf-update-error]').count(), 0, 'a dropped response is not shown as a failed rollback');
       assertEqual(rollbackFetches, 1, 'one rollback POST from the page');
       assert(state.rollbackPosts >= 1, `the fixture received the rollback POST (server hits include transport retries: ${state.rollbackPosts})`);
@@ -2471,6 +2624,83 @@ async function noHorizontalOverflow(page, where, { allowHeight = false } = {}) {
   assert(overflow.doc <= 1 && overflow.body <= 1, `${where}: no horizontal overflow: ${JSON.stringify(overflow)}`);
   if (!allowHeight) assert(overflow.height <= 1, `${where}: page fits the 896 frame without vertical scroll: ${JSON.stringify(overflow)}`);
   return overflow;
+}
+
+/**
+ * A page can pass the document scrollWidth check and still clip a card's content inside an
+ * `overflow: hidden` surface (the old workbench's 390 bug: the stage window was wider than the
+ * viewport, so its header facts and terminal were cut off). Check every visible box under the
+ * root: nothing may stick out past the viewport unless it lives inside a deliberate horizontal
+ * scroller. Returns offenders so the failure names the elements, not just a number.
+ */
+async function noClippedBoxes(page, selector, where) {
+  const bad = await page.evaluate((sel) => {
+    const root = document.querySelector(sel);
+    if (!root) return [{ why: 'missing root' }];
+    const out = [];
+    const vw = window.innerWidth;
+    for (const el of [root, ...root.querySelectorAll('*')]) {
+      const style = getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      if (rect.left >= -1 && rect.right <= vw + 1) continue;
+      let scroller = false;
+      for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+        const ps = getComputedStyle(parent);
+        if ((ps.overflowX === 'auto' || ps.overflowX === 'scroll') && parent.scrollWidth > parent.clientWidth + 1) {
+          scroller = true;
+          break;
+        }
+      }
+      if (scroller) continue;
+      out.push({
+        tag: el.tagName.toLowerCase(),
+        cls: String(el.className?.baseVal ?? el.className ?? '').slice(0, 70),
+        text: (el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 60),
+        l: Math.round(rect.left),
+        r: Math.round(rect.right)
+      });
+    }
+    return out.slice(0, 10);
+  }, selector);
+  assertEqual(bad.length, 0, `${where}: no visible box is clipped horizontally: ${JSON.stringify(bad)}`);
+}
+
+/**
+ * Content can also overflow inside its own box (a button whose label is wider than the button,
+ * a command row wider than the window body that hides the overflow) while every box stays inside
+ * the viewport. Deliberate horizontal scrollers, ellipsis truncation and line clamps are skipped;
+ * everything else must have scrollWidth ≈ clientWidth.
+ */
+async function noOverflowingContent(page, selector, where) {
+  const bad = await page.evaluate((sel) => {
+    const root = document.querySelector(sel);
+    if (!root) return [{ why: 'missing root' }];
+    const out = [];
+    for (const el of [root, ...root.querySelectorAll('*')]) {
+      const style = getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      if (style.overflowX === 'auto' || style.overflowX === 'scroll') continue;
+      if (style.textOverflow === 'ellipsis') continue;
+      const clamp = style.getPropertyValue('-webkit-line-clamp');
+      if (clamp !== '' && clamp !== 'none') continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0 || el.clientWidth <= 0) continue;
+      if (el.scrollWidth > el.clientWidth + 2) {
+        out.push({
+          tag: el.tagName.toLowerCase(),
+          cls: String(el.className?.baseVal ?? el.className ?? '').slice(0, 60),
+          text: (el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 50),
+          sw: el.scrollWidth,
+          cw: el.clientWidth,
+          ov: style.overflowX
+        });
+      }
+    }
+    return out.slice(0, 10);
+  }, selector);
+  assertEqual(bad.length, 0, `${where}: no content overflows its box: ${JSON.stringify(bad)}`);
 }
 
 async function waitDesk(page) {

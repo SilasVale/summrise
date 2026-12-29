@@ -2856,6 +2856,10 @@
     gap: 6px 10px;
   }
   .dx-facts-inline {
+    /* The facts are nowrap items; at phone width they must wrap as a row instead of pushing the
+       run window wider than its body (the 2.2.17 canary clipped the last fact and terminal). */
+    flex: 1 1 100%;
+    min-width: 0;
     justify-content: flex-start;
   }
   .dx-winbody {

@@ -1,6 +1,17 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetLocaleForTest } from "./local/locale";
+
+// The shared test setup pins the legacy suite to Chinese; these English assertions pin English.
+beforeEach(() => {
+  resetLocaleForTest("en");
+});
+
+afterEach(() => {
+  resetLocaleForTest("en");
+});
+
 import { App, FLEET_FALLBACK_MS } from "./App";
 import type { Device } from "./api";
 import { resetFleetRecord } from "./useFleetRecord";

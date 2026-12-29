@@ -10,6 +10,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetLocaleForTest } from "./local/locale";
+
+// The shared test setup pins the legacy suite to Chinese; these English assertions pin English.
+beforeEach(() => {
+  resetLocaleForTest("en");
+});
+
+afterEach(() => {
+  resetLocaleForTest("en");
+});
+
 import { callTool, ToolError, type Grant } from "./terminal";
 import { useReleasePageTxnOnUnmount } from "./terminalWorkspaceHelpers";
 import {

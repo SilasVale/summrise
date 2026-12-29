@@ -49,6 +49,7 @@ import { message } from "./format";
 import { OfflineNotice } from "./OfflineNotice";
 import { Modal } from "./Modal";
 import { ErrorLine } from "./ui/ErrorLine";
+import { tr, useTr } from "./local/locale";
 import {
   readTerminalShell,
   TERMINAL_SHELL_MISSING_SENTENCE,
@@ -133,13 +134,13 @@ type Fault = {
   loss?: boolean;
 };
 
-const FAULT_LABELS: Record<FaultKind, string> = {
-  closed: "closed",
-  unreachable: "offline",
-  refused: "refused",
-  read: "read failed",
-  write: "not sent",
-  access: "stopped"
+const FAULT_LABELS: Record<FaultKind, readonly [zh: string, en: string]> = {
+  closed: ["已结束", "closed"],
+  unreachable: ["离线", "offline"],
+  refused: ["已拒绝", "refused"],
+  read: ["读取失败", "read failed"],
+  write: ["未发送", "not sent"],
+  access: ["已停止", "stopped"]
 };
 
 /**
@@ -149,7 +150,15 @@ const FAULT_LABELS: Record<FaultKind, string> = {
  * route's answer kept as the line's title. The terminal keeps working around these lines; none is a
  * dialog, and none takes the keyboard.
  */
-type StatusLine = { text: string; detail?: string };
+type StatusLine = { text: string; detail?: string; tone?: "error" };
+
+/** The engine-specific env var is kept in the sentence because it is what the operator must set. */
+function shellMissingSentence(): string {
+  return tr(
+    "无法打开 shell：这台机器未配置终端 shell。请在机器上设置 SUMMRISE_TERMINAL_SHELL（例如 C:\\Windows\\System32\\cmd.exe 或 powershell.exe），然后重试。",
+    TERMINAL_SHELL_MISSING_SENTENCE
+  );
+}
 
 /**
  * How often an empty session list is re-read.
@@ -327,6 +336,7 @@ function lastTypedLine(
  * lives in is the one on screen (`TerminalWorkspace` already knows that; a hidden tab does not read).
  */
 function SessionScreen({ grant, session, visible }: { grant: Grant; session: string; visible: boolean }) {
+  const t = useTr();
   const [open, setOpen] = useState(false);
   const [lines, setLines] = useState<string[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -379,21 +389,28 @@ function SessionScreen({ grant, session, visible }: { grant: Grant; session: str
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary className="session-card-screen-summary">
-        <span className="session-card-label">The session's screen</span>
+        <span className="session-card-label">{t("会话画面", "The session's screen")}</span>
       </summary>
       {open && (
         <>
           <p className="session-card-label">
             <button type="button" className="link" disabled={reading} onClick={() => void read()}>
-              {reading ? "Reading…" : "Read again"}
+              {reading ? t("读取中…", "Reading…") : t("重新读取", "Read again")}
             </button>
           </p>
-          {failed && <p className="hint">The session's screen could not be read.</p>}
+          {failed && <p className="hint">{t("无法读取会话画面。", "The session's screen could not be read.")}</p>}
           {!failed && lines !== null && lines.length === 0 && (
-            <p className="hint">The session has produced no output yet. Type a command to start.</p>
+            <p className="hint">
+              {t(
+                "会话尚未产生输出。输入一条命令即可开始。",
+                "The session has produced no output yet. Type a command to start."
+              )}
+            </p>
           )}
           {!failed && lines !== null && lines.length > 0 && <pre className="session-screen">{lines.join("\n")}</pre>}
-          {!failed && lines === null && <p className="hint">Reading the session's screen…</p>}
+          {!failed && lines === null && (
+            <p className="hint">{t("正在读取会话画面…", "Reading the session's screen…")}</p>
+          )}
         </>
       )}
     </details>
@@ -408,9 +425,13 @@ function SessionScreen({ grant, session, visible }: { grant: Grant; session: str
  */
 function goalClaimTitle(
   holder: SessionHolder | undefined,
-  names: ReadonlyMap<string, string>
+  names: ReadonlyMap<string, string>,
+  t: (zh: string, en: string) => string
 ): string {
-  return `A goal is a claim by ${holderLabel(holder, names)}, not a fact the machine observed.`;
+  return t(
+    `目标是由 ${holderLabel(holder, names)} 提出的声明，不是机器观测到的事实。`,
+    `A goal is a claim by ${holderLabel(holder, names)}, not a fact the machine observed.`
+  );
 }
 
 /**
@@ -424,6 +445,7 @@ function goalClaimTitle(
  * commits — the same one-more-click shape as the page's other irreversible actions.
  */
 function SessionEndRecord({ sessionId }: { sessionId: string }) {
+  const t = useTr();
   const local = isDeviceLocalPath(window.location.pathname);
   // The local-first entry's loopback page gate is the proof: the record can be ended with no
   // panel token header. The legacy console-served page keeps its bootstrap requirement.
@@ -449,8 +471,10 @@ function SessionEndRecord({ sessionId }: { sessionId: string }) {
   if (ended) {
     return (
       <p className="session-card-end-record">
-        <span className="session-card-label">Record</span>
-        <span className="hint">Record ended. The terminal session stays live.</span>
+        <span className="session-card-label">{t("记录", "Record")}</span>
+        <span className="hint">
+          {t("记录已结束。终端会话仍在运行。", "Record ended. The terminal session stays live.")}
+        </span>
       </p>
     );
   }
@@ -475,13 +499,21 @@ function SessionEndRecord({ sessionId }: { sessionId: string }) {
       const body = (await answer.json().catch(() => null)) as { error?: unknown } | null;
       setRefusal(
         body?.error === "unknown_session"
-          ? "This session is not known to this device."
+          ? tr("这台机器不认识此会话。", "This session is not known to this device.")
           : body?.error === "no_working_session"
-            ? "This session has no working record to end."
-            : `The record did not end (HTTP ${answer.status}).`
+            ? tr("此会话没有可结束的工作记录。", "This session has no working record to end.")
+            : tr(
+                `记录未结束（HTTP ${answer.status}）。`,
+                `The record did not end (HTTP ${answer.status}).`
+              )
       );
     } catch {
-      setRefusal("The record did not end: this device could not be reached.");
+      setRefusal(
+        tr(
+          "记录未结束：无法连接到这台机器。",
+          "The record did not end: this device could not be reached."
+        )
+      );
     } finally {
       setEnding(false);
       setArmed(false);
@@ -490,20 +522,26 @@ function SessionEndRecord({ sessionId }: { sessionId: string }) {
 
   return (
     <p className="session-card-end-record">
-      <span className="session-card-label">Record</span>
+      <span className="session-card-label">{t("记录", "Record")}</span>
       <button
         type="button"
         className={armed ? "danger" : undefined}
         disabled={(!token && !localFirst) || ending}
         onClick={() => void endRecord()}
       >
-        {ending ? "Ending…" : armed ? "Press again to end this record" : "End record"}
+        {ending
+          ? t("正在结束…", "Ending…")
+          : armed
+            ? t("再次点击以结束此记录", "Press again to end this record")
+            : t("结束记录", "End record")}
       </button>
       {armed && !ending && (
         <span className="hint">
           {" "}
-          Commits this session's work record. The terminal stays live — ending the shell is
-          the tab menu's End session.
+          {t(
+            "提交此会话的工作记录。终端会继续运行——要结束 shell 请用标签页菜单里的“结束会话”。",
+            "Commits this session's work record. The terminal stays live — ending the shell is the tab menu's End session."
+          )}
         </span>
       )}
       {refusal && (
@@ -539,6 +577,7 @@ function SessionCard({
   sessionEntry?: SessionListEntry;
   tokenNames: ReadonlyMap<string, string>;
 }) {
+  const t = useTr();
   const last = lastTypedLine(liveLines, deviceId, tab.session);
   const goal = sessionEntry?.goal;
   const goalKnown =
@@ -546,7 +585,7 @@ function SessionCard({
     Object.prototype.hasOwnProperty.call(sessionEntry, "goal") &&
     (goal === null || (goal !== undefined && typeof goal.text === "string" && goal.text !== ""));
   return (
-    <section className="card session-card" aria-label="Session">
+    <section className="card session-card" aria-label={t("会话", "Session")}>
       <header>
         <strong>{machine}</strong>
         <span className="chip">{tab.kind}</span>
@@ -555,45 +594,56 @@ function SessionCard({
         <span className="mono">{tab.session}</span>
         <span className="session-card-age">
           {typeof tab.startedAtMs === "number"
-            ? `opened ${age(Date.now() - tab.startedAtMs)} ago`
-            : "opened at an unknown time"}
+            ? t(
+                `打开于 ${age(Date.now() - tab.startedAtMs)} 前`,
+                `opened ${age(Date.now() - tab.startedAtMs)} ago`
+              )
+            : t("打开时间未知", "opened at an unknown time")}
         </span>
       </p>
       <p className="session-card-goal">
-        <span className="session-card-label">Goal</span>
+        <span className="session-card-label">{t("目标", "Goal")}</span>
         {!goalKnown ? (
           // An older device's list row has no `goal` key at all. The card cannot tell that from a
           // goal it failed to read, so it names the fact it has: not recorded.
-          <span className="hint">not recorded</span>
+          <span className="hint">{t("未记录", "not recorded")}</span>
         ) : goal === null ? (
-          <span className="hint">No goal is set.</span>
+          <span className="hint">{t("未设置目标。", "No goal is set.")}</span>
         ) : (
           <>
             {/* A goal is a claim, shown as its author's — never as the operator's instruction. */}
-            <span className="chip" title={goalClaimTitle(goal.by, tokenNames)}>
-              claim
+            <span className="chip" title={goalClaimTitle(goal.by, tokenNames, t)}>
+              {t("声明", "claim")}
             </span>
             <span className="session-card-goal-text">{goal!.text}</span>
             <span className="session-card-goal-by">
-              set by {holderLabel(goal!.by, tokenNames)}
+              {t(
+                `由 ${holderLabel(goal!.by, tokenNames)} 设置`,
+                `set by ${holderLabel(goal!.by, tokenNames)}`
+              )}
             </span>
           </>
         )}
       </p>
       <p className="session-card-last">
-        <span className="session-card-label">Last input</span>
+        <span className="session-card-label">{t("最近输入", "Last input")}</span>
         {last ? (
           <>
             <code className="session-card-input">{last.input}</code>
             <time className="session-card-age" dateTime={new Date(last.tsMs).toISOString()}>
-              {age(Date.now() - last.tsMs)} ago
+              {t(`${age(Date.now() - last.tsMs)} 前`, `${age(Date.now() - last.tsMs)} ago`)}
             </time>
           </>
         ) : (
           // The page's record starts when its feed does. A session that predates this page has a
           // history the card cannot read, so the sentence names the record it can support instead
           // of claiming the session never received a key.
-          <span className="hint">No keystroke recorded since this page opened.</span>
+          <span className="hint">
+            {t(
+              "本页打开后尚未记录到按键。",
+              "No keystroke recorded since this page opened."
+            )}
+          </span>
         )}
       </p>
       <SessionEndRecord key={tab.session} sessionId={tab.session} />
@@ -666,6 +716,7 @@ export function TerminalWorkspace({
   /** Called once the request above has been consumed into the dialog. */
   onNewSessionHandled?: () => void;
 }) {
+  const t = useTr();
   const offline = deviceOnline === false;
   // `undefined` is "this page did not subscribe" and reads as connecting; an empty list is a real
   // live window that happens to have no rows. Keeping the distinction is what stops the rail from
@@ -948,15 +999,18 @@ export function TerminalWorkspace({
    */
   const diagnose = useCallback(
     async (tab: Tab, source: "read" | "write", cause: unknown) => {
-      const note = source === "write" ? " Your keystrokes were not sent." : "";
+      const note =
+        source === "write"
+          ? tr(" 你的按键未发送。", " Your keystrokes were not sent.")
+          : "";
       // A refused session or transaction is the machine's answer about ownership, not about the
       // link: a list probe cannot change it, and retrying the same call repeats the refusal.
-      const access = sessionAccessRefusal(cause);
+      const access = sessionAccessRefusal(cause, tr);
       if (access) {
         setFault(tab.key, { kind: "access", sentence: access.sentence + note });
         return;
       }
-      const refused = sessionRefusal(cause);
+      const refused = sessionRefusal(cause, tr);
       if (refused) {
         setFault(tab.key, { kind: "refused", sentence: refused + note });
         grantRefusedRef.current?.();
@@ -976,8 +1030,14 @@ export function TerminalWorkspace({
           setFault(tab.key, {
             kind: "closed",
             sentence: reason
-              ? `The machine closed this session: ${reason}.${note}`
-              : `The machine closed this session: it no longer lists ${tab.session}. The machine closes a session after 30 minutes with no reads, writes or resizes.${note}`
+              ? tr(
+                  `机器已关闭此会话：${reason}。${note}`,
+                  `The machine closed this session: ${reason}.${note}`
+                )
+              : tr(
+                  `机器已关闭此会话：它不再列出 ${tab.session}。机器会在 30 分钟没有读取、写入或调整大小后关闭会话。${note}`,
+                  `The machine closed this session: it no longer lists ${tab.session}. The machine closes a session after 30 minutes with no reads, writes or resizes.${note}`
+                )
           });
           return;
         }
@@ -989,28 +1049,40 @@ export function TerminalWorkspace({
         setFault(
           tab.key,
           source === "write"
-            ? { kind: "write", sentence: `Your keystrokes were not sent: ${message(cause)}.` }
+            ? {
+                kind: "write",
+                sentence: tr(
+                  `你的按键未发送：${message(cause)}。`,
+                  `Your keystrokes were not sent: ${message(cause)}.`
+                )
+              }
             : {
                 kind: "read",
                 sentence:
                   earliest !== null
-                    ? `Reading this session failed: ${message(cause)}. The tab continues from the earliest output the machine retains.`
-                    : `Reading this session failed: ${message(cause)}. The tab keeps its place and tries again.`
+                    ? tr(
+                        `读取此会话失败：${message(cause)}。标签页将从机器保留的最早输出继续。`,
+                        `Reading this session failed: ${message(cause)}. The tab continues from the earliest output the machine retains.`
+                      )
+                    : tr(
+                        `读取此会话失败：${message(cause)}。标签页会停在当前位置并重试。`,
+                        `Reading this session failed: ${message(cause)}. The tab keeps its place and tries again.`
+                      )
               }
         );
       } catch (probeCause) {
-        const probeAccess = sessionAccessRefusal(probeCause);
+        const probeAccess = sessionAccessRefusal(probeCause, tr);
         if (probeAccess) {
           setFault(tab.key, { kind: "access", sentence: probeAccess.sentence + note });
         } else {
-          const probeRefused = sessionRefusal(probeCause);
+          const probeRefused = sessionRefusal(probeCause, tr);
           if (probeRefused) {
             setFault(tab.key, { kind: "refused", sentence: probeRefused + note });
             grantRefusedRef.current?.();
           } else {
             setFault(tab.key, {
               kind: "unreachable",
-              sentence: unreachableSentence(probeCause) + note
+              sentence: unreachableSentence(probeCause, tr) + note
             });
           }
         }
@@ -1043,23 +1115,32 @@ export function TerminalWorkspace({
       }
       // A refused session or transaction stops the page wherever it arrived. It is not a grant
       // problem and does not call for a list probe: the same call would be refused again.
-      const access = sessionAccessRefusal(cause);
+      const access = sessionAccessRefusal(cause, tr);
       if (access) {
-        const note = source === "write" ? " Your keystrokes were not sent." : "";
+        const note =
+          source === "write"
+            ? tr(" 你的按键未发送。", " Your keystrokes were not sent.")
+            : "";
         setFault(tab.key, { kind: "access", sentence: access.sentence + note });
         return;
       }
       // A grant refusal answers the question by itself, whatever the tab's previous fault was: the
       // permission is the reason, not the link the earlier sentence described.
-      const refused = sessionRefusal(cause);
+      const refused = sessionRefusal(cause, tr);
       if (refused) {
-        const note = source === "write" ? " Your keystrokes were not sent." : "";
+        const note =
+          source === "write"
+            ? tr(" 你的按键未发送。", " Your keystrokes were not sent.")
+            : "";
         setFault(tab.key, { kind: "refused", sentence: refused + note });
         grantRefusedRef.current?.();
         return;
       }
       const detail = message(cause);
-      const note = source === "write" ? " Your keystrokes were not sent." : "";
+      const note =
+        source === "write"
+          ? tr(" 你的按键未发送。", " Your keystrokes were not sent.")
+          : "";
       // A read refused because its cursor fell behind the ring can recover by itself: move to the
       // earliest byte the device still has before the existing-fault branch below, which only
       // updates the sentence. Without this, a tab already showing a read fault keeps retrying the
@@ -1073,11 +1154,17 @@ export function TerminalWorkspace({
       }
       if (current) {
         if (current.kind === "unreachable") {
-          setFault(tab.key, { kind: "unreachable", sentence: unreachableSentence(cause) + note });
+          setFault(tab.key, { kind: "unreachable", sentence: unreachableSentence(cause, tr) + note });
         } else if (source === "write") {
-          setFault(tab.key, { kind: "write", sentence: `Your keystrokes were not sent: ${detail}.` });
+          setFault(tab.key, {
+            kind: "write",
+            sentence: tr(`你的按键未发送：${detail}。`, `Your keystrokes were not sent: ${detail}.`)
+          });
         } else {
-          setFault(tab.key, { kind: "read", sentence: `Reading this session failed: ${detail}.` });
+          setFault(tab.key, {
+            kind: "read",
+            sentence: tr(`读取此会话失败：${detail}。`, `Reading this session failed: ${detail}.`)
+          });
         }
         const spoke = cause instanceof ToolError && cause.fromDevice;
         const sinceProbe = Date.now() - (probing.current.get(tab.key) ?? 0);
@@ -1087,8 +1174,14 @@ export function TerminalWorkspace({
       setFault(
         tab.key,
         source === "write"
-          ? { kind: "write", sentence: `Your keystrokes were not sent: ${detail}.` }
-          : { kind: "read", sentence: `Reading this session failed: ${detail}.` }
+          ? {
+              kind: "write",
+              sentence: tr(`你的按键未发送：${detail}。`, `Your keystrokes were not sent: ${detail}.`)
+            }
+          : {
+              kind: "read",
+              sentence: tr(`读取此会话失败：${detail}。`, `Reading this session failed: ${detail}.`)
+            }
       );
       void diagnose(tab, source, cause);
     },
@@ -1173,7 +1266,7 @@ export function TerminalWorkspace({
         // keeps them. `closed` makes the next tick's existing guard send nothing, and the operator
         // is the one who closes the tab.
         if (read.alive === false) {
-          setFault(tab.key, { kind: "closed", sentence: endedSentence(read) });
+          setFault(tab.key, { kind: "closed", sentence: endedSentence(read, tr) });
           return;
         }
         // A read that works clears a fault about the link, about reading, or an access refusal that
@@ -1443,11 +1536,14 @@ export function TerminalWorkspace({
           kind: "read",
           loss: true,
           sentence:
-            `Reading this session failed: ${sentence}. ` +
+            tr(`读取此会话失败：${sentence}。`, `Reading this session failed: ${sentence}. `) +
             (dropped > 0
-              ? `${dropped} bytes were dropped: the machine no longer retains them. `
+              ? tr(
+                  `已丢弃 ${dropped} 字节：机器不再保留这些内容。`,
+                  `${dropped} bytes were dropped: the machine no longer retains them. `
+                )
               : "") +
-            "The tab continues from the newest retained output."
+            tr("标签页将从机器保留的最新输出继续。", "The tab continues from the newest retained output.")
         });
       };
 
@@ -1477,7 +1573,10 @@ export function TerminalWorkspace({
         }
         moves += 1;
         showRead(
-          `Reading this session failed: ${sentence}. The tab continues from the earliest output the machine retains.`
+          tr(
+            `读取此会话失败：${sentence}。标签页将从机器保留的最早输出继续。`,
+            `Reading this session failed: ${sentence}. The tab continues from the earliest output the machine retains.`
+          )
         );
         if (retry !== null) window.clearTimeout(retry);
         recovering = true;
@@ -1499,7 +1598,10 @@ export function TerminalWorkspace({
        */
       const pageCatchUp = async (sentence: string, earliest: number) => {
         showRead(
-          `Reading this session failed: ${sentence}. The tab continues from the earliest output the machine retains.`
+          tr(
+            `读取此会话失败：${sentence}。标签页将从机器保留的最早输出继续。`,
+            `Reading this session failed: ${sentence}. The tab continues from the earliest output the machine retains.`
+          )
         );
         const deadline = Date.now() + RETAINED_CATCHUP_MS;
         let cursor = earliest;
@@ -1627,7 +1729,12 @@ export function TerminalWorkspace({
           }
           if (stopped || accessStopped()) return;
           if (end === null) {
-            throw new ToolError("the machine did not name where the session ends", 200, null, true);
+            throw new ToolError(
+              tr("机器未指明会话结束的位置", "the machine did not name where the session ends"),
+              200,
+              null,
+              true
+            );
           }
           const tailFrom = Math.max(0, end - RETAINED_READ_TAIL);
           const from = Math.max(0, Math.min(end, Math.max(reached, tailFrom)));
@@ -1703,7 +1810,10 @@ export function TerminalWorkspace({
             stream?.close();
             stream = null;
             void degradeToRetained(
-              `the stream from byte ${from} sent nothing within ${RETAINED_CATCHUP_MS / 1_000} seconds`,
+              tr(
+                `从字节 ${from} 开始的流在 ${RETAINED_CATCHUP_MS / 1_000} 秒内没有发送任何内容`,
+                `the stream from byte ${from} sent nothing within ${RETAINED_CATCHUP_MS / 1_000} seconds`
+              ),
               lostFrom ?? from,
               from
             );
@@ -1732,7 +1842,7 @@ export function TerminalWorkspace({
             },
             end: (facts) => {
               clearCatchUp();
-              setFault(tab.key, { kind: "closed", sentence: endedSentence(facts) });
+              setFault(tab.key, { kind: "closed", sentence: endedSentence(facts, tr) });
             },
             fault: (sentence, status) => {
               // `terminalStream` closed the source before this callback; a reconnect is a new one,
@@ -1851,13 +1961,14 @@ export function TerminalWorkspace({
     if (args.kind === "pty") {
       const shell = await resolveTerminalShell();
       if (shell.kind === "missing") {
-        setStatus({ text: TERMINAL_SHELL_MISSING_SENTENCE });
-        return TERMINAL_SHELL_MISSING_SENTENCE;
+        const sentence = shellMissingSentence();
+        setStatus({ text: sentence, tone: "error" });
+        return sentence;
       }
       prepared = withTerminalShell(args, shell);
     }
     try {
-      const { session, kind, startedAtMs } = await openTerminalSession(grantRef.current, prepared);
+      const { session, kind, startedAtMs } = await openTerminalSession(grantRef.current, prepared, tr);
       setTabs((previous) =>
         // The list poll and the create answer can meet on the same session: the page may already
         // have attached it while the create was in flight. A duplicate key would draw two tabs for
@@ -1894,10 +2005,14 @@ export function TerminalWorkspace({
       const sentence = message(cause);
       setStatus(
         terminalShellRequired(cause)
-          ? { text: TERMINAL_SHELL_MISSING_SENTENCE, detail: sentence }
+          ? { text: shellMissingSentence(), detail: sentence, tone: "error" }
           : {
-              text: "Could not open the session. Check the connection details, then try again.",
-              detail: sentence
+              text: tr(
+                "无法打开会话。请检查连接信息，然后重试。",
+                "Could not open the session. Check the connection details, then try again."
+              ),
+              detail: sentence,
+              tone: "error"
             }
       );
       return sentence;
@@ -1943,7 +2058,7 @@ export function TerminalWorkspace({
 
   const submitConnect = async () => {
     if (!connect) return;
-    const built = connectArguments(connect.draft);
+    const built = connectArguments(connect.draft, tr);
     if ("error" in built) {
       setConnect({ ...connect, error: built.error });
       return;
@@ -1969,7 +2084,9 @@ export function TerminalWorkspace({
       );
       return;
     }
-    setStatus({ text: `Opening "${saved.name}"…` });
+    setStatus({
+      text: tr(`正在打开“${saved.name}”…`, `Opening "${saved.name}"…`)
+    });
     if (saved.kind === "serial") {
       void openWith({ kind: "serial", port: saved.port_path, baud: saved.baud ?? 115200 }, saved.name);
       return;
@@ -1979,7 +2096,7 @@ export function TerminalWorkspace({
 
   const savePreset = async () => {
     if (!preset.name.trim()) {
-      setPresetError("Give the preset a name.");
+      setPresetError(tr("请给这个保存的连接起个名字。", "Give the preset a name."));
       return;
     }
     try {
@@ -1997,7 +2114,9 @@ export function TerminalWorkspace({
       setPresets((previous) => [...previous, saved]);
       setPresetError(null);
       setPresetDialog(false);
-      setStatus({ text: `Preset "${saved.name}" saved.` });
+      setStatus({
+        text: tr(`已保存连接“${saved.name}”。`, `Preset "${saved.name}" saved.`)
+      });
     } catch (cause) {
       setPresetError(message(cause));
     }
@@ -2007,17 +2126,25 @@ export function TerminalWorkspace({
     try {
       await api.removeConnection(grant.deviceId, saved.id);
       setPresets((previous) => previous.filter((entry) => entry.id !== saved.id));
-      setStatus({ text: `Forgot "${saved.name}".` });
+      setStatus({
+        text: tr(`已忘记“${saved.name}”。`, `Forgot "${saved.name}".`)
+      });
     } catch (cause) {
       // A preset already gone is the state the operator asked for; anything else leaves the row in
       // place so a second Forget is possible and the page does not claim a remove that did not happen.
       if (cause instanceof HttpError && cause.status === 404) {
         setPresets((previous) => previous.filter((entry) => entry.id !== saved.id));
-        setStatus({ text: `"${saved.name}" was already gone.` });
+        setStatus({
+          text: tr(`“${saved.name}”已经不存在了。`, `"${saved.name}" was already gone.`)
+        });
       } else {
         setStatus({
-          text: `Could not forget "${saved.name}". Try again.`,
-          detail: message(cause)
+          text: tr(
+            `无法忘记“${saved.name}”。请重试。`,
+            `Could not forget "${saved.name}". Try again.`
+          ),
+          detail: message(cause),
+          tone: "error"
         });
       }
     }
@@ -2080,14 +2207,20 @@ export function TerminalWorkspace({
         setStatus({
           text:
             sessions.length === 0
-              ? "No open session on this machine."
-              : `${sessions.length} session${sessions.length === 1 ? "" : "s"} on this machine.`
+              ? tr("这台电脑上没有打开的会话。", "No open session on this machine.")
+              : tr(
+                  `这台电脑上有 ${sessions.length} 个会话。`,
+                  `${sessions.length} session${sessions.length === 1 ? "" : "s"} on this machine.`
+                )
         });
       }
     } catch (cause) {
       setListError({
-        text: "Could not read this machine's sessions. Try again, or reload the page if it keeps failing.",
-        detail: terminalFault(cause)
+        text: tr(
+          "无法读取这台电脑上的会话。请重试；如果一直失败，请重新加载页面。",
+          "Could not read this machine's sessions. Try again, or reload the page if it keeps failing."
+        ),
+        detail: terminalFault(cause, tr)
       });
     } finally {
       setListing(false);
@@ -2208,8 +2341,12 @@ export function TerminalWorkspace({
       // it; keep the tab so the sentence, the id and a second Close all stay on screen.
       if (!(cause instanceof ToolError && cause.status === 404)) {
         setStatus({
-          text: `Could not close ${tabLabel(tab, Date.now())}. The session may still be open; try again.`,
-          detail: message(cause)
+          text: tr(
+            `无法关闭 ${tabLabel(tab, Date.now())}。会话可能仍然打开；请重试。`,
+            `Could not close ${tabLabel(tab, Date.now())}. The session may still be open; try again.`
+          ),
+          detail: message(cause),
+          tone: "error"
         });
         return;
       }
@@ -2316,11 +2453,18 @@ export function TerminalWorkspace({
       setStatus({
         text:
           transcript.dropped > 0
-            ? `Exported ${exported} bytes; ${transcript.dropped} bytes are no longer retained by the machine.`
-            : `Exported ${exported} bytes.`
+            ? tr(
+                `已导出 ${exported} 字节；另有 ${transcript.dropped} 字节机器已不再保留。`,
+                `Exported ${exported} bytes; ${transcript.dropped} bytes are no longer retained by the machine.`
+              )
+            : tr(`已导出 ${exported} 字节。`, `Exported ${exported} bytes.`)
       });
     } catch (cause) {
-      setStatus({ text: "Could not export the terminal transcript. Try again.", detail: message(cause) });
+      setStatus({
+        text: tr("无法导出终端记录。请重试。", "Could not export the terminal transcript. Try again."),
+        detail: message(cause),
+        tone: "error"
+      });
     }
   };
 
@@ -2361,14 +2505,25 @@ export function TerminalWorkspace({
   const jumpToOutput = (text: string) => {
     const search = activeSearch();
     if (!search) {
-      setJumpStatus("The terminal is not open, so there is no scrollback to search.");
+      setJumpStatus(
+        tr(
+          "终端未打开，没有可搜索的回滚内容。",
+          "The terminal is not open, so there is no scrollback to search."
+        )
+      );
       return;
     }
     const hit = search.findNext(text, { decorations: searchDecorations() });
     setJumpStatus(
       hit
-        ? `Showing ${JSON.stringify(text)} in this terminal.`
-        : `This terminal's scrollback does not contain ${JSON.stringify(text)}.`
+        ? tr(
+            `已在此终端中显示 ${JSON.stringify(text)}。`,
+            `Showing ${JSON.stringify(text)} in this terminal.`
+          )
+        : tr(
+            `此终端的回滚内容中不包含 ${JSON.stringify(text)}。`,
+            `This terminal's scrollback does not contain ${JSON.stringify(text)}.`
+          )
     );
   };
 
@@ -2441,11 +2596,19 @@ export function TerminalWorkspace({
       {offline && (
         <OfflineNotice
           lastSeenMs={lastSeenMs}
-          detail="A shell cannot start until it reconnects; the console keeps trying on its own."
+          detail={t(
+            "机器重新连接前无法启动 shell；控制台会自动重试。",
+            "A shell cannot start until it reconnects; the console keeps trying on its own."
+          )}
         />
       )}
       {status && (
-        <p className={status.text.startsWith("Could not") ? "error" : "hint"} title={status.detail}>
+        <p
+          className={
+            status.tone === "error" || status.text.startsWith("Could not") ? "error" : "hint"
+          }
+          title={status.detail}
+        >
           {status.text}
         </p>
       )}
@@ -2464,7 +2627,7 @@ export function TerminalWorkspace({
         <div className="terminal-start">
           <section className="terminal-sessions" aria-labelledby="terminal-sessions-heading">
             <div className="terminal-section-head">
-              <h3 id="terminal-sessions-heading">Sessions on this machine</h3>
+              <h3 id="terminal-sessions-heading">{t("这台电脑上的终端会话", "Sessions on this machine")}</h3>
               {/* **THE EMPTY PAGE HAS ONE EMPTY STATE AND ONE ACTION.** The duplicate card above
                   said "No session is open" 108 px before this list said it again; the action now
                   sits with the sentence that names it. */}
@@ -2473,29 +2636,46 @@ export function TerminalWorkspace({
                   type="button"
                   className="primary"
                   disabled={offline || starting}
-                  title={offline ? "The machine is offline; a session can start when it reconnects" : undefined}
+                  title={
+                    offline
+                      ? t(
+                          "机器离线；重新连接后即可新建会话",
+                          "The machine is offline; a session can start when it reconnects"
+                        )
+                      : undefined
+                  }
                   onClick={() => void startDefaultSession()}
                 >
-                  {starting ? "Opening…" : "New session"}
+                  {starting ? t("正在打开…", "Opening…") : t("新建会话", "New session")}
                 </button>
                 {/* The dialog is for the connections that need a form; the shell above is not one. */}
                 <button
                   type="button"
                   className="mini"
                   disabled={offline}
-                  title="Open the connection form for an SSH host or a serial port"
+                  title={t(
+                    "打开连接表单，连接 SSH 主机或 serial 端口",
+                    "Open the connection form for an SSH host or a serial port"
+                  )}
                   onClick={() => openDialog({}, null)}
                 >
-                  Connect…
+                  {t("连接…", "Connect…")}
                 </button>
                 <button
                   type="button"
                   className="mini"
                   disabled={listing || offline}
-                  title={offline ? "The machine is offline; the list refreshes when it reconnects" : undefined}
+                  title={
+                    offline
+                      ? t(
+                          "机器离线；重新连接后会刷新列表",
+                          "The machine is offline; the list refreshes when it reconnects"
+                        )
+                      : undefined
+                  }
                   onClick={() => void listSessions(true, false)}
                 >
-                  {listing ? "Reading…" : "Refresh"}
+                  {listing ? t("读取中…", "Reading…") : t("刷新", "Refresh")}
                 </button>
               </div>
             </div>
@@ -2504,12 +2684,17 @@ export function TerminalWorkspace({
             ) : available.length > 0 ? (
               <SessionPicker entries={available} onAttach={attachTo} tokenNames={tokenNames} />
             ) : listing ? (
-              <p className="hint">Reading this machine's sessions…</p>
+              <p className="hint">
+                {t("正在读取这台电脑上的会话…", "Reading this machine's sessions…")}
+              </p>
             ) : offline ? (
               // The sentence above the work already says the machine is down; this one must not
               // promise an action the page has just disabled.
               <p className="hint">
-                No session is open on this machine. A shell can start when the machine reconnects.
+                {t(
+                  "这台电脑上没有打开的会话。机器重新连接后即可启动 shell。",
+                  "No session is open on this machine. A shell can start when the machine reconnects."
+                )}
               </p>
             ) : (
               // THE New session BUTTON IS IN THIS SECTION'S HEAD, directly above: the sentence
@@ -2517,22 +2702,31 @@ export function TerminalWorkspace({
               // same thing without promising a control the page has disabled (copy-audit #27
               // kept as PARTIAL).
               <p className="hint">
-                No session is open on this machine. <strong>New session</strong> opens a shell; it
-                appears here once it is running.
+                {t(
+                  "这台电脑上没有打开的会话。",
+                  "No session is open on this machine."
+                )}{" "}
+                <strong>{t("新建会话", "New session")}</strong>
+                {t("会打开一个 shell；启动后会出现在这里。", "opens a shell; it appears here once it is running.")}
               </p>
             )}
           </section>
 
           <details className="terminal-presets">
-            <summary>Saved connections{presets.length > 0 ? ` (${presets.length})` : ""}</summary>
+            <summary>
+              {t("保存的连接", "Saved connections")}
+              {presets.length > 0 ? ` (${presets.length})` : ""}
+            </summary>
             <div className="terminal-section-head">
-              <span className="hint">The hosts, ports and serial lines you saved.</span>
+              <span className="hint">
+                {t("你保存的主机、端口和 serial 线路。", "The hosts, ports and serial lines you saved.")}
+              </span>
               <button type="button" className="mini" onClick={() => setPresetDialog(true)}>
-                Save a preset
+                {t("保存连接", "Save a preset")}
               </button>
             </div>
             {presets.length === 0 ? (
-              <p className="hint">No saved connections yet.</p>
+              <p className="hint">{t("还没有保存的连接。", "No saved connections yet.")}</p>
             ) : (
               <ul className="picker">
                 {presets.map((saved) => (
@@ -2544,12 +2738,14 @@ export function TerminalWorkspace({
                         ? `${saved.port_path ?? "?"} ${saved.baud ?? ""}`
                         : saved.kind === "ssh"
                           ? `${saved.user ?? "?"}@${saved.host ?? "?"}:${saved.port ?? 22}`
-                          : "local shell"}
+                          : t("本机 shell", "local shell")}
                     </span>
                     <button type="button" className="mini" onClick={() => openPreset(saved)}>
-                      Open
+                      {t("打开", "Open")}
                     </button>
-                    <button type="button" className="mini" onClick={() => void forgetPreset(saved)}>Forget</button>
+                    <button type="button" className="mini" onClick={() => void forgetPreset(saved)}>
+                      {t("忘记", "Forget")}
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -2559,13 +2755,18 @@ export function TerminalWorkspace({
       )}
 
       {tabs.length > 0 && (
-        <aside className="terminal-session-nav" aria-label="Session navigation">
+        <aside className="terminal-session-nav" aria-label={t("会话导航", "Session navigation")}>
           <div className="terminal-session-heading">
-            <h3>Sessions</h3>
-            <span className="hint">{tabs.length} attached</span>
+            <h3>{t("会话", "Sessions")}</h3>
+            <span className="hint">{t(`${tabs.length} 个已连接`, `${tabs.length} attached`)}</span>
           </div>
           {tabs.length > 0 && (
-            <div className="tabbar" role="tablist" aria-label="Terminal sessions" onKeyDown={onTabKeyDown}>
+            <div
+              className="tabbar"
+              role="tablist"
+              aria-label={t("终端会话", "Terminal sessions")}
+              onKeyDown={onTabKeyDown}
+            >
               {tabs.map((tab, index) => (
                 <span key={tab.key} className={"tab" + (tab.key === active ? " tab-active" : "")}>
                   <button
@@ -2583,7 +2784,7 @@ export function TerminalWorkspace({
                     onClick={() => setActive(tab.key)}
                   >
                     {tabLabels.get(tab.key)}
-                    {faults[tab.key]?.kind === "closed" && " · ended"}{" "}
+                    {faults[tab.key]?.kind === "closed" && t(" · 已结束", " · ended")}{" "}
                     <span className="tab-session" title={tab.session}>
                       #{shortSession(tab.session)}
                     </span>
@@ -2592,7 +2793,10 @@ export function TerminalWorkspace({
                         className={"tab-state state-" + faults[tab.key].kind}
                         title={faults[tab.key].sentence}
                       >
-                        {FAULT_LABELS[faults[tab.key].kind]}
+                        {t(
+                          FAULT_LABELS[faults[tab.key].kind][0],
+                          FAULT_LABELS[faults[tab.key].kind][1]
+                        )}
                       </span>
                     )}
                   </button>
@@ -2600,7 +2804,10 @@ export function TerminalWorkspace({
                     type="button"
                     className="tab-close"
                     tabIndex={-1}
-                    aria-label={`Close ${tabLabels.get(tab.key)}`}
+                    aria-label={t(
+                      `关闭 ${tabLabels.get(tab.key)}`,
+                      `Close ${tabLabels.get(tab.key)}`
+                    )}
                     onClick={() => setClosing(tab)}
                   />
                 </span>
@@ -2627,16 +2834,20 @@ export function TerminalWorkspace({
         {tabs.length > 0 && (
           <div className="terminal-bar">
             <div className="terminal-session-heading">
-              <strong>{activeTab ? tabLabels.get(activeTab.key) : "Terminal output"}</strong>
+              <strong>
+                {activeTab ? tabLabels.get(activeTab.key) : t("终端输出", "Terminal output")}
+              </strong>
               <span className="mono">{activeTab ? `#${shortSession(activeTab.session)}` : ""}</span>
             </div>
-          <div className="terminal-actions" role="group" aria-label="Session actions">
+          <div className="terminal-actions" role="group" aria-label={t("会话操作", "Session actions")}>
             {/* THE TOOLBAR BELONGS TO A SESSION. The bar itself only exists when one is attached,
                 and with none the session list owns the action that creates it; seven controls over
                 an empty box were chrome pretending to be work. */}
             {tabs.length > 0 && (
               <>
-                <button type="button" disabled={!activeTab} aria-expanded={findOpen} onClick={toggleFind}>Find</button>
+                <button type="button" disabled={!activeTab} aria-expanded={findOpen} onClick={toggleFind}>
+                  {t("查找", "Find")}
+                </button>
                 {/* Seven labelled buttons became Find plus one menu. The actions are still one
                     keystroke away, but the terminal keeps the width; a session is not a form. */}
                 <details
@@ -2644,8 +2855,12 @@ export function TerminalWorkspace({
                   ref={toolsRef}
                   onToggle={(event) => setToolsOpen(event.currentTarget.open)}
                 >
-                  <summary className="session-tools" aria-label="Session tools" title="Session tools">
-                    <span className="hint">Session tools</span>
+                  <summary
+                    className="session-tools"
+                    aria-label={t("会话工具", "Session tools")}
+                    title={t("会话工具", "Session tools")}
+                  >
+                    <span className="hint">{t("会话工具", "Session tools")}</span>
                   </summary>
                   <div className="session-menu-pop">
                     <button
@@ -2655,7 +2870,7 @@ export function TerminalWorkspace({
                         setPresetDialog(true);
                       }}
                     >
-                      Save a preset
+                      {t("保存连接", "Save a preset")}
                     </button>
                     <button
                       type="button"
@@ -2667,7 +2882,7 @@ export function TerminalWorkspace({
                         }
                       }}
                     >
-                      Rename tab
+                      {t("重命名标签页", "Rename tab")}
                     </button>
                     <button
                       type="button"
@@ -2677,7 +2892,7 @@ export function TerminalWorkspace({
                         openDialog({}, null);
                       }}
                     >
-                      Connect…
+                      {t("连接…", "Connect…")}
                     </button>
                     <button
                       type="button"
@@ -2687,7 +2902,7 @@ export function TerminalWorkspace({
                         void exportLog();
                       }}
                     >
-                      Export log
+                      {t("导出日志", "Export log")}
                     </button>
                     {/* THE OTHER SESSIONS ARE NOT LOST, THEY ARE ELSEWHERE ON THE MACHINE. A tab is a
                         view of one; this is how a second one gets a view without ending the first. */}
@@ -2699,13 +2914,17 @@ export function TerminalWorkspace({
                         setSessionsOpen(true);
                       }}
                     >
-                      Sessions{available.length > 0 ? ` (${available.length})` : ""}
+                      {t("会话", "Sessions")}
+                      {available.length > 0 ? ` (${available.length})` : ""}
                     </button>
                     <div className="session-menu-row">
-                      <span className="hint">Text size</span>
+                      <span className="hint">{t("文字大小", "Text size")}</span>
                       <button
                         type="button"
-                        title={`Smaller terminal text (now ${fontSize})`}
+                        title={t(
+                          `缩小终端文字（当前 ${fontSize}）`,
+                          `Smaller terminal text (now ${fontSize})`
+                        )}
                         disabled={fontSize <= MIN_FONT_SIZE}
                         onClick={() => setFontSize(clampFontSize(fontSize - 1))}
                       >
@@ -2713,7 +2932,10 @@ export function TerminalWorkspace({
                       </button>
                       <button
                         type="button"
-                        title={`Larger terminal text (now ${fontSize})`}
+                        title={t(
+                          `放大终端文字（当前 ${fontSize}）`,
+                          `Larger terminal text (now ${fontSize})`
+                        )}
                         disabled={fontSize >= MAX_FONT_SIZE}
                         onClick={() => setFontSize(clampFontSize(fontSize + 1))}
                       >
@@ -2730,10 +2952,17 @@ export function TerminalWorkspace({
               type="button"
               className="primary"
               disabled={offline || starting}
-              title={offline ? "The machine is offline; a session can start when it reconnects" : undefined}
+              title={
+                offline
+                  ? t(
+                      "机器离线；重新连接后即可新建会话",
+                      "The machine is offline; a session can start when it reconnects"
+                    )
+                  : undefined
+              }
               onClick={() => void startDefaultSession()}
             >
-              {starting ? "Opening…" : "New session"}
+              {starting ? t("正在打开…", "Opening…") : t("新建会话", "New session")}
             </button>
 
           </div>
@@ -2755,8 +2984,8 @@ export function TerminalWorkspace({
           <input
             ref={findInput}
             type="text"
-            aria-label="Find in this session"
-            placeholder="Find in this session"
+            aria-label={t("在此会话中查找", "Find in this session")}
+            placeholder={t("在此会话中查找", "Find in this session")}
             spellCheck={false}
             value={findTerm}
             onChange={(event) => {
@@ -2769,10 +2998,16 @@ export function TerminalWorkspace({
               findStep(event.shiftKey ? "previous" : "next");
             }}
           />
-          <button type="button" disabled={findTerm === ""} onClick={() => findStep("next")}>Next</button>
-          <button type="button" disabled={findTerm === ""} onClick={() => findStep("previous")}>Previous</button>
-          <button type="button" onClick={closeFind}>Close</button>
-          {findMiss && <span className="hint" role="status">No match.</span>}
+          <button type="button" disabled={findTerm === ""} onClick={() => findStep("next")}>
+            {t("下一个", "Next")}
+          </button>
+          <button type="button" disabled={findTerm === ""} onClick={() => findStep("previous")}>
+            {t("上一个", "Previous")}
+          </button>
+          <button type="button" onClick={closeFind}>
+            {t("关闭", "Close")}
+          </button>
+          {findMiss && <span className="hint" role="status">{t("没有匹配项。", "No match.")}</span>}
         </div>
       )}
 
@@ -2784,12 +3019,18 @@ export function TerminalWorkspace({
               {activeFault.kind === "closed" ||
               activeFault.kind === "refused" ||
               activeFault.kind === "access"
-                ? "No keystrokes are sent from this tab while it is in this state."
-                : `Tab ${tabLabel(activeTab, Date.now())}`}
+                ? t(
+                    "此标签页处于该状态时不会发送任何按键。",
+                    "No keystrokes are sent from this tab while it is in this state."
+                  )
+                : t(
+                    `标签页 ${tabLabel(activeTab, Date.now())}`,
+                    `Tab ${tabLabel(activeTab, Date.now())}`
+                  )}
             </span>
             {activeFault.kind !== "closed" && activeFault.kind !== "refused" && (
               <button type="button" className="mini" onClick={() => retry(activeTab)}>
-                Try again
+                {t("重试", "Try again")}
               </button>
             )}
           </div>
@@ -2809,7 +3050,10 @@ export function TerminalWorkspace({
                 // group only names which session's output is here; adding role="log" or
                 // aria-live here would nest a second live region around xterm's.
                 role="group"
-                aria-label={`Terminal output: ${tabLabels.get(tab.key)}`}
+                aria-label={t(
+                  `终端输出：${tabLabels.get(tab.key)}`,
+                  `Terminal output: ${tabLabels.get(tab.key)}`
+                )}
                 hidden={tab.key !== active}
                 ref={(element) => {
                   if (element) hosts.current.set(tab.key, element);
@@ -2841,30 +3085,34 @@ export function TerminalWorkspace({
 
       {visible && connect && (
         <Modal
-          title={connect.name ? `Open ${connect.name}` : "New terminal session"}
+          title={
+            connect.name
+              ? t(`打开 ${connect.name}`, `Open ${connect.name}`)
+              : t("新建终端会话", "New terminal session")
+          }
           onClose={() => setConnect(null)}
         >
-          <label htmlFor="connect-kind">Kind</label>
+          <label htmlFor="connect-kind">{t("类型", "Kind")}</label>
           <select
             id="connect-kind"
             value={connect.draft.kind}
             onChange={(event) => patchConnect({ kind: event.target.value as ConnectKind })}
           >
-            <option value="pty">pty — a shell on the machine</option>
-            <option value="ssh">ssh — a remote host</option>
-            <option value="serial">serial — a port on the machine</option>
+            <option value="pty">{t("pty — 机器上的 shell", "pty — a shell on the machine")}</option>
+            <option value="ssh">{t("ssh — 远程主机", "ssh — a remote host")}</option>
+            <option value="serial">{t("serial — 机器上的端口", "serial — a port on the machine")}</option>
           </select>
 
           {connect.draft.kind === "ssh" && (
             <>
-              <label htmlFor="connect-host">Host</label>
+              <label htmlFor="connect-host">{t("主机", "Host")}</label>
               <input
                 id="connect-host"
                 value={connect.draft.host}
                 onChange={(event) => patchConnect({ host: event.target.value })}
                 placeholder="db.internal"
               />
-              <label htmlFor="connect-port">Port</label>
+              <label htmlFor="connect-port">{t("端口", "Port")}</label>
               <input
                 id="connect-port"
                 inputMode="numeric"
@@ -2872,7 +3120,7 @@ export function TerminalWorkspace({
                 onChange={(event) => patchConnect({ port: event.target.value })}
                 placeholder="22"
               />
-              <label htmlFor="connect-user">User</label>
+              <label htmlFor="connect-user">{t("用户名", "User")}</label>
               <input
                 id="connect-user"
                 value={connect.draft.user}
@@ -2880,7 +3128,7 @@ export function TerminalWorkspace({
                 placeholder="operator"
               />
               <fieldset className="auth-choice">
-                <legend>Credential for this open</legend>
+                <legend>{t("本次打开使用的凭据", "Credential for this open")}</legend>
                 <label className="check">
                   <input
                     type="radio"
@@ -2888,7 +3136,7 @@ export function TerminalWorkspace({
                     checked={connect.draft.auth === "password"}
                     onChange={() => patchConnect({ auth: "password" })}
                   />
-                  Password
+                  {t("密码", "Password")}
                 </label>
                 <label className="check">
                   <input
@@ -2897,12 +3145,12 @@ export function TerminalWorkspace({
                     checked={connect.draft.auth === "key"}
                     onChange={() => patchConnect({ auth: "key" })}
                   />
-                  Key path
+                  {t("密钥路径", "Key path")}
                 </label>
               </fieldset>
               {connect.draft.auth === "password" ? (
                 <>
-                  <label htmlFor="connect-password">Password</label>
+                  <label htmlFor="connect-password">{t("密码", "Password")}</label>
                   <input
                     id="connect-password"
                     type="password"
@@ -2915,13 +3163,15 @@ export function TerminalWorkspace({
                     }}
                   />
                   <p className="hint">
-                    Sent with this open only. It is not written to the preset, to browser storage or to
-                    the URL.
+                    {t(
+                      "只在本次打开时发送。不会写入保存的连接、浏览器存储或网址。",
+                      "Sent with this open only. It is not written to the preset, to browser storage or to the URL."
+                    )}
                   </p>
                 </>
               ) : (
                 <>
-                  <label htmlFor="connect-key">Key path</label>
+                  <label htmlFor="connect-key">{t("密钥路径", "Key path")}</label>
                   <input
                     id="connect-key"
                     spellCheck={false}
@@ -2930,9 +3180,10 @@ export function TerminalWorkspace({
                     placeholder="/home/operator/.ssh/id_ed25519"
                   />
                   <p className="hint">
-                    
-                    An absolute path on the machine. The key is read there and is never sent to this page
-                    or saved in a preset.
+                    {t(
+                      "机器上的绝对路径。密钥只在机器上读取，不会发送到此页面，也不会保存到保存的连接中。",
+                      "An absolute path on the machine. The key is read there and is never sent to this page or saved in a preset."
+                    )}
                   </p>
                 </>
               )}
@@ -2941,7 +3192,7 @@ export function TerminalWorkspace({
 
           {connect.draft.kind === "serial" && (
             <>
-              <label htmlFor="connect-port-path">Port path</label>
+              <label htmlFor="connect-port-path">{t("端口路径", "Port path")}</label>
               <input
                 id="connect-port-path"
                 value={connect.draft.port_path}
@@ -2950,7 +3201,7 @@ export function TerminalWorkspace({
               />
               <div className="serial-framing">
                 <div>
-                  <label htmlFor="connect-baud">Baud</label>
+                  <label htmlFor="connect-baud">{t("波特率", "Baud")}</label>
                   <input
                     id="connect-baud"
                     inputMode="numeric"
@@ -2960,19 +3211,19 @@ export function TerminalWorkspace({
                   />
                 </div>
                 <div>
-                  <label htmlFor="connect-parity">Parity</label>
+                  <label htmlFor="connect-parity">{t("校验位", "Parity")}</label>
                   <select
                     id="connect-parity"
                     value={connect.draft.parity}
                     onChange={(event) => patchConnect({ parity: event.target.value as ConnectDraft["parity"] })}
                   >
-                    <option value="none">none</option>
-                    <option value="odd">odd</option>
-                    <option value="even">even</option>
+                    <option value="none">{t("无", "none")}</option>
+                    <option value="odd">{t("奇", "odd")}</option>
+                    <option value="even">{t("偶", "even")}</option>
                   </select>
                 </div>
                 <div>
-                  <label htmlFor="connect-data-bits">Data bits</label>
+                  <label htmlFor="connect-data-bits">{t("数据位", "Data bits")}</label>
                   <select
                     id="connect-data-bits"
                     value={connect.draft.data_bits}
@@ -2985,7 +3236,7 @@ export function TerminalWorkspace({
                   </select>
                 </div>
                 <div>
-                  <label htmlFor="connect-stop-bits">Stop bits</label>
+                  <label htmlFor="connect-stop-bits">{t("停止位", "Stop bits")}</label>
                   <select
                     id="connect-stop-bits"
                     value={connect.draft.stop_bits}
@@ -2997,30 +3248,38 @@ export function TerminalWorkspace({
                 </div>
               </div>
               <p className="hint">
-                
-                115200 8N1 unless changed. The machine opens exactly this framing; a rate or mode the
-                port rejects is an error, never a fallback.
+                {t(
+                  "除非更改，否则为 115200 8N1。机器会严格按此帧格式打开；端口拒绝的速率或模式会报错，不会自动回退。",
+                  "115200 8N1 unless changed. The machine opens exactly this framing; a rate or mode the port rejects is an error, never a fallback."
+                )}
               </p>
             </>
           )}
 
           {connect.draft.kind === "pty" && (
-            <p className="hint">A shell runs on the machine as its own user. Nothing else is needed.</p>
+            <p className="hint">
+              {t(
+                "shell 以机器上的用户身份运行。不需要其他设置。",
+                "A shell runs on the machine as its own user. Nothing else is needed."
+              )}
+            </p>
           )}
 
           {connect.error && <ErrorLine>{connect.error}</ErrorLine>}
           <div className="modal-actions">
-            <button type="button" onClick={() => setConnect(null)}>Cancel</button>
+            <button type="button" onClick={() => setConnect(null)}>
+              {t("取消", "Cancel")}
+            </button>
             <button type="button" className="primary" disabled={connect.busy} onClick={() => void submitConnect()}>
-              {connect.busy ? "Opening…" : "Open"}
+              {connect.busy ? t("正在打开…", "Opening…") : t("打开", "Open")}
             </button>
           </div>
         </Modal>
       )}
 
       {visible && renaming && (
-        <Modal title="Rename tab" onClose={() => setRenaming(null)}>
-          <label htmlFor="rename-title">Tab name</label>
+        <Modal title={t("重命名标签页", "Rename tab")} onClose={() => setRenaming(null)}>
+          <label htmlFor="rename-title">{t("标签页名称", "Tab name")}</label>
           <input
             id="rename-title"
             value={renaming.title}
@@ -3031,47 +3290,57 @@ export function TerminalWorkspace({
             }}
           />
           <p className="hint">
-            
-            The name stays in this console. Leave it empty to keep the generated label; the machine
-            session keeps its own id.
+            {t(
+              "名称只保存在此控制台。留空则保留自动生成的标签；机器上的会话保留自己的 ID。",
+              "The name stays in this console. Leave it empty to keep the generated label; the machine session keeps its own id."
+            )}
           </p>
           <div className="modal-actions">
-            <button type="button" onClick={() => setRenaming(null)}>Cancel</button>
-            <button type="button" className="primary" onClick={() => submitRename()}>Save</button>
+            <button type="button" onClick={() => setRenaming(null)}>
+              {t("取消", "Cancel")}
+            </button>
+            <button type="button" className="primary" onClick={() => submitRename()}>
+              {t("保存", "Save")}
+            </button>
           </div>
         </Modal>
       )}
 
       {visible && presetDialog && (
-        <Modal title="Save a terminal preset" onClose={() => setPresetDialog(false)}>
-          <p className="hint">A preset names a connection. It never stores a password or a key.</p>
-          <label htmlFor="preset-name">Name</label>
+        <Modal title={t("保存终端连接", "Save a terminal preset")} onClose={() => setPresetDialog(false)}>
+          <p className="hint">
+            {t(
+              "保存的连接只记录连接信息，绝不保存密码或密钥。",
+              "A preset names a connection. It never stores a password or a key."
+            )}
+          </p>
+          <label htmlFor="preset-name">{t("名称", "Name")}</label>
           <input
             id="preset-name"
             value={preset.name}
             onChange={(event) => setPreset({ ...preset, name: event.target.value })}
-            placeholder="the db host"
+            placeholder={t("数据库主机", "the db host")}
           />
-          <label htmlFor="preset-kind">Kind</label>
+          <label htmlFor="preset-kind">{t("类型", "Kind")}</label>
           <select
             id="preset-kind"
             value={preset.kind}
             onChange={(event) => setPreset({ ...preset, kind: event.target.value as ConnectKind })}
           >
-            <option value="pty">pty — a shell on the machine</option>
-            <option value="ssh">ssh — a remote host</option>
-            <option value="serial">serial — a port on the machine</option>
+            <option value="pty">{t("pty — 机器上的 shell", "pty — a shell on the machine")}</option>
+            <option value="ssh">{t("ssh — 远程主机", "ssh — a remote host")}</option>
+            <option value="serial">{t("serial — 机器上的端口", "serial — a port on the machine")}</option>
           </select>
           {preset.kind === "ssh" && (
             <>
-              <label htmlFor="preset-host">Host</label>
+              <label htmlFor="preset-host">{t("主机", "Host")}</label>
               <input
                 id="preset-host"
                 value={preset.host}
                 onChange={(event) => setPreset({ ...preset, host: event.target.value })}
                 placeholder="db.internal"
               />
-              <label htmlFor="preset-port">Port</label>
+              <label htmlFor="preset-port">{t("端口", "Port")}</label>
               <input
                 id="preset-port"
                 inputMode="numeric"
@@ -3079,7 +3348,7 @@ export function TerminalWorkspace({
                 onChange={(event) => setPreset({ ...preset, port: event.target.value })}
                 placeholder="22"
               />
-              <label htmlFor="preset-user">User</label>
+              <label htmlFor="preset-user">{t("用户名", "User")}</label>
               <input
                 id="preset-user"
                 value={preset.user}
@@ -3087,21 +3356,23 @@ export function TerminalWorkspace({
                 placeholder="operator"
               />
               <p className="hint">
-                Open asks for the password or key path when the session starts, so there is no
-                credential field here — and nothing to leak if this file is read.
+                {t(
+                  "打开会话时会要求输入密码或密钥路径，所以这里没有凭据字段——即使此文件被读取，也不会泄露任何凭据。",
+                  "Open asks for the password or key path when the session starts, so there is no credential field here — and nothing to leak if this file is read."
+                )}
               </p>
             </>
           )}
           {preset.kind === "serial" && (
             <>
-              <label htmlFor="preset-path">Port path</label>
+              <label htmlFor="preset-path">{t("端口路径", "Port path")}</label>
               <input
                 id="preset-path"
                 value={preset.port_path}
                 onChange={(event) => setPreset({ ...preset, port_path: event.target.value })}
                 placeholder="COM3 or /dev/ttyUSB0"
               />
-              <label htmlFor="preset-baud">Baud</label>
+              <label htmlFor="preset-baud">{t("波特率", "Baud")}</label>
               <input
                 id="preset-baud"
                 inputMode="numeric"
@@ -3113,22 +3384,40 @@ export function TerminalWorkspace({
           )}
           {presetError && <p className="error" role="alert">{presetError}</p>}
           <div className="modal-actions">
-            <button type="button" onClick={() => setPresetDialog(false)}>Cancel</button>
-            <button type="button" className="primary" onClick={() => void savePreset()}>Save</button>
+            <button type="button" onClick={() => setPresetDialog(false)}>
+              {t("取消", "Cancel")}
+            </button>
+            <button type="button" className="primary" onClick={() => void savePreset()}>
+              {t("保存", "Save")}
+            </button>
           </div>
         </Modal>
       )}
 
       {visible && closing && (
-        <Modal title={`Close ${tabLabel(closing, Date.now())}?`} onClose={() => setClosing(null)}>
+        <Modal
+          title={t(
+            `关闭 ${tabLabel(closing, Date.now())}？`,
+            `Close ${tabLabel(closing, Date.now())}?`
+          )}
+          onClose={() => setClosing(null)}
+        >
           <p className="hint">
-            A tab is a view of the session, not the session. <strong>Detach</strong> closes this tab
-            and leaves the shell running on the machine — Sessions offers it again.{" "}
-            <strong>End session</strong> stops the shell.
+            {t(
+              "标签页只是会话的一个视图，不是会话本身。",
+              "A tab is a view of the session, not the session."
+            )}{" "}
+            <strong>{t("分离", "Detach")}</strong>
+            {t(
+              "会关闭此标签页，但让 shell 继续在机器上运行——会话列表会再次提供它。",
+              "closes this tab and leaves the shell running on the machine — Sessions offers it again."
+            )}{" "}
+            <strong>{t("结束会话", "End session")}</strong>
+            {t("会停止 shell。", "stops the shell.")}
           </p>
           <div className="modal-actions">
             <button type="button" onClick={() => setClosing(null)}>
-              Cancel
+              {t("取消", "Cancel")}
             </button>
             <button
               type="button"
@@ -3139,7 +3428,7 @@ export function TerminalWorkspace({
                 void close(tab);
               }}
             >
-              End session
+              {t("结束会话", "End session")}
             </button>
             <button
               type="button"
@@ -3150,21 +3439,27 @@ export function TerminalWorkspace({
                 detach(tab);
               }}
             >
-              Detach
+              {t("分离", "Detach")}
             </button>
           </div>
         </Modal>
       )}
 
       {visible && sessionsOpen && (
-        <Modal title="Sessions on this machine" onClose={() => setSessionsOpen(false)}>
+        <Modal
+          title={t("这台电脑上的终端会话", "Sessions on this machine")}
+          onClose={() => setSessionsOpen(false)}
+        >
           <p className="hint">
-            
-            The machine keeps a session after this page detaches from it. Attaching shows it in a
-            tab; the shell is not restarted.
+            {t(
+              "本页分离后，机器仍会保留会话。连接会话会把它显示在一个标签页中；shell 不会重启。",
+              "The machine keeps a session after this page detaches from it. Attaching shows it in a tab; the shell is not restarted."
+            )}
           </p>
           {available.length === 0 ? (
-            <p className="hint">No other session is running on this machine.</p>
+            <p className="hint">
+              {t("这台电脑上没有其他正在运行的会话。", "No other session is running on this machine.")}
+            </p>
           ) : (
             <SessionPicker
               entries={available}
@@ -3176,7 +3471,7 @@ export function TerminalWorkspace({
           )}
           <div className="modal-actions">
             <button type="button" onClick={() => setSessionsOpen(false)}>
-              Close
+              {t("关闭", "Close")}
             </button>
           </div>
         </Modal>

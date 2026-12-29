@@ -785,12 +785,22 @@ export function DGroupPanel(props: DGroupPanelProps) {
         {pendingProposals + pendingAcceptance.length > 0 && (
           <div className="d-fleet-note" role="status" data-lf-panel-pending="true">
             <b>{tr("待处理变更：", "Pending changes:")}</b>
-            {tr(
-              `${pendingProposals} 项提案等待共同签署，${pendingAcceptance.length} 项等待这台机器接受。`,
-              ` ${pendingProposals} ${pendingProposals === 1 ? "proposal" : "proposals"} awaiting co-signature, ${pendingAcceptance.length} awaiting this machine's acceptance.`
-            )}
+            {pendingProposals > 0 && pendingAcceptance.length > 0
+              ? tr(
+                  `有 ${pendingProposals} 项变更需要其他管理员确认，${pendingAcceptance.length} 项需要这台电脑确认。`,
+                  ` ${pendingProposals} ${pendingProposals === 1 ? "change needs" : "changes need"} another admin to confirm, and ${pendingAcceptance.length} ${pendingAcceptance.length === 1 ? "needs" : "need"} this computer to confirm.`
+                )
+              : pendingProposals > 0
+                ? tr(
+                    `有 ${pendingProposals} 项变更需要其他管理员确认。`,
+                    ` ${pendingProposals} ${pendingProposals === 1 ? "change needs" : "changes need"} another admin to confirm.`
+                  )
+                : tr(
+                    `有 ${pendingAcceptance.length} 项变更需要这台电脑确认。`,
+                    ` ${pendingAcceptance.length} ${pendingAcceptance.length === 1 ? "change needs" : "changes need"} this computer to confirm.`
+                  )}
             <button type="button" className="d-mini" onClick={() => go("proposals")}>
-              {tr("查看待处理变更", "View pending changes")}
+              {tr("查看这些变更", "Review changes")}
             </button>
           </div>
         )}
@@ -1187,7 +1197,7 @@ export function DGroupPanel(props: DGroupPanelProps) {
         )}
         {read === null && <p className="d-muted" role="status">{tr("正在读取待处理变更…", "Reading pending changes…")}</p>}
         {view !== null && rows.length === 0 && (
-          <p className="d-muted" data-lf-proposals-empty="true">{tr("当前没有待处理变更。需要共同签署的管理员操作会出现在这里。", "No pending changes. Admin actions that need co-signing appear here.")}</p>
+          <p className="d-muted" data-lf-proposals-empty="true">{tr("当前没有待处理变更。需要其他管理员确认的操作会出现在这里。", "No pending changes. Admin actions that need another admin to confirm appear here.")}</p>
         )}
         {rows.map((proposal) => {
           const target = proposal.targetName ?? (proposal.targetDeviceId !== null ? dDeviceName(status, proposal.targetDeviceId) : null);

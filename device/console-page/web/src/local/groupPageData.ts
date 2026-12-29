@@ -459,16 +459,63 @@ export function activityErrorDetail(row: HostlessAuditRow, tr: Tr): string | nul
     case "":
       return null;
     default:
-      return kind;
+      // The raw error kind stays on the row's data attribute; the operator sees "失败".
+      return null;
   }
 }
 
 function activityRefusalDetail(row: HostlessAuditRow, tr: Tr): string | null {
   const refusal = (row.refusalKind ?? "").trim();
   if (refusal === "") return null;
-  if (refusal === "timeout") return tr("超时", "timed out");
-  if (refusal === "target_unreachable") return tr("目标不可达", "target unreachable");
-  return refusal;
+  switch (refusal) {
+    case "timeout":
+    case "target_timeout":
+      return tr("超时", "timed out");
+    case "target_unreachable":
+    case "no_peer_route":
+      return tr("目标不可达", "target unreachable");
+    case "approval_denied":
+      return tr("没有确认", "not confirmed");
+    case "approval_unavailable":
+      return tr("在这里无法确认", "cannot be confirmed here");
+    case "approval_expired":
+      return tr("确认已过期", "confirmation expired");
+    case "approval_cancelled":
+      return tr("确认已取消", "confirmation cancelled");
+    case "operator_paused":
+    case "task_paused":
+      return tr("AI 已暂停", "AI paused");
+    case "task_ended":
+      return tr("任务已结束", "task ended");
+    case "session_not_owned":
+      return tr("会话不属于这个任务", "session not owned by this task");
+    case "not_permitted":
+    case "tool_not_permitted":
+    case "destructive_not_permitted":
+    case "device_not_permitted":
+    case "not_a_member":
+    case "not_member":
+    case "workspace_policy_denied":
+    case "policy_denied":
+    case "role_denied":
+      return tr("当前权限不允许", "not permitted by the current access");
+    case "token_revoked":
+    case "token_expired":
+    case "invalid_token":
+    case "token_stale":
+      return tr("连接凭证已失效", "the connection credential is no longer valid");
+    case "not_joined":
+    case "group_unavailable":
+      return tr("群组当前不可用", "the group is unavailable");
+    case "not_connected":
+      return tr("机器不在线", "the machine is offline");
+    case "rate_limited":
+      return tr("操作太频繁", "too many requests");
+    default:
+      // Never surface an internal refusal code to the operator; the code stays on the row's
+      // data attribute for diagnostics, and the tag reads "已拒绝".
+      return null;
+  }
 }
 
 export function activityOutcome(row: HostlessAuditRow, tr: Tr): { text: string; tone: OutcomeTone } {

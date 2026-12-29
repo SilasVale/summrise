@@ -1,5 +1,15 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { resetLocaleForTest } from "./local/locale";
+
+// The shared test setup pins the legacy suite to Chinese; these English assertions pin English.
+beforeEach(() => {
+  resetLocaleForTest("en");
+});
+
+afterEach(() => {
+  resetLocaleForTest("en");
+});
 import { RUN_LIMITATIONS, RUN_LIMIT_DETAILS, runLimitDetail, runLimitation } from "./runHonesty";
 
 describe("client-facing run limitation copy", () => {

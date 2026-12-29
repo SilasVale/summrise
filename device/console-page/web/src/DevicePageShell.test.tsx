@@ -1,6 +1,16 @@
 // Copy expectation updated per ux-copy-audit.md #5, #9.
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { resetLocaleForTest } from "./local/locale";
+
+// The shared test setup pins the legacy suite to Chinese; these English assertions pin English.
+beforeEach(() => {
+  resetLocaleForTest("en");
+});
+
+afterEach(() => {
+  resetLocaleForTest("en");
+});
 import type { Device } from "./api";
 import { DevicePageShell, deviceJournal } from "./DevicePageShell";
 import { clockTime } from "./format";

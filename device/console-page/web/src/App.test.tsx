@@ -2,6 +2,17 @@
 // Copy expectation updated per ux-copy-audit.md #3, #9, #18; ux-audit-console.md P2.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetLocaleForTest } from "./local/locale";
+
+// The shared test setup pins the legacy suite to Chinese; these English assertions pin English.
+beforeEach(() => {
+  resetLocaleForTest("en");
+});
+
+afterEach(() => {
+  resetLocaleForTest("en");
+});
+
 import { App, FLEET_FALLBACK_MS } from "./App";
 import { HttpError } from "./api";
 import { auditFailed } from "./auditFilter";
@@ -4570,6 +4581,8 @@ describe("Access is hub-only", () => {
   }
 
   it("renders the local-first page with no sign-in, no Access and no hub reads on a local-scope session", async () => {
+    // This local-first case asserts the Chinese chrome; this file's default pin is English.
+    resetLocaleForTest("zh");
     stubLocalFetch();
     mocks.session.mockResolvedValue(localSession());
     render(<App />);

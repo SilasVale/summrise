@@ -4,6 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FilesPage } from "./FilesPage";
 import { callTool, ToolError, type Grant } from "./terminal";
 import { restoreGlobal } from "./test/dom";
+import { resetLocaleForTest } from "./local/locale";
+
+// The shared test setup pins the legacy suite to Chinese; these English assertions pin English.
+beforeEach(() => {
+  resetLocaleForTest("en");
+});
+
+afterEach(() => {
+  resetLocaleForTest("en");
+});
+
 
 vi.mock("./terminal", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./terminal")>();
@@ -741,5 +752,29 @@ describe("FilesPage binary files", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("FilesPage Chinese locale", () => {
+  beforeEach(() => {
+    mocked.mockReset();
+  });
+
+  afterEach(() => {
+    resetLocaleForTest("en");
+  });
+
+  it("renders the empty folder, headings and actions in Chinese", async () => {
+    resetLocaleForTest("zh");
+    mocked.mockResolvedValue(JSON.stringify([]));
+    render(<FilesPage grant={GRANT} />);
+    expect(await screen.findByRole("heading", { name: "文件" })).toBeInTheDocument();
+    expect(await screen.findByText("此文件夹为空。使用“新建文件夹”或“上传文件”添加内容。")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "文件夹内容" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "文件工作区" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "刷新列表" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "创建" })).toBeInTheDocument();
+    expect(screen.getByLabelText("新建文件夹")).toBeInTheDocument();
+    expect(screen.getByLabelText("上传文件")).toBeInTheDocument();
   });
 });

@@ -242,12 +242,19 @@ rejects the dark tile and the legacy sunrise/terracotta palette. It runs in CI's
   (390, 768, 1280); a page that scrolls sideways fails. The rendered device panel that used to be
   its second subject retired with Panel S4.
 
-**2026-12-28 FOOLPROOF-PAGES AMENDMENT (supersedes the page-shape statements below):** the rail is
+**2026-12-28 FOOLPROOF-PAGES AMENDMENT (updated 2026-12-29; supersedes the page-shape statements below):** the rail is
 **工作台** / **设置**; 设置 has tabs **AI 接入**, **更新**, **设备与群组** and **高级**. The AI 工作台 body
 is the task-thread record (no `展开实时画面` entry, no live-view overlay, no `复制任务 ID`); `本机工具`
-opens this machine's Terminal/Files/Runs/Screen drawer directly. The 2.2.14 read-only desktop
+opens this machine's local tools drawer directly (in 中文: 终端/文件/运行/屏幕, Chinese chrome).
+A running task carries the read-only `操作显示` card in its thread — action line, plan step,
+honest live/paused/disconnected badge, newest real frame (tail or browser picture), and one
+`放大` dialog with `画面/终端/命令` tabs when several kinds exist; Esc/backdrop close it and
+return focus, and it renders no pause/approval/takeover/end control. While paused/disconnected
+the last frame stays with the honest badge. The 2.2.14 read-only desktop
 workbench is retained only under 高级 → 旧版桌面视图（调试）. 更新 owns update check, restart and
-restore-previous; device/group technical fields fold behind explicit details; the group-management
+restore-previous (a same-version state says so and offers no restore); device/group technical
+fields fold behind explicit details; activity rows show plain-Chinese refusal labels, never raw
+codes; the group-management
 panel folds technical info and secondary actions and renders proposal kinds/states in plain
 language with local timestamps. The design record and evidence are
 [docs/design/2026-12-28-foolproof-pages.md](docs/design/2026-12-28-foolproof-pages.md) and

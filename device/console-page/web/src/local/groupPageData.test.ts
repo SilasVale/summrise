@@ -305,7 +305,12 @@ describe("activityCategory", () => {
     expect(activityOutcome(row({ outcome: "ok" }), tr)).toEqual({ text: "成功", tone: "ok" });
     expect(activityOutcome(row({ outcome: "refused" }), tr)).toEqual({ text: "已拒绝", tone: "warn" });
     expect(activityOutcome(row({ outcome: "error" }), tr)).toEqual({ text: "失败", tone: "danger" });
-    expect(activityOutcome(row({ outcome: "refused", refusalKind: "scope" }), tr)).toEqual({ text: "已拒绝 · scope", tone: "warn" });
+    // Known refusal kinds map to plain words; an unknown code never leaks into the sentence.
+    expect(activityOutcome(row({ outcome: "refused", refusalKind: "approval_denied" }), tr)).toEqual({
+      text: "已拒绝 · 没有确认",
+      tone: "warn"
+    });
+    expect(activityOutcome(row({ outcome: "refused", refusalKind: "scope" }), tr)).toEqual({ text: "已拒绝", tone: "warn" });
     expect(activityOutcome(row({ outcome: "weird-outcome" }), tr)).toEqual({ text: "weird-outcome", tone: "neutral" });
   });
 });
@@ -350,7 +355,16 @@ describe("activity diagnostics and refusal fields", () => {
 
   it("keeps a refusal reason, an executed exit code, a timeout and a sent-unacked cause visible", () => {
     expect(activityOutcome(auditRow({ outcome: "refused", refusalKind: "tool_not_permitted" }), tr)).toEqual({
-      text: "已拒绝 · tool_not_permitted",
+      text: "已拒绝 · 当前权限不允许",
+      tone: "warn"
+    });
+    expect(activityOutcome(auditRow({ outcome: "refused", refusalKind: "token_revoked" }), tr)).toEqual({
+      text: "已拒绝 · 连接凭证已失效",
+      tone: "warn"
+    });
+    // An unrecognized code is never printed; the row still says it was refused.
+    expect(activityOutcome(auditRow({ outcome: "refused", refusalKind: "some_internal_code" }), tr)).toEqual({
+      text: "已拒绝",
       tone: "warn"
     });
     expect(activityOutcome(auditRow({ outcome: "error", errorKind: "executed_failure", exitCode: 1 }), tr)).toEqual({

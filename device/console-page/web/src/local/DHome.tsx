@@ -6,14 +6,16 @@
  * args, reasons); no user-prompt bubble is fabricated because the protocol records no prompt,
  * and a call without a frame has no invented output. The page stays read-only: there is no
  * pause/approval/takeover/end/retry control here; stopping/resuming is the desktop tray
- * (Stop/Resume AI Work); the script break-glass path lives in advanced material. `本机工具` opens the
- * local Terminal/Files/Runs/Screen drawer; the page has no separate live-workbench surface.
+ * (Stop/Resume AI Work); the script break-glass path lives in advanced material. While a local
+ * task runs, `操作显示` shows the live observe frames and current action above the record (with
+ * an expanded view); `本机工具` opens the local Terminal/Files/Runs/Screen drawer.
  */
 import { useEffect, useState } from "react";
 import { useLocale, useTr } from "./locale";
 import { useAiCopy } from "./localAiCopy";
 import type { AiTask, AiTaskView } from "./localAiModel";
 import type { ObserveState } from "./observeState";
+import { DLiveDisplay } from "./DLiveDisplay";
 import {
   formatClock,
   formatDuration,
@@ -362,6 +364,17 @@ export function DHome(props: DHomeProps) {
                 {tr("恢复：桌面托盘 Resume AI Work", "Resume: desktop tray Resume AI Work")}
               </span>
             </div>
+          )}
+
+          {!remote && selectedTask.state === "running" && (
+            <DLiveDisplay
+              task={selectedTask}
+              view={selectedView}
+              observation={observation}
+              paused={paused}
+              disconnected={disconnected}
+              feedLive={props.feedLive}
+            />
           )}
 
           {plan.length > 0 && (

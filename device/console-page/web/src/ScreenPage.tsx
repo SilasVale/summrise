@@ -5,6 +5,7 @@ import { callTool, ToolError, toolFailure, type Grant } from "./terminal";
 import { BrowserPane } from "./BrowserPane";
 import { PageHeading } from "./PageHeading";
 import { ErrorLine } from "./ui/ErrorLine";
+import { useTr } from "./local/locale";
 import "./styles/workspaces.css";
 
 /** What `screen.capture` answers: one PNG and the size the helper reported for it. */
@@ -72,6 +73,7 @@ export function ScreenPage({
   /** Called once the request above is in the address field. */
   onOpenBrowserHandled?: () => void;
 }) {
+  const t = useTr();
   const offline = deviceOnline === false;
   const helper = helperSessionFact(helperSession, sessions);
   // `helperRunning === false` is a fleet fact the page must not invite a click against. It used to
@@ -136,7 +138,10 @@ export function ScreenPage({
       setError({
         text: transport
           ? sentence
-          : "The screen could not be captured. Check the helper's session on the Machine tab, then try again.",
+          : t(
+              "无法截取屏幕。请在“机器”标签页检查辅助程序的会话，然后重试。",
+              "The screen could not be captured. Check the helper's session on the Machine tab, then try again."
+            ),
         detail: transport ? undefined : sentence
       });
     } finally {
@@ -147,37 +152,43 @@ export function ScreenPage({
     }
   };
 
-  const nextStep = error ? refusalHint(error.detail ?? error.text, helperSession) : null;
+  const nextStep = error ? refusalHint(error.detail ?? error.text, helperSession, t) : null;
 
   return (
     <div className="screen-workspace">
       <div className="screen-view-head">
-        <div className="seg" role="group" aria-label="Screen view">
+        <div className="seg" role="group" aria-label={t("屏幕视图", "Screen view")}>
           <button
             type="button"
             aria-pressed={view === "desktop"}
             onClick={() => onViewChange("desktop")}
           >
-            Machine screen
+            {t("机器屏幕", "Machine screen")}
           </button>
           <button
             type="button"
             aria-pressed={view === "browser"}
             onClick={() => onViewChange("browser")}
           >
-            Browser
+            {t("浏览器", "Browser")}
           </button>
         </div>
         <p className="hint screen-view-note">
           {view === "browser"
-            ? "The machine's browser, drawn here as screenshots. This is a remote view, not a local window."
+            ? t(
+                "这台电脑上的浏览器，以截图形式显示在这里。这是远程视图，不是本地窗口。",
+                "The machine's browser, drawn here as screenshots. This is a remote view, not a local window."
+              )
             : /* **THE LEAD SENTENCE SAYS WHAT THIS IS, AND THE REASON BELOW SAYS WHY IT CANNOT**
                 (the thirtieth list, item 1). Measured at 1440 with the helper unregistered, the page
                 told the same refusal three times in three vocabularies — `…sessions refuse.`,
                 `Capture is off: …`, and `The picture comes from the per-user helper's session, so
                 …` — for 591 characters and one disabled button. The refusal is the
                 `screen-capture-reason` sentence's job; this one names the surface. */
-              "A capture of this machine's signed-in desktop."}
+              t(
+                "截取这台电脑当前已登录的桌面。",
+                "A capture of this machine's signed-in desktop."
+              )}
         </p>
       </div>
       {view === "browser" ? (
@@ -190,30 +201,62 @@ export function ScreenPage({
         />
       ) : (
         <div className="media-workspace screen-desktop-workspace">
-          <PageHeading level={2} title="Screen" kicker="Screen" description="Inspect a single image of the machine's displayed desktop." />
-          <section className={"screen-capture-workarea media-workspace-body" + (shot ? " has-capture" : "")} aria-label="Screen capture">
+          <PageHeading
+            level={2}
+            title="Screen"
+            kicker="Screen"
+            description={t(
+              "查看这台电脑当前显示桌面的单张截图。",
+              "Inspect a single image of the machine's displayed desktop."
+            )}
+          />
+          <section
+            className={"screen-capture-workarea media-workspace-body" + (shot ? " has-capture" : "")}
+            aria-label={t("屏幕截取", "Screen capture")}
+          >
             <div className="screen-capture-canvas media-stage">
               <header className="media-stage-head">
                 <div>
-                  <p className="page-kicker">Desktop</p>
-                  <h3>Desktop view</h3>
+                  <p className="page-kicker">{t("桌面", "Desktop")}</p>
+                  <h3>{t("桌面视图", "Desktop view")}</h3>
                 </div>
-                <span className="chip">{busy ? "Capturing…" : shot ? "Captured image" : "No image"}</span>
+                <span className="chip">
+                  {busy
+                    ? t("正在截取…", "Capturing…")
+                    : shot
+                      ? t("已截取的图像", "Captured image")
+                      : t("无图像", "No image")}
+                </span>
               </header>
             <div className="screen-capture-result" aria-busy={busy}>
               {error && <ErrorLine title={error.detail}>{error.text}</ErrorLine>}
               {nextStep && <p className="hint">{nextStep}</p>}
 
               {!shot && !error && !busy && (
-                <p className="hint">No capture yet — Capture screen takes one when you ask.</p>
+                <p className="hint">
+                  {t(
+                    "尚未截取——点击“截取屏幕”即可截取。",
+                    "No capture yet — Capture screen takes one when you ask."
+                  )}
+                </p>
               )}
-              {busy && <p className="hint" role="status">Waiting for the machine's capture…</p>}
-              {shot && <img className="screen-shot" src={shot.dataUrl} alt="the machine's screen" />}
+              {busy && (
+                <p className="hint" role="status">
+                  {t("正在等待机器截取屏幕…", "Waiting for the machine's capture…")}
+                </p>
+              )}
+              {shot && (
+                <img
+                  className="screen-shot"
+                  src={shot.dataUrl}
+                  alt={t("这台电脑的屏幕", "the machine's screen")}
+                />
+              )}
             </div>
             </div>
-            <aside className="media-controls screen-controls" aria-label="Screen controls">
+            <aside className="media-controls screen-controls" aria-label={t("屏幕控制", "Screen controls")}>
               <section className="screen-control-section screen-view-head">
-                <h3>Capture</h3>
+                <h3>{t("截取", "Capture")}</h3>
           <div className="screen-capture-group">
             <button
               type="button"
@@ -221,11 +264,17 @@ export function ScreenPage({
               disabled={busy || offline || helperMissing || blockedHelper !== null}
               title={
                 offline
-                  ? "The machine is offline; its screen can be captured when it reconnects"
+                  ? t(
+                      "机器离线；重新连接后即可截取屏幕",
+                      "The machine is offline; its screen can be captured when it reconnects"
+                    )
                   : helperMissing
-                    ? "The fleet says this machine's per-user helper has not registered; a capture needs it running in the signed-in user's desktop session"
+                    ? t(
+                        "群组信息显示这台电脑的用户级辅助程序尚未注册；截取需要它在已登录用户的桌面会话中运行",
+                        "The fleet says this machine's per-user helper has not registered; a capture needs it running in the signed-in user's desktop session"
+                      )
                     : blockedHelper
-                      ? helperTitle(blockedHelper)
+                      ? helperTitle(blockedHelper, t)
                       : undefined
               }
               aria-describedby={
@@ -237,7 +286,7 @@ export function ScreenPage({
               }
               onClick={() => void capture()}
             >
-              {busy ? "Capturing…" : "Capture screen"}
+              {busy ? t("正在截取…", "Capturing…") : t("截取屏幕", "Capture screen")}
             </button>
 
             {/* AN INVITATION THE CONSOLE CAN ALREADY SEE WILL FAIL IS NOT AN INVITATION. The fleet
@@ -246,9 +295,10 @@ export function ScreenPage({
                 The fact is a poll old, so the next fleet read puts the button back. */}
             {helperMissing && (
               <p className="hint screen-capture-reason" id="screen-helper-missing">
-                Capture is off: the per-user helper has not registered, so a capture will be
-                refused. It starts in the signed-in user's desktop session; the Machine tab shows
-                its state.
+                {t(
+                  "截取已关闭：用户级辅助程序尚未注册，因此截取会被拒绝。它会在已登录用户的桌面会话中启动；“机器”标签页会显示其状态。",
+                  "Capture is off: the per-user helper has not registered, so a capture will be refused. It starts in the signed-in user's desktop session; the Machine tab shows its state."
+                )}
               </p>
             )}
 
@@ -260,32 +310,38 @@ export function ScreenPage({
                 polls every five seconds, so connecting the session re-enables the button. */}
             {blockedHelper && (
               <p className="hint screen-capture-reason" id="screen-helper-session">
-                Capture is off: the per-user helper is in session {blockedHelper.id}, which is{" "}
-                {blockedHelper.state}. Sign in at the machine or reconnect its remote session, then
-                capture again.
+                {t(
+                  `截取已关闭：用户级辅助程序位于会话 ${blockedHelper.id}，状态为 ${blockedHelper.state}。请在机器上登录或重新连接其远程会话，然后再次截取。`,
+                  `Capture is off: the per-user helper is in session ${blockedHelper.id}, which is ${blockedHelper.state}. Sign in at the machine or reconnect its remote session, then capture again.`
+                )}
               </p>
             )}
           </div>
               </section>
           {shot && (
-            <section className="screen-control-section screen-capture-context" aria-label="Capture details">
-              <h3>Capture details</h3>
+            <section
+              className="screen-control-section screen-capture-context"
+              aria-label={t("截取详情", "Capture details")}
+            >
+              <h3>{t("截取详情", "Capture details")}</h3>
               <dl className="facts">
                 <div>
-                  <dt>Dimensions</dt>
+                  <dt>{t("尺寸", "Dimensions")}</dt>
                   <dd className="mono">{shot.width}×{shot.height}</dd>
                 </div>
                 <div>
-                  <dt>Captured</dt>
+                  <dt>{t("截取时间", "Captured")}</dt>
                   <dd><time dateTime={shot.capturedAt.toISOString()}>{shot.capturedAt.toLocaleString()}</time></dd>
                 </div>
               </dl>
               <a className="btn" href={shot.dataUrl} download={downloadName(shot.capturedAt)}>
-                Download
+                {t("下载", "Download")}
               </a>
               <p className="hint screen-shot-caption">
-                The picture is the per-user helper's session, so a locked or disconnected session is
-                the machine's refusal, not a black frame.
+                {t(
+                  "图片来自用户级辅助程序的会话，因此会话锁定或断开时，机器会返回拒绝，而不是黑帧。",
+                  "The picture is the per-user helper's session, so a locked or disconnected session is the machine's refusal, not a black frame."
+                )}
               </p>
             </section>
           )}
@@ -326,8 +382,14 @@ function desktopHidden(state: string): boolean {
 }
 
 /** The disabled button's hover: the same fact, with the way out. */
-function helperTitle(helper: { id: number; state: string }): string {
-  return `The helper is in session ${helper.id}, which is ${helper.state}; a capture needs that session connected and unlocked. Sign in at the machine or reconnect its remote session, then capture again.`;
+function helperTitle(
+  helper: { id: number; state: string },
+  tr: (zh: string, en: string) => string = (_zh, en) => en
+): string {
+  return tr(
+    `辅助程序位于会话 ${helper.id}，状态为 ${helper.state}；截取需要该会话已连接并解锁。请在机器上登录或重新连接其远程会话，然后再次截取。`,
+    `The helper is in session ${helper.id}, which is ${helper.state}; a capture needs that session connected and unlocked. Sign in at the machine or reconnect its remote session, then capture again.`
+  );
 }
 
 /**
@@ -340,17 +402,28 @@ function helperTitle(helper: { id: number; state: string }): string {
  * refusal the page cannot explain draws no sentence of its own; the device's own text stays the
  * error.
  */
-function refusalHint(error: string, helperSession?: number | null): string | null {
+function refusalHint(
+  error: string,
+  helperSession?: number | null,
+  tr: (zh: string, en: string) => string = (_zh, en) => en
+): string | null {
   if (/per-user helper/i.test(error)) {
-    return "A screen needs the per-user helper running in the signed-in user's desktop session. Sign in at the machine (or reconnect its remote session) so the helper starts there, then capture again.";
+    return tr(
+      "截屏需要用户级辅助程序在已登录用户的桌面会话中运行。请在机器上登录（或重新连接其远程会话），让辅助程序在那里启动，然后再次截取。",
+      "A screen needs the per-user helper running in the signed-in user's desktop session. Sign in at the machine (or reconnect its remote session) so the helper starts there, then capture again."
+    );
   }
   if (
     /input desktop|could not attach|session is locked|not being displayed|os error 5|access is denied|拒绝访问/i.test(
       error
     )
   ) {
-    const where = helperSession != null ? ` in session ${helperSession}` : "";
-    return `The machine refused the picture: the helper${where} could not see a displayed desktop. Unlock the machine or connect that session (sign in at the machine or reconnect its remote session), then capture again.`;
+    const whereEn = helperSession != null ? ` in session ${helperSession}` : "";
+    const whereZh = helperSession != null ? `位于会话 ${helperSession} ` : "";
+    return tr(
+      `机器拒绝了图片：辅助程序${whereZh}无法看到已显示的桌面。请解锁机器或连接该会话（在机器上登录或重新连接其远程会话），然后再次截取。`,
+      `The machine refused the picture: the helper${whereEn} could not see a displayed desktop. Unlock the machine or connect that session (sign in at the machine or reconnect its remote session), then capture again.`
+    );
   }
   return null;
 }

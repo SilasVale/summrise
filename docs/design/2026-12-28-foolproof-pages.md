@@ -1,6 +1,7 @@
 # Foolproof pages (2026-12-28)
 
-Status: **operator-directed 2026-12-28; implemented on `main` (unreleased after v2.2.17).** This
+Status: **operator-directed 2026-12-28; implemented on `main` (unreleased after v2.2.17; 2026-12-29
+operator-feedback amendment in §5).** This
 record covers the second pass over the local page's first-level information: the workbench's
 live view, onboarding, update/rollback, devices and groups, and the group-management panel. It
 supersedes the `展开实时画面` / desktop-workbench entry in
@@ -95,6 +96,43 @@ before they could act:
 - The local tools terminal's unreadable-sessions alert no longer tells the operator to sign in;
   the local page has no sign-in. It says to retry or reload the page.
 
+### 5. Operator feedback (2026-12-29): live display inside the task, no English in the drawer
+
+- Removing the live view went one step too far: the operator needs to see what the AI is doing
+  at a glance while reading the task. The `操作显示` card is back as part of the running task
+  thread (after banners, before the plan), not as a separate entry or overlay: one action line
+  (`AI 正在：<call title>`), the plan step (`第 N 步 / 共 M 步 · <step>`), an honest state badge
+  (`实时` / `已暂停` / `已断开` / `正在重连` / `正在连接` / `暂不可用` / `已结束` / `等待中`), the
+  real observe frame (browser picture or last 10 lines of terminal/run output), a short
+  read-only + tray note, and one `放大` button. A failed step keeps the task running and says
+  `最近一步失败`, keeping the failed output visible.
+- The card follows the running call's window/tool when that kind has a frame, otherwise the
+  newest real frame; it never invents a frame or step. Paused and disconnected keep the last
+  frame and say so; no frame shows an honest placeholder. No pause/approval/takeover/end control
+  is added.
+- `放大` opens a read-only dialog labelled by `操作显示` + the task title. When the task has
+  several kinds of frames, tabs switch between `画面` / `终端` / `命令`; a single-kind task gets
+  no tab row. Esc closes it, returns focus to `放大`, and a backdrop click also closes it. The
+  390 px view has no clipped or overflowing content.
+- The old 2.2.14 desktop workbench still lives only under 高级 → 旧版桌面视图（调试）; its 390 px
+  overflow (facts row and command row) is fixed and covered by the layout gate.
+- The `本机工具` drawer follows the page locale: tabs read `终端` / `文件` / `运行` / `屏幕`, and
+  the legacy Terminal/Files/Runs/Screen pages show Chinese chrome (buttons, empty states, errors)
+  while tool names, paths, commands and session/run IDs stay as-is; default English stays
+  byte-identical. The legacy test suite still pins Chinese globally; the English-asserting
+  component tests pin `en` themselves. The terminal workspace's buttons keep their control
+  padding inside the drawer.
+- Activity rows no longer show raw refusal or error codes: known refusals map to plain Chinese
+  (`没有确认`, `当前权限不允许`, `连接凭证已失效`, …), an unknown code leaves the row at `已拒绝` /
+  `失败`, and unknown error kinds are not surfaced. The raw code remains in the audit source, not
+  in the visible sentence.
+- When the update API reports the version just restored as `previous`, the rollback section says
+  `当前已经是记录中的上一版，暂时没有其他版本可恢复。` with an `已是上一版` tag and no restore
+  button, instead of offering to "restore" the version already running.
+- Group member rows name the machine without the `机器 ID …` subline (full ID in the row title
+  and details); the group-info tag reads `令牌世代 N`; pending proposals are summarised as
+  `有 N 项变更需要其他管理员确认` with a `查看这些变更` action.
+
 ## Unchanged
 
 - No login, operator token, cookie, public origin or `fleet` route is introduced.
@@ -113,8 +151,8 @@ before they could act:
 - Advanced still shows the raw token list and local token file/command for technical operators
   (with a link to AI 接入). The primary connect/disconnect path is AI 接入; consolidating the raw
   token list is a follow-up.
-- Group member rows on the overview still show a short machine ID; the full ID is in the group
-  details. The group-info tag still shows `epoch N`.
+- Group member rows name the machine only; the full machine ID is in the row title and group
+  details, and the group-info tag reads `令牌世代 N`.
 - Restart is offered for this machine's Update page only; a remote machine's settings stay
   read-only.
 - Narrow (390 px) checks cover the existing layout gate; no new phone-specific workflow was
@@ -125,30 +163,36 @@ before they could act:
 Local page (`device/console-page/web`), with the built `dist/index.html`:
 
 - `npm run typecheck` — pass.
-- `npm test` — 213 files, 4939 passed, 2 expected fail (baseline was 213 files / 4939 passed /
-  2 expected fail). Update-tab tests cover the compact no-previous state and the restart
-  confirm/failure paths; workbench tests open the legacy view through Advanced; group tests pin
-  the folded details and proposal labels.
-- `npm run build` — pass.
+- `TZ=UTC npm test` — 215 files, 4965 passed, 2 expected fail (2026-12-28 baseline was 213
+  files / 4939 passed). New/updated coverage: `dLiveModel.test.ts` and `DLiveDisplay.test.tsx`
+  (frame selection, step fallback, placeholder, expand/tabs/Esc/focus/backdrop, no controls),
+  the gate's live-display assertions, drawer Chinese-locale cases in the legacy suites,
+  group/activity mapping and same-version rollback.
+- `npm run build` — pass (`dist/index.html` 11,256.13 kB, gzip 7,371.87 kB).
 - `npm run gate:local -- --evidence /home/zss/lf-evidence/foolproof-pages-20261228/gate-local` —
   8/8 legs pass (`local, home, states, layout, access, update, devices, en`). New gate coverage:
-  onboarding recommendation and create-group guidance (`onboarding.png`,
-  `onboarding-create-group.png`), task thread with `本机工具` drawer and Esc close
-  (`home-local-tools.png`), legacy overlay from Advanced (`settings-advanced-legacy.png`), update
-  tab with restart and compact no-previous (`settings-update.png`,
+  task-attached `操作显示` card on a running task (`home-running.png`), paused/disconnected
+  (`home-paused.png`, `home-reconnecting.png`), browser card and single-kind expand
+  (`live-card-browser.png`, `live-expanded-browser.png`), three-tab expand
+  (`live-expanded.png`) and 390 expand (`live-expanded-390.png`), failure card and honest tail
+  (`home-failure.png`), Chinese `本机工具` drawer with button fit and no overflow
+  (`home-local-tools.png`), same-version rollback state (`settings-update-switched.png`),
+  onboarding/create-group (`onboarding.png`, `onboarding-create-group.png`), legacy overlay from
+  Advanced (`settings-advanced-legacy.png`), update tab (`settings-update.png`,
   `settings-update-no-previous.png`), folded device/group details
   (`settings-devices-overview.png`, `settings-devices-overview-details.png`), machines/activity
-  (`settings-devices-machines.png`, `settings-devices-activity.png`), and the group panel before
-  and after unfolding (`group-panel.png`, `group-panel-details.png`).
-- **Real-device check (2026-12-29):** rebuilt `summrise-device` from this tree and ran a temporary
-  instance on a fresh data directory (`--port 18080`); drove it in Chromium: onboarding, create-group
-  guidance, use-alone home, `本机工具` drawer, 更新 (compact no-previous state), 高级 (legacy entry,
-  no duplicate check/restart), the legacy debug overlay and the devices card all rendered as
-  specified. Screenshots: `/home/zss/lf-evidence/foolproof-pages-20261228/live-device/`. The running
-  v2.2.17 vm2 page (`127.0.0.1:7737`) still serves the old UI until a release embeds this build
-  (`live-vm2-current.png`). The temporary instance was stopped and removed.
-- `scripts/build-web.sh --check` — run at commit time over the committed page bundle.
-- `cargo fmt --all --check`, `git diff --check`, and the static docs gates
+  (`settings-devices-machines.png`, `settings-devices-activity.png`) and the group panel
+  (`group-panel.png`, `group-panel-details.png`). `noClippedBoxes` and
+  `noOverflowingContent` now run on the home at 1600/980/760/390, the legacy overlay at
+  1600/980/760/390, the live panel at 390, and the terminal drawer.
+- **Real-device check:** rebuilt `summrise-device` from this tree and drove a temporary instance
+  on a fresh data directory (`--port 18080`); see `/home/zss/lf-evidence/foolproof-pages-20261228/EVIDENCE.md`
+  for the 2026-12-29 pass (new page + Chinese drawer). The running v2.2.17 vm2 page
+  (`127.0.0.1:7737`) still serves the old UI until the 2.2.18 release embeds this build.
+- `scripts/build-web.sh --check` — passed at commit time over the committed page bundle.
+- `cargo test -p summrise-ops release_cleanup` — 5 passed (the cleanup probe rule is now
+  version-agnostic); `cargo fmt --all --check`, `git diff --check`, and the static gates
   (`node scripts/doc-gate-map.mjs`, `node scripts/check-hostless-copy.mjs`,
   `node scripts/check-no-console.mjs`, `node scripts/check-brand-assets.mjs`,
-  `python3 scripts/check-monolith-ratchet.py`) — see the commit evidence in the handoff.
+  `python3 scripts/check-monolith-ratchet.py`, `python3 scripts/test-release-role-contract.py`)
+  — see the commit evidence in the handoff.

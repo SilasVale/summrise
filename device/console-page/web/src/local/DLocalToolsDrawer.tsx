@@ -34,10 +34,10 @@ export type DLocalToolsDrawerProps = {
 const TABS: readonly DLocalTool[] = ["terminal", "files", "runs", "screen"];
 const HANDED_OVER_TABS: readonly DLocalTool[] = ["files", "runs", "screen"];
 const TAB_LABELS: Record<DLocalTool, readonly [zh: string, en: string]> = {
-  terminal: ["Terminal", "Terminal"],
-  files: ["Files", "Files"],
-  runs: ["Runs", "Runs"],
-  screen: ["Screen", "Screen"]
+  terminal: ["终端", "Terminal"],
+  files: ["文件", "Files"],
+  runs: ["运行", "Runs"],
+  screen: ["屏幕", "Screen"]
 };
 
 /** Native sequential targets; unavailable branches, disabled controls and roving -1 tabs drop out. */
@@ -335,7 +335,7 @@ export function DLocalToolsDrawer(props: DLocalToolsDrawerProps): JSX.Element {
               <span>
                 {handedOver
                   ? tr(
-                      "任务的 Terminal 窗口已接手为本机终端；这里提供 Files、Runs 和 Screen。",
+                      "任务的终端窗口已接手为本机终端；这里提供文件、运行和屏幕。",
                       "The task's Terminal window is now the local terminal; Files, Runs and Screen are available here."
                     )
                   : tr(

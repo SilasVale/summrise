@@ -9,7 +9,7 @@ import {
 import { resetLocaleForTest } from "./locale";
 
 const NORMAL_NOTE_ZH = "任务继续运行，这里的操作不会加入任务舞台";
-const HANDED_OVER_NOTE_ZH = "任务的 Terminal 窗口已接手为本机终端；这里提供 Files、Runs 和 Screen。";
+const HANDED_OVER_NOTE_ZH = "任务的终端窗口已接手为本机终端；这里提供文件、运行和屏幕。";
 const FOOT_NOTE_ZH =
   "提示：文件、终端与运行都是本机工具；任务里的观测内容只属于该任务，不会写进这里的历史。";
 const FOOT_KEYS_ZH = "Esc 关闭 · 切换标签不会中断任务 · 交接后终端不可用";
@@ -133,10 +133,10 @@ describe("DLocalToolsDrawer chrome and structure", () => {
       "runs",
       "screen"
     ]);
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Terminal", "Files", "Runs 3", "Screen"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["终端", "文件", "运行 3", "屏幕"]);
 
-    const filesTab = within(dialog).getByRole("tab", { name: "Files" });
-    const runsTab = within(dialog).getByRole("tab", { name: "Runs 3" });
+    const filesTab = within(dialog).getByRole("tab", { name: "文件" });
+    const runsTab = within(dialog).getByRole("tab", { name: "运行 3" });
     expect(filesTab).toHaveAttribute("aria-selected", "true");
     expect(filesTab).toHaveAttribute("tabindex", "0");
     expect(runsTab).toHaveAttribute("aria-selected", "false");
@@ -185,19 +185,19 @@ describe("DLocalToolsDrawer tabs", () => {
     render(<ControlledDrawer initialTab="files" onSelectTab={onSelectTab} />);
     const dialog = screen.getByRole("dialog");
 
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Runs" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "运行" }));
     expect(onSelectTab).toHaveBeenLastCalledWith("runs");
-    expect(within(dialog).getByRole("tab", { name: "Runs" })).toHaveAttribute("aria-selected", "true");
-    expect(within(dialog).getByRole("tab", { name: "Files" })).toHaveAttribute("aria-selected", "false");
+    expect(within(dialog).getByRole("tab", { name: "运行" })).toHaveAttribute("aria-selected", "true");
+    expect(within(dialog).getByRole("tab", { name: "文件" })).toHaveAttribute("aria-selected", "false");
     expect(within(dialog).getByRole("tabpanel")).toHaveAttribute("data-lf-local-tools-body", "runs");
     expect(within(dialog).getByRole("tabpanel")).toHaveTextContent("Body: runs");
 
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Files" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "文件" }));
     expect(onSelectTab).toHaveBeenLastCalledWith("files");
 
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Terminal" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "终端" }));
     expect(onSelectTab).toHaveBeenLastCalledWith("terminal");
-    expect(within(dialog).getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");
+    expect(within(dialog).getByRole("tab", { name: "终端" })).toHaveAttribute("aria-selected", "true");
     expect(within(dialog).getByRole("tabpanel")).toHaveAttribute("data-lf-local-tools-body", "terminal");
     expect(within(dialog).getByRole("tabpanel")).toHaveTextContent("Body: terminal");
   });
@@ -208,25 +208,25 @@ describe("DLocalToolsDrawer tabs", () => {
     const dialog = screen.getByRole("dialog");
     const tab = (name: string) => within(dialog).getByRole("tab", { name });
 
-    tab("Files").focus();
-    fireEvent.keyDown(tab("Files"), { key: "ArrowRight" });
+    tab("文件").focus();
+    fireEvent.keyDown(tab("文件"), { key: "ArrowRight" });
     expect(onSelectTab).toHaveBeenLastCalledWith("runs");
-    expect(tab("Runs")).toHaveFocus();
+    expect(tab("运行")).toHaveFocus();
 
-    fireEvent.keyDown(tab("Runs"), { key: "ArrowRight" });
+    fireEvent.keyDown(tab("运行"), { key: "ArrowRight" });
     expect(onSelectTab).toHaveBeenLastCalledWith("screen");
-    expect(tab("Screen")).toHaveFocus();
+    expect(tab("屏幕")).toHaveFocus();
 
-    fireEvent.keyDown(tab("Screen"), { key: "Home" });
+    fireEvent.keyDown(tab("屏幕"), { key: "Home" });
     expect(onSelectTab).toHaveBeenLastCalledWith("terminal");
-    expect(tab("Terminal")).toHaveFocus();
+    expect(tab("终端")).toHaveFocus();
 
-    fireEvent.keyDown(tab("Terminal"), { key: "ArrowLeft" });
+    fireEvent.keyDown(tab("终端"), { key: "ArrowLeft" });
     expect(onSelectTab).toHaveBeenLastCalledWith("screen");
-    expect(tab("Screen")).toHaveFocus();
+    expect(tab("屏幕")).toHaveFocus();
 
-    fireEvent.keyDown(tab("Screen"), { key: "End" });
-    expect(tab("Screen")).toHaveFocus();
+    fireEvent.keyDown(tab("屏幕"), { key: "End" });
+    expect(tab("屏幕")).toHaveFocus();
   });
 
   it("shows the handed-over note and hides Terminal", () => {
@@ -236,17 +236,17 @@ describe("DLocalToolsDrawer tabs", () => {
 
     const tabs = within(dialog).getAllByRole("tab");
     expect(tabs.map((item) => item.getAttribute("data-lf-local-tools-tab"))).toEqual(["files", "runs", "screen"]);
-    expect(within(dialog).queryByRole("tab", { name: "Terminal" })).toBeNull();
+    expect(within(dialog).queryByRole("tab", { name: "终端" })).toBeNull();
     expect(onSelectTab).toHaveBeenCalledTimes(1);
     expect(onSelectTab).toHaveBeenCalledWith("files");
 
-    expect(within(dialog).getByRole("tab", { name: "Files" })).toHaveAttribute("aria-selected", "true");
-    expect(within(dialog).getByRole("tab", { name: "Runs 2" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("tab", { name: "文件" })).toHaveAttribute("aria-selected", "true");
+    expect(within(dialog).getByRole("tab", { name: "运行 2" })).toBeInTheDocument();
     expect(within(dialog).getByRole("tabpanel")).toHaveAttribute("data-lf-local-tools-body", "files");
     expect(within(dialog).getByRole("tabpanel")).toHaveTextContent("Body: files");
     expect(within(dialog).getByText(HANDED_OVER_NOTE_ZH)).toBeInTheDocument();
     // The hidden Terminal tab cannot hold initial focus: Files is the first selected tab.
-    expect(within(dialog).getByRole("tab", { name: "Files" })).toHaveFocus();
+    expect(within(dialog).getByRole("tab", { name: "文件" })).toHaveFocus();
   });
 
   it("asks for Files once when handed over, even if the caller keeps Terminal active", () => {
@@ -256,14 +256,14 @@ describe("DLocalToolsDrawer tabs", () => {
 
     expect(onSelectTab).toHaveBeenCalledTimes(1);
     expect(onSelectTab).toHaveBeenCalledWith("files");
-    expect(within(dialog).getByRole("tab", { name: "Files" })).toHaveAttribute("aria-selected", "true");
+    expect(within(dialog).getByRole("tab", { name: "文件" })).toHaveAttribute("aria-selected", "true");
     expect(within(dialog).getByRole("tabpanel")).toHaveAttribute("data-lf-local-tools-body", "files");
-    expect(within(dialog).getByRole("tab", { name: "Files" })).toHaveFocus();
+    expect(within(dialog).getByRole("tab", { name: "文件" })).toHaveFocus();
 
     // A parent that has not caught up yet must not trigger repeated redirects or a render loop.
     rerender(makeDrawer({ handedOver: true, activeTab: "terminal", onSelectTab }));
     expect(onSelectTab).toHaveBeenCalledTimes(1);
-    expect(within(screen.getByRole("dialog")).queryByRole("tab", { name: "Terminal" })).toBeNull();
+    expect(within(screen.getByRole("dialog")).queryByRole("tab", { name: "终端" })).toBeNull();
   });
 
   it("keeps Terminal available and selected when the task is not handed over", () => {
@@ -277,7 +277,7 @@ describe("DLocalToolsDrawer tabs", () => {
       "runs",
       "screen"
     ]);
-    expect(within(dialog).getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");
+    expect(within(dialog).getByRole("tab", { name: "终端" })).toHaveAttribute("aria-selected", "true");
     expect(within(dialog).getByRole("tabpanel")).toHaveAttribute("data-lf-local-tools-body", "terminal");
     expect(within(dialog).getByText(NORMAL_NOTE_ZH)).toBeInTheDocument();
     expect(onSelectTab).not.toHaveBeenCalled();
@@ -285,20 +285,20 @@ describe("DLocalToolsDrawer tabs", () => {
 
   it("renders the Runs count only when the caller supplies a number", () => {
     const { rerender } = render(makeDrawer({ activeTab: "files", runsCount: 3 }));
-    const runsTab = () => within(screen.getByRole("dialog")).getByRole("tab", { name: /^Runs/ });
+    const runsTab = () => within(screen.getByRole("dialog")).getByRole("tab", { name: /^运行/ });
 
-    expect(runsTab()).toHaveTextContent(/^Runs\s*3$/);
+    expect(runsTab()).toHaveTextContent(/^运行\s*3$/);
     expect(runsTab().querySelector('[data-lf-local-tools-runs-count="true"]')).toHaveTextContent("3");
 
     rerender(makeDrawer({ activeTab: "files", runsCount: 0 }));
-    expect(runsTab()).toHaveTextContent(/^Runs\s*0$/);
+    expect(runsTab()).toHaveTextContent(/^运行\s*0$/);
 
     rerender(makeDrawer({ activeTab: "files", runsCount: null }));
-    expect(runsTab()).toHaveTextContent(/^Runs$/);
+    expect(runsTab()).toHaveTextContent(/^运行$/);
     expect(runsTab().querySelector('[data-lf-local-tools-runs-count="true"]')).toBeNull();
 
     rerender(makeDrawer({ activeTab: "files" }));
-    expect(runsTab()).toHaveTextContent(/^Runs$/);
+    expect(runsTab()).toHaveTextContent(/^运行$/);
   });
 });
 
@@ -312,7 +312,7 @@ describe("DLocalToolsDrawer dismissal and focus", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "关闭本机工具" }));
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    runKey(within(dialog).getByRole("tab", { name: "Files" }), "Escape");
+    runKey(within(dialog).getByRole("tab", { name: "文件" }), "Escape");
     expect(onClose).toHaveBeenCalledTimes(2);
 
     runKey(document, "Escape");
@@ -328,7 +328,7 @@ describe("DLocalToolsDrawer dismissal and focus", () => {
   it("moves focus to the active tab and wraps Tab / Shift+Tab at the dialog edges", () => {
     render(makeDrawer({ activeTab: "files", children: <button type="button">Body action</button> }));
     const dialog = screen.getByRole("dialog");
-    const files = within(dialog).getByRole("tab", { name: "Files" });
+    const files = within(dialog).getByRole("tab", { name: "文件" });
     const close = within(dialog).getByRole("button", { name: "关闭本机工具" });
     const action = within(dialog).getByRole("button", { name: "Body action" });
 
@@ -353,7 +353,7 @@ describe("DLocalToolsDrawer dismissal and focus", () => {
   it("traps focus without assuming the body has interactive children", () => {
     render(makeDrawer({ activeTab: "files", children: <p>纯文本内容</p> }));
     const dialog = screen.getByRole("dialog");
-    const files = within(dialog).getByRole("tab", { name: "Files" });
+    const files = within(dialog).getByRole("tab", { name: "文件" });
     const close = within(dialog).getByRole("button", { name: "关闭本机工具" });
 
     // Only Close and the active tab are sequential targets; Files is the last one.
@@ -376,7 +376,7 @@ describe("DLocalToolsDrawer dismissal and focus", () => {
       render(makeDrawer({ activeTab: "files" }));
       const dialog = screen.getByRole("dialog");
       const close = within(dialog).getByRole("button", { name: "关闭本机工具" });
-      const files = within(dialog).getByRole("tab", { name: "Files" });
+      const files = within(dialog).getByRole("tab", { name: "文件" });
 
       outside.focus();
       const forward = runKey(outside, "Tab");
@@ -398,7 +398,7 @@ describe("DLocalToolsDrawer dismissal and focus", () => {
     trigger.focus();
     fireEvent.click(trigger);
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByRole("tab", { name: "Files" })).toHaveFocus();
+    expect(within(dialog).getByRole("tab", { name: "文件" })).toHaveFocus();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "关闭本机工具" }));
     expect(screen.queryByRole("dialog")).toBeNull();

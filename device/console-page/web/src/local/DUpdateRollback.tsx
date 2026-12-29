@@ -392,6 +392,12 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
   const current = state?.current ?? null;
   const previousVersion = previousVersionOf(state);
   const rollbackLabel = previousVersion !== null ? previousVersion : tr("上一版", "the previous version");
+  // A rollback just switched this machine to the recorded previous version: the API may still
+  // report that same version as `previous`, and offering "restore 2.2.7" while already on 2.2.7
+  // is nonsense to read. Treat it as "already on the previous version", never as restorable.
+  const sameAsPrevious =
+    state?.canRollback === true && current !== null && previousVersion !== null && current.version === previousVersion;
+  const restorable = state?.canRollback === true && !sameAsPrevious;
   const reasonText =
     state?.reason !== null && state?.reason !== undefined
       ? REASON_TEXT[state.reason] !== undefined
@@ -476,7 +482,7 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
         </div>
       </section>
 
-      {state?.canRollback === true ? (
+      {restorable ? (
         <section className="dinv-card" data-lf-update-section="rollback" aria-labelledby="dup-rollback-title">
           <div className="dinv-card-head">
             <div>
@@ -530,12 +536,33 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
           <div className="dinv-card-head">
             <div>
               <h2 id="dup-rollback-title">{tr("回到上一版", "Back to the previous version")}</h2>
-              <p className="dinv-sub" data-lf-update-reason={state?.reason ?? ""}>
-                {reasonText ?? (loading ? tr("读取中…", "Reading…") : tr("没有可恢复的上一版。", "There is no previous version to restore."))}
+              <p className="dinv-sub" data-lf-update-reason={sameAsPrevious ? "same_version" : state?.reason ?? ""}>
+                {sameAsPrevious
+                  ? tr(
+                      "当前已经是记录中的上一版，暂时没有其他版本可恢复。",
+                      "This is already the recorded previous version; there is no other version to restore right now."
+                    )
+                  : reasonText ?? (loading ? tr("读取中…", "Reading…") : tr("没有可恢复的上一版。", "There is no previous version to restore."))}
               </p>
             </div>
-            <span className="dinv-tag">{tr("不可恢复", "Not restorable")}</span>
+            <span className="dinv-tag">{sameAsPrevious ? tr("已是上一版", "Already on the previous version") : tr("不可恢复", "Not restorable")}</span>
           </div>
+          {(rollbackMessage !== null || rollbackError !== null) && (
+            <>
+              {rollbackMessage !== null && (
+                <div className="dup-actions">
+                  <span className="dinv-status" role="status" data-lf-update-message={rollbackState} data-lf-update-message-text="true">
+                    {rollbackMessage}
+                  </span>
+                </div>
+              )}
+              {rollbackError !== null && (
+                <p className="dinv-error" role="alert" data-lf-update-error="true">
+                  {rollbackError}
+                </p>
+              )}
+            </>
+          )}
         </section>
       )}
       {props.restartFn !== undefined && (

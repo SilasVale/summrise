@@ -4,7 +4,17 @@
 // the pre-migration TypeScript verbatim as the oracle and asserts the migrated functions answer
 // exactly the same over a matrix. The formatting cases include a seeded random sweep, because
 // `toFixed`'s tie rule is the one place a naive Rust `{:.2}` would disagree.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { resetLocaleForTest } from "./local/locale";
+
+// The shared test setup pins the legacy suite to Chinese; these English assertions pin English.
+beforeEach(() => {
+  resetLocaleForTest("en");
+});
+
+afterEach(() => {
+  resetLocaleForTest("en");
+});
 import {
   bytes,
   commandLine,

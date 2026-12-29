@@ -1,0 +1,419 @@
+/*
+ * 操作显示 (live operation display): the task-attached live card and its full-window view.
+ * Option D palette only — white ground, ink functional, orange/green status with text labels.
+ * Radio: card stage 240px desktop / 180px phone; the overlay fits 1600x896 down to 390x844.
+ */
+
+.dh-live {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 16px 0 0;
+  padding: 13px 15px 11px;
+  border: 1px solid #e7e8ee;
+  border-radius: 16px;
+  background: #fff;
+  min-width: 0;
+}
+
+.dh-live-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.dh-live-heading {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.dh-live-eyebrow {
+  margin: 0 0 3px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #5c606b;
+}
+
+.dh-live-action {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.45;
+  color: #121318;
+  overflow-wrap: anywhere;
+}
+
+.dh-live-step {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #5f6066;
+  overflow-wrap: anywhere;
+}
+
+.dh-live-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.dh-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid #e2e4e9;
+  background: #f5f6f8;
+  color: #4f5360;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.dh-live-badge i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #a3a7b2;
+  flex: none;
+}
+
+.dh-live-badge.is-live {
+  color: #146c37;
+  background: #e8f5ed;
+  border-color: #cdecdd;
+}
+
+.dh-live-badge.is-live i {
+  background: #178a57;
+}
+
+.dh-live-badge.is-warn {
+  color: #8f5400;
+  background: #fff8ec;
+  border-color: #f2d6a8;
+}
+
+.dh-live-badge.is-warn i {
+  background: #e8590c;
+}
+
+.dh-live-stage {
+  height: 240px;
+  min-width: 0;
+  border: 1px solid #ececf0;
+  border-radius: 12px;
+  background: #f6f7f9;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dh-live-stage.is-text {
+  align-items: stretch;
+  justify-content: flex-start;
+  background: #fafafb;
+}
+
+.dh-live-image {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.dh-live-text {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #2e313a;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #dfe1e6 transparent;
+}
+
+.dh-live-text[data-lf-live-mode="panel"] {
+  padding: 14px 16px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.dh-live-truncated {
+  color: #6a6d76;
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.dh-live-awaiting {
+  color: #6a6d76;
+}
+
+.dh-live-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px 9px;
+  padding: 0 18px;
+  text-align: center;
+}
+
+.dh-live-placeholder p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #5f6066;
+  overflow-wrap: anywhere;
+}
+
+.dh-live-pulse {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: #178a57;
+  box-shadow: 0 0 0 0 rgba(23, 138, 87, 0.25);
+  animation: dh-live-pulse 1.8s ease-out infinite;
+}
+
+@keyframes dh-live-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(23, 138, 87, 0.28);
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(23, 138, 87, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(23, 138, 87, 0);
+  }
+}
+
+.dh-live-more {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #6a6d76;
+}
+
+.dh-live-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: #6a6d76;
+}
+
+/* ── full-window view ───────────────────────────────────────────────────────────────────────── */
+
+.dh-live-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  box-sizing: border-box;
+  background: rgba(18, 19, 24, 0.5);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.dh-live-panel {
+  width: min(1180px, 100%);
+  height: min(820px, 100%);
+  max-width: 100%;
+  max-height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 20px 12px;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 24px 70px rgba(18, 19, 24, 0.26);
+  min-width: 0;
+  min-height: 0;
+}
+
+.dh-live-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  flex: none;
+  min-width: 0;
+}
+
+.dh-live-panel-heading {
+  flex: 1 1 300px;
+  min-width: 0;
+}
+
+.dh-live-panel-heading h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  color: #121318;
+  overflow-wrap: anywhere;
+}
+
+.dh-live-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  flex: none;
+  min-width: 0;
+}
+
+.app button.dh-live-tab,
+.dh-live-tab {
+  appearance: none;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid #e7e8ee;
+  border-radius: 9px;
+  background: #fff;
+  color: #5f6066;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.app button.dh-live-tab:hover {
+  border-color: #c4c6ce;
+  color: #121318;
+  background: #fafafb;
+}
+
+.app button.dh-live-tab.on,
+.app button.dh-live-tab.on:hover {
+  background: #121318;
+  border-color: #121318;
+  color: #fff;
+}
+
+.app button.dh-live-tab:focus-visible {
+  outline: 2px solid #121318;
+  outline-offset: 2px;
+}
+
+.dh-live-panel-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  border: 1px solid #ececf0;
+  border-radius: 14px;
+  background: #f6f7f9;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dh-live-panel-stage.is-text {
+  align-items: stretch;
+  justify-content: flex-start;
+  background: #fafafb;
+}
+
+.dh-live-panel-stage .dh-live-image {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.dh-live-panel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  flex: none;
+  font-size: 11px;
+  line-height: 1.55;
+  color: #6a6d76;
+}
+
+.dh-live-panel-foot kbd {
+  display: inline-block;
+  min-width: 22px;
+  margin-right: 2px;
+  padding: 0 5px;
+  border: 1px solid #d9dce3;
+  border-radius: 5px;
+  background: #fff;
+  color: #3c404b;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+}
+
+@media (max-width: 760px) {
+  .dh-live-stage {
+    height: 200px;
+  }
+  .dh-live-backdrop {
+    padding: 10px;
+  }
+  .dh-live-panel {
+    padding: 14px 14px 10px;
+  }
+}
+
+@media (max-width: 560px) {
+  .dh-live {
+    padding: 11px 12px 10px;
+  }
+  .dh-live-stage {
+    height: 176px;
+  }
+  .dh-live-backdrop {
+    padding: 8px;
+  }
+  .dh-live-panel {
+    height: 100%;
+    border-radius: 14px;
+    padding: 12px 12px 9px;
+  }
+  .dh-live-panel-heading h2 {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dh-live-pulse {
+    animation: none;
+  }
+}

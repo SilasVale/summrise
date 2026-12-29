@@ -1,4 +1,5 @@
 import { seenAgo } from "./format";
+import { useTr } from "./local/locale";
 
 /**
  * The machine's own state, above whatever the page does.
@@ -25,17 +26,20 @@ export function OfflineNotice({
   /** Check the machine list again: the retry the surrounding page already owns, when it has one. */
   onRetry?: () => void;
 }) {
+  const t = useTr();
   const lastSeen = typeof lastSeenMs === "number" ? seenAgo(lastSeenMs) : null;
   return (
     <p className="offline-notice" role="status">
-      <strong>This machine is offline.</strong>{" "}
-      {lastSeen ? `Last seen ${lastSeen}. ` : ""}
+      <strong>{t("这台电脑已离线。", "This machine is offline.")}</strong>{" "}
+      {lastSeen
+        ? t(`上次在线：${lastSeen}。`, `Last seen ${lastSeen}. `)
+        : ""}
       {detail}
       {onRetry && (
         <>
           {" "}
           <button type="button" onClick={onRetry}>
-            Check again
+            {t("重新检查", "Check again")}
           </button>
         </>
       )}

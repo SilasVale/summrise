@@ -11,6 +11,17 @@ import { fetchBootstrapPanelToken, resetDeviceLocalBootstrapForTest } from "./de
 import { DEFAULT_FONT_SIZE, FONT_SIZE_KEY, MAX_FONT_SIZE, MIN_FONT_SIZE } from "./terminalFont";
 import { restoreGlobal } from "./test/dom";
 import { PAGE_TXN_SESSION_GOAL } from "./terminalTxn";
+import { resetLocaleForTest } from "./local/locale";
+
+// The shared test setup pins the legacy suite to Chinese; these English assertions pin English.
+beforeEach(() => {
+  resetLocaleForTest("en");
+});
+
+afterEach(() => {
+  resetLocaleForTest("en");
+});
+
 
 /// The xterms the component created, in creation order: a font change is asserted on the instance,
 /// because that is what the operator's screen shows, and the loaded addons are how a tab proves the
@@ -3331,5 +3342,36 @@ describe("rev-delta session list", () => {
     const full = await pickerAfter(JSON.stringify({ items: [changed, added], rev: 11 }));
     const delta = await pickerAfter(JSON.stringify({ rev: 11, items: [changed, added], removed: ["a"] }));
     expect(delta).toBe(full);
+  });
+});
+
+describe("TerminalWorkspace Chinese locale", () => {
+  afterEach(() => {
+    resetLocaleForTest("en");
+  });
+
+  it("renders the empty sessions panel and its actions in Chinese", async () => {
+    resetLocaleForTest("zh");
+    render(<TerminalWorkspace grant={GRANT} />);
+    expect(
+      await screen.findByRole("heading", { name: "这台电脑上的终端会话" })
+    ).toBeInTheDocument();
+    expect(await screen.findByText(/这台电脑上没有打开的会话/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "新建会话" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "连接…" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "刷新" })).toBeInTheDocument();
+    expect(screen.getByText("保存的连接")).toBeInTheDocument();
+    expect(screen.getByText("还没有保存的连接。")).toBeInTheDocument();
+    expect(screen.getByText("保存连接")).toBeInTheDocument();
+  });
+
+  it("renders the Chinese connect dialog", async () => {
+    resetLocaleForTest("zh");
+    render(<TerminalWorkspace grant={GRANT} />);
+    fireEvent.click(await screen.findByRole("button", { name: "连接…" }));
+    const dialog = await screen.findByRole("dialog", { name: "新建终端会话" });
+    expect(within(dialog).getByLabelText("类型")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "打开" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "取消" })).toBeInTheDocument();
   });
 });

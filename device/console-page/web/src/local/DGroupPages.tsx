@@ -551,12 +551,6 @@ function ActivityRowItem({ view, hook }: { view: ActivityRowView; hook: "recent"
   );
 }
 
-function machineSubline(row: GroupMemberRow, tr: Tr): string {
-  const role = D_ROLE[row.role] ?? (row.role !== "" ? row.role : tr("成员", "Member"));
-  if (row.isSelf) return tr(`这台机器 · ${role}`, `This machine · ${role}`);
-  return tr(`机器 ID ${shortId(row.id)}`, `Machine ID ${shortId(row.id)}`);
-}
-
 function MachineNameCell({ row, tr }: { row: GroupMemberRow; tr: Tr }): JSX.Element {
   return (
     <div className="d-group-member">
@@ -567,9 +561,6 @@ function MachineNameCell({ row, tr }: { row: GroupMemberRow; tr: Tr }): JSX.Elem
         <div className="d-group-member-name">
           <b title={row.id}>{row.name}</b>
           {row.isSelf && <span className="d-group-self-tag">{tr("本机", "This machine")}</span>}
-        </div>
-        <div className="d-group-member-sub" title={row.id}>
-          {machineSubline(row, tr)}
         </div>
       </div>
     </div>
@@ -1219,7 +1210,9 @@ function OverviewBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
                 <dt>{tr("状态", "Status")}</dt>
                 <dd data-lf-group-sync="true" data-lf-group-info-sync="true">
                   <span className="d-group-sync">{D_SYNC[status.sync.state] ?? status.sync.state}</span>
-                  {status.tokenEpoch !== null && <span className="d-group-tag is-gray">{`epoch ${status.tokenEpoch}`}</span>}
+                  {status.tokenEpoch !== null && (
+                    <span className="d-group-tag is-gray">{tr(`令牌世代 ${status.tokenEpoch}`, `token epoch ${status.tokenEpoch}`)}</span>
+                  )}
                   {view.outOfSync && <span className="d-group-tag is-amber">{tr("待同步", "Pending sync")}</span>}
                 </dd>
               </div>

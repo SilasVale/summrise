@@ -19,8 +19,11 @@
 > supersedes §5.1 of that record (one-button connection, merged connected list, advanced
 > temporary/manual/reference). The workbench's primary body is the task-thread record plus a
 > `本机工具` drawer; update check, restart and rollback are in 更新; program/device technical
-> facts fold behind explicit details. The 2.2.14 desktop workbench behind `展开实时画面` and the
-> live-view entry are no longer on the first level: that view remains only under 高级 →
+> facts fold behind explicit details. A running task carries the read-only `操作显示` card in
+> its thread (what the AI is doing now, the current step, an honest live/paused/disconnected
+> badge, the newest real browser/terminal/run frame, and one `放大` view with
+> `画面/终端/命令` tabs); it adds no pause/approval/end control. The 2.2.14 desktop workbench
+> behind `展开实时画面` is no longer on the first level: that view remains only under 高级 →
 > 旧版桌面视图（调试）. Earlier paragraphs in this file that describe the 2.2.8
 > four-destination rail, 本机/群组/接入与策略 as inline pages, the old approval/policy cards or
 > the 2.2.14 workbench as the primary workbench describe earlier surfaces and are not the

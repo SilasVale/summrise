@@ -1019,7 +1019,9 @@ describe("the page draws through tokens", () => {
     // boards under /home/zss/lf-evidence/2.2.14-mockup/v2/: multi-task, single-task and failure/
     // disconnect/idle). They stay under the same Option D palette (ink functional, orange brand/
     // warning only, neutral stage) and the same temporary allowance until the D values move into
-    // the generated sheet.
+    // dLiveDisplay.css is the 2026-12-29 task-attached 操作显示 card and its expanded panel; it
+    // composes under the same Option D palette (ink functional, orange brand/status) and joins
+    // the temporary allowance for the same reason.
     const allowed = new Set([
       "terminalWorkspaceHelpers.ts",
       "local.css",
@@ -1033,6 +1035,7 @@ describe("the page draws through tokens", () => {
       "dDesktopOps.css",
       "dDesktopStage.css",
       "dHome.css",
+      "dLiveDisplay.css",
       "qr.ts"
     ]);
     const offenders: string[] = [];

@@ -1,8 +1,19 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 import { ScreenPage } from "./ScreenPage";
 import { ToolError, type Grant } from "./terminal";
+import { resetLocaleForTest } from "./local/locale";
+
+// The shared test setup pins the legacy suite to Chinese; these English assertions pin English.
+beforeEach(() => {
+  resetLocaleForTest("en");
+});
+
+afterEach(() => {
+  resetLocaleForTest("en");
+});
+
 
 const mocks = vi.hoisted(() => ({ callTool: vi.fn() }));
 
@@ -317,5 +328,25 @@ describe("ScreenPage", () => {
     const failure = await screen.findByText(/the call's outcome is unknown; the machine may still be working/);
     expect(failure).toHaveClass("error");
     expect(failure).toHaveTextContent("Failed to fetch");
+  });
+});
+
+describe("ScreenPage Chinese locale", () => {
+  afterEach(() => {
+    resetLocaleForTest("en");
+    mocks.callTool.mockReset();
+  });
+
+  it("renders the main labels and capture controls in Chinese", async () => {
+    resetLocaleForTest("zh");
+    render(<ScreenPage grant={grant} view="desktop" onViewChange={() => undefined} />);
+    expect(await screen.findByRole("heading", { name: "Screen" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "机器屏幕" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "浏览器" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "截取屏幕" })).toBeInTheDocument();
+    expect(
+      screen.getByText("尚未截取——点击“截取屏幕”即可截取。")
+    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "桌面视图" })).toBeInTheDocument();
   });
 });

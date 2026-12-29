@@ -6,7 +6,17 @@
 // this file keeps the pre-migration mapping functions verbatim over those tables and
 // asserts the migrated functions return byte-identical fixed copy for every state —
 // including names outside the `RunState` union, which take the same default branches.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { resetLocaleForTest } from "./local/locale";
+
+// The shared test setup pins the legacy suite to Chinese; these English assertions pin English.
+beforeEach(() => {
+  resetLocaleForTest("en");
+});
+
+afterEach(() => {
+  resetLocaleForTest("en");
+});
 import { RUN_LIMIT_DETAILS, RUN_LIMITATIONS, runLimitDetail, runLimitation } from "./runHonesty";
 import type { RunState } from "./runFormat";
 

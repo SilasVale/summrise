@@ -1,8 +1,19 @@
 // Copy expectation updated per ux-copy-audit.md #5.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserPane } from "./BrowserPane";
 import { callTool, ToolError, type Grant } from "./terminal";
+import { resetLocaleForTest } from "./local/locale";
+
+// The shared test setup pins the legacy suite to Chinese; these English assertions pin English.
+beforeEach(() => {
+  resetLocaleForTest("en");
+});
+
+afterEach(() => {
+  resetLocaleForTest("en");
+});
+
 
 vi.mock("./terminal", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./terminal")>();
@@ -863,5 +874,26 @@ describe("BrowserPane", () => {
     await screen.findByText(/did not come up/i);
     expect(callToolMock).toHaveBeenCalledTimes(1); // the visit cost nothing
     second.unmount();
+  });
+});
+
+describe("BrowserPane Chinese locale", () => {
+  afterEach(() => {
+    resetLocaleForTest("en");
+  });
+
+  it("renders the browser controls in Chinese", async () => {
+    resetLocaleForTest("zh");
+    callToolMock.mockReset();
+    listAnswers = [[A]];
+    listCalls = 0;
+    callToolMock.mockImplementation(async (_grant, name, args) => answerFor(name, args));
+    render(<BrowserPane grant={grant} deviceId="dev-1" />);
+    expect(await screen.findByText("1 个页面。")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "浏览器" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "刷新页面" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "打开新标签页" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "停止浏览器" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "刷新视图" })).toBeInTheDocument();
   });
 });

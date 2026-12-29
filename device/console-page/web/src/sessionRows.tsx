@@ -21,6 +21,7 @@ import type { FocusEvent as ReactFocusEvent, UIEvent as ReactUIEvent } from "rea
 import { age } from "./age";
 import { holderLabel, type SessionListEntry } from "./sessionActivity";
 import { isClientOwnedSession } from "./terminalWorkspaceHelpers";
+import { useTr } from "./local/locale";
 
 /** No token names known: holder words fall back to the record's short ids. */
 const NO_TOKEN_NAMES: ReadonlyMap<string, string> = new Map();
@@ -79,6 +80,7 @@ export const SessionRow = memo(function SessionRow({
   /** The operator's names for token ids, so a token holder is named rather than shortened. */
   tokenNames?: ReadonlyMap<string, string>;
 }) {
+  const t = useTr();
   const clientOwned = isClientOwnedSession(entry);
   return (
     <li data-row-index={index}>
@@ -86,20 +88,31 @@ export const SessionRow = memo(function SessionRow({
       <span className="mono muted">{entry.id}</span>
       {entry.holder && (
         <span className="hint">
-          {`owned by ${holderLabel(entry.holder, tokenNames)}${
-            clientOwned ? "; only its owner can use it" : ""
-          }`}
+          {clientOwned
+            ? t(
+                `归 ${holderLabel(entry.holder, tokenNames)} 所有；只有所有者才能使用它`,
+                `owned by ${holderLabel(entry.holder, tokenNames)}; only its owner can use it`
+              )
+            : t(
+                `归 ${holderLabel(entry.holder, tokenNames)} 所有`,
+                `owned by ${holderLabel(entry.holder, tokenNames)}`
+              )}
         </span>
       )}
       {showAge && typeof entry.started_at_ms === "number" && (
-        <span className="hint">opened {age((now ?? Date.now()) - entry.started_at_ms)} ago</span>
+        <span className="hint">
+          {t(
+            `打开于 ${age((now ?? Date.now()) - entry.started_at_ms)} 前`,
+            `opened ${age((now ?? Date.now()) - entry.started_at_ms)} ago`
+          )}
+        </span>
       )}
       <button
         type="button"
         className="mini"
         onClick={() => onAttach(entry.id, entry.kind, entry.started_at_ms)}
       >
-        Attach
+        {t("连接", "Attach")}
       </button>
     </li>
   );

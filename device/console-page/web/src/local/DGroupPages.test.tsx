@@ -1148,7 +1148,9 @@ describe("DGroupActivity diagnostics and older pages", () => {
     expect(rows[0].textContent).toContain("运行 …456789abcdef");
     expect(rows[0].textContent).toContain("失败 · 退出码 1");
     expect(rows[1].textContent).toContain("已发送，未确认 · 超时");
-    expect(rows[2].textContent).toContain("已拒绝 · tool_not_permitted");
+    expect(rows[2].textContent).toContain("已拒绝 · 当前权限不允许");
+    // The raw code stays in the audit source, never in the visible sentence.
+    expect(rows[2].textContent).not.toContain("tool_not_permitted");
 
     // The truncation fact is visible above the rows, not only in the foot after 200 rows.
     expect(q("[data-lf-group-activity-window]").textContent).toContain("还有更早记录");

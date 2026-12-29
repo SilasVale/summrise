@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RunsPage } from "./RunsPage";
 import { copyText } from "./copy";
 import { age } from "./age";
@@ -8,6 +8,17 @@ import { commandLine, runStateSentence, shortCommand } from "./runFormat";
 import { RUN_LIMITATIONS, RUN_LIMIT_DETAILS, runLimitDetail, runLimitation } from "./runHonesty";
 import { readRunStatus, type StatusRead } from "./runStatus";
 import { callTool, ToolError, type Grant } from "./terminal";
+import { resetLocaleForTest } from "./local/locale";
+
+// The shared test setup pins the legacy suite to Chinese; these English assertions pin English.
+beforeEach(() => {
+  resetLocaleForTest("en");
+});
+
+afterEach(() => {
+  resetLocaleForTest("en");
+});
+
 
 vi.mock("./copy", () => ({ copyText: vi.fn().mockResolvedValue(true) }));
 // The page's status control talks to one bounded reader; the reader's own parsing is tested in
@@ -1038,5 +1049,30 @@ describe("RunsPage", () => {
       expect(panel.textContent).not.toContain(RUN_LIMIT_DETAILS.dedupe);
       view.unmount();
     }
+  });
+});
+
+describe("RunsPage Chinese locale", () => {
+  afterEach(() => {
+    resetLocaleForTest("en");
+  });
+
+  it("renders the heading, empty state and actions in Chinese", async () => {
+    resetLocaleForTest("zh");
+    mocked.mockImplementation(async (_grant, name) => {
+      if (name === "runs.list") return JSON.stringify([]);
+      throw new Error(`the test did not expect ${name}`);
+    });
+    render(<RunsPage grant={GRANT} />);
+    expect(await screen.findByRole("heading", { name: "运行历史" })).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        "这台电脑上还没有运行记录。请在“工具 → 运行命令”中运行一个；本页请求最新的 20 条运行，而机器保留的历史比这更多。"
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "最近的运行" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "运行命令" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "刷新历史" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "运行记录" })).toBeInTheDocument();
   });
 });

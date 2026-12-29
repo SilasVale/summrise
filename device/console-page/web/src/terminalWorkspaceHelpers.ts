@@ -6,6 +6,10 @@ import type { SessionListEntry } from "./sessionActivity";
 
 export { filterPageSessions } from "./terminalTxn";
 
+/** A `tr(zh, en)` picker; helpers default to English so non-localized callers and tests stay unchanged. */
+export type Tr = (zh: string, en: string) => string;
+const EN: Tr = (_zh, en) => en;
+
 /**
  * Close the page's hidden work session when the device-keyed workspace unmounts.
  *
@@ -77,7 +81,8 @@ export const TERMINAL_SESSION_PURPOSE = "the operator's terminal session";
  */
 export async function openTerminalSession(
   grant: Grant,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  tr: Tr = EN
 ): Promise<{ session: string; kind: string; startedAtMs: number }> {
   let created: string | null = null;
   try {
@@ -89,7 +94,7 @@ export async function openTerminalSession(
       await callTool(grant, "txn.begin", { session, purpose: TERMINAL_SESSION_PURPOSE })
     );
     if (typeof begun?.txn !== "string" || begun.txn.length === 0) {
-      throw new Error("The machine did not return a transaction for this session.");
+      throw new Error(tr("机器没有为此会话返回事务。", "The machine did not return a transaction for this session."));
     }
     return { session, kind: String(args.kind), startedAtMs };
   } catch (cause) {
@@ -120,15 +125,24 @@ export type ReadAnswer = {
 };
 
 /** The sentence a tab shows once its session ended, naming only what the device reported. */
-export function endedSentence(read: Pick<ReadAnswer, "exit_code" | "signal">): string {
-  const tail = " The output above is what it printed.";
+export function endedSentence(
+  read: Pick<ReadAnswer, "exit_code" | "signal">,
+  tr: Tr = EN
+): string {
+  const tail = tr(" 以上输出是它最后打印的内容。", " The output above is what it printed.");
   if (typeof read.exit_code === "number") {
-    return `The session ended with exit code ${read.exit_code}.${tail}`;
+    return tr(
+      `会话已结束，退出码为 ${read.exit_code}。${tail}`,
+      `The session ended with exit code ${read.exit_code}.${tail}`
+    );
   }
   if (typeof read.signal === "string" && read.signal !== "") {
-    return `The session ended on signal ${read.signal}.${tail}`;
+    return tr(
+      `会话已结束，终止信号为 ${read.signal}。${tail}`,
+      `The session ended on signal ${read.signal}.${tail}`
+    );
   }
-  return `The session ended.${tail}`;
+  return tr(`会话已结束。${tail}`, `The session ended.${tail}`);
 }
 
 /** The three kinds `terminal.create` accepts, and the shape of the form each one needs. */
@@ -278,27 +292,45 @@ export function shortSession(session: string): string {
  * so a page never has to match English to know which of the three failures it is. **THE OPERATOR
  * SIGNS NO GRANT FOR A WORKSPACE PAGE**: the remedy is a fresh console session, never a form.
  */
-export function sessionRefusal(cause: unknown): string | null {
+export function sessionRefusal(cause: unknown, tr: Tr = EN): string | null {
   if (!(cause instanceof ToolError)) return null;
   if (cause.status === 403) {
     switch (cause.message) {
       case "grant_expired":
-        return "The session expired before the call reached the machine. Reload the page.";
+        return tr(
+          "调用到达机器前会话已过期。请重新加载页面。",
+          "The session expired before the call reached the machine. Reload the page."
+        );
       case "invalid_grant_signature":
-        return "The machine refused this session's signature. Reload the page.";
+        return tr(
+          "机器拒绝了此会话的签名。请重新加载页面。",
+          "The machine refused this session's signature. Reload the page."
+        );
       case "grant_device_mismatch":
-        return "This session is for another machine. Pick the machine again.";
+        return tr(
+          "此会话属于另一台机器。请重新选择机器。",
+          "This session is for another machine. Pick the machine again."
+        );
       case "tool not permitted by grant":
-        return "This session does not cover this tool.";
+        return tr("此会话无权使用这个工具。", "This session does not cover this tool.");
       default:
-        return `The machine refused this call: ${cause.message}. Reload the page.`;
+        return tr(
+          `机器拒绝了此调用：${cause.message}。请重新加载页面。`,
+          `The machine refused this call: ${cause.message}. Reload the page.`
+        );
     }
   }
   if (cause.code === -32001) {
-    return `The machine refused this call: ${cause.message}.`;
+    return tr(
+      `机器拒绝了此调用：${cause.message}。`,
+      `The machine refused this call: ${cause.message}.`
+    );
   }
   if (cause.code === -32002) {
-    return `This session does not consent to destructive calls: ${cause.message}. Nothing ran.`;
+    return tr(
+      `此会话不允许破坏性调用：${cause.message}。没有执行任何操作。`,
+      `This session does not consent to destructive calls: ${cause.message}. Nothing ran.`
+    );
   }
   return null;
 }
@@ -339,19 +371,31 @@ const SESSION_ACCESS_WORDS =
  * refusal (`sessionRefusal`): a fresh grant does not give the page a session another client owns or a
  * transaction that ended, so the page stops rather than retrying.
  */
-const SESSION_ACCESS_SENTENCES: Record<SessionAccessCode, string> = {
-  session_not_owned:
-    "Only the client that opened this session can read or change it (session_not_owned). The page stopped using it. Open a new session, or detach this tab.",
-  txn_required:
-    "This session has no working transaction the page can use (txn_required). Another client may own it, or its transaction ended. The page stopped using it. Open a new session, or try again.",
-  session_required:
-    "This session has no working transaction the page can use (session_required). Another client may own it, or its transaction ended. The page stopped using it. Open a new session, or try again.",
-  txn_unknown:
-    "The session's transaction is gone (txn_unknown). The machine may have restarted. The page stopped using it. Open a new session.",
-  txn_ended:
-    "The session's transaction is gone (txn_ended). The machine may have restarted. The page stopped using it. Open a new session.",
-  txn_session_mismatch:
+const SESSION_ACCESS_SENTENCES: Record<SessionAccessCode, readonly [zh: string, en: string]> = {
+  session_not_owned: [
+    "只有打开此会话的客户端才能读取或更改它 (session_not_owned)。本页已停止使用它。请新建会话，或分离此标签页。",
+    "Only the client that opened this session can read or change it (session_not_owned). The page stopped using it. Open a new session, or detach this tab."
+  ],
+  txn_required: [
+    "此会话没有本页可用的工作事务 (txn_required)。它可能属于其他客户端，或事务已结束。本页已停止使用它。请新建会话，或重试。",
+    "This session has no working transaction the page can use (txn_required). Another client may own it, or its transaction ended. The page stopped using it. Open a new session, or try again."
+  ],
+  session_required: [
+    "此会话没有本页可用的工作事务 (session_required)。它可能属于其他客户端，或事务已结束。本页已停止使用它。请新建会话，或重试。",
+    "This session has no working transaction the page can use (session_required). Another client may own it, or its transaction ended. The page stopped using it. Open a new session, or try again."
+  ],
+  txn_unknown: [
+    "此会话的事务已不存在 (txn_unknown)。机器可能已重启。本页已停止使用它。请新建会话。",
+    "The session's transaction is gone (txn_unknown). The machine may have restarted. The page stopped using it. Open a new session."
+  ],
+  txn_ended: [
+    "此会话的事务已不存在 (txn_ended)。机器可能已重启。本页已停止使用它。请新建会话。",
+    "The session's transaction is gone (txn_ended). The machine may have restarted. The page stopped using it. Open a new session."
+  ],
+  txn_session_mismatch: [
+    "此会话的事务属于另一个会话 (txn_session_mismatch)。本页已停止使用它。请新建会话，或重试。",
     "This session's transaction belongs to another session (txn_session_mismatch). The page stopped using it. Open a new session, or try again."
+  ]
 };
 
 /**
@@ -366,24 +410,35 @@ const SESSION_ACCESS_SENTENCES: Record<SessionAccessCode, string> = {
  * path.
  */
 export function sessionAccessRefusal(
-  cause: unknown
+  cause: unknown,
+  tr: Tr = EN
 ): { code: SessionAccessCode; sentence: string } | null {
   if (!(cause instanceof ToolError) || !cause.fromDevice) return null;
   const found = SESSION_ACCESS_WORDS.exec(cause.message);
   if (!found) return null;
   const code = found[1] as SessionAccessCode;
-  return { code, sentence: SESSION_ACCESS_SENTENCES[code] };
+  const [zh, en] = SESSION_ACCESS_SENTENCES[code];
+  return { code, sentence: tr(zh, en) };
 }
 
 /** A failure that is the link, not the permission and not the session. */
-export function unreachableSentence(cause: unknown): string {
+export function unreachableSentence(cause: unknown, tr: Tr = EN): string {
   if (cause instanceof ToolError && cause.status === 401) {
-    return "The session expired, so the call did not reach the machine. Reload the page.";
+    return tr(
+      "会话已过期，调用未到达机器。请重新加载页面。",
+      "The session expired, so the call did not reach the machine. Reload the page."
+    );
   }
   if (cause instanceof ToolError && cause.status === 404) {
-    return "The console no longer has this machine: it was removed from the fleet.";
+    return tr(
+      "控制台已没有这台机器：它已从群组中移除。",
+      "The console no longer has this machine: it was removed from the fleet."
+    );
   }
-  return `The machine is unreachable: ${message(cause)}. The tab keeps its output and resumes when the machine answers again.`;
+  return tr(
+    `机器无法连接：${message(cause)}。标签页会保留输出，等机器恢复响应后继续。`,
+    `The machine is unreachable: ${message(cause)}. The tab keeps its output and resumes when the machine answers again.`
+  );
 }
 
 /**
@@ -391,8 +446,8 @@ export function unreachableSentence(cause: unknown): string {
  * console or the machine refused this session, and the link's own sentence otherwise. One mapping
  * for every call site, so the sessions list and a tab never describe the same failure two ways.
  */
-export function terminalFault(cause: unknown): string {
-  return sessionRefusal(cause) ?? unreachableSentence(cause);
+export function terminalFault(cause: unknown, tr: Tr = EN): string {
+  return sessionRefusal(cause, tr) ?? unreachableSentence(cause, tr);
 }
 
 /**
@@ -402,38 +457,74 @@ export function terminalFault(cause: unknown): string {
  * owns by name (`kind ssh takes host, port, user, auth …`), so each kind sends only its own fields:
  * pty nothing, ssh the four connection fields plus one `auth`, serial the port path and its framing.
  */
-export function connectArguments(draft: ConnectDraft): { args: Record<string, unknown> } | { error: string } {
+export function connectArguments(
+  draft: ConnectDraft,
+  tr: Tr = EN
+): { args: Record<string, unknown> } | { error: string } {
   if (draft.kind === "ssh") {
     const host = draft.host.trim();
     const user = draft.user.trim();
     const port = Number(draft.port.trim());
-    if (!host) return { error: "An SSH session needs a host." };
+    if (!host) return { error: tr("SSH 会话需要主机地址。", "An SSH session needs a host.") };
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      return { error: "The port must be a whole number from 1 to 65535 (22 is the SSH default)." };
+      return {
+        error: tr(
+          "端口必须是 1 到 65535 之间的整数（SSH 默认 22）。",
+          "The port must be a whole number from 1 to 65535 (22 is the SSH default)."
+        )
+      };
     }
-    if (!user) return { error: "An SSH session needs a user." };
+    if (!user) return { error: tr("SSH 会话需要用户名。", "An SSH session needs a user.") };
     if (draft.auth === "password") {
-      if (draft.password === "") return { error: "Type the password, or choose a key path instead." };
+      if (draft.password === "") {
+        return {
+          error: tr(
+            "请输入密码，或改选密钥路径。",
+            "Type the password, or choose a key path instead."
+          )
+        };
+      }
       return {
         args: { kind: "ssh", host, port, user, auth: { kind: "password", password: draft.password } }
       };
     }
     const path = draft.key_path.trim();
-    if (!path) return { error: "Enter the absolute path to the private key on the machine, or choose a password." };
+    if (!path) {
+      return {
+        error: tr(
+          "请输入机器上私钥的绝对路径，或改选密码。",
+          "Enter the absolute path to the private key on the machine, or choose a password."
+        )
+      };
+    }
     if (!isAbsolutePath(path)) {
       return {
-        error:
-          "The machine needs an absolute key path, e.g. /home/operator/.ssh/id_ed25519 or C:\Users\operator\.ssh\id_ed25519."
+        error: tr(
+          "机器需要绝对路径的密钥，例如 /home/operator/.ssh/id_ed25519 或 C:\\Users\\operator\\.ssh\\id_ed25519。",
+          "The machine needs an absolute key path, e.g. /home/operator/.ssh/id_ed25519 or C:\\Users\\operator\\.ssh\\id_ed25519."
+        )
       };
     }
     return { args: { kind: "ssh", host, port, user, auth: { kind: "key", path } } };
   }
   if (draft.kind === "serial") {
     const port = draft.port_path.trim();
-    if (!port) return { error: "A serial session needs the port path, e.g. COM3 or /dev/ttyUSB0." };
+    if (!port) {
+      return {
+        error: tr(
+          "serial 会话需要端口路径，例如 COM3 或 /dev/ttyUSB0。",
+          "A serial session needs the port path, e.g. COM3 or /dev/ttyUSB0."
+        )
+      };
+    }
     const baud = Number(draft.baud.trim());
     if (!Number.isInteger(baud) || baud < 1 || baud > 4_000_000) {
-      return { error: "The baud rate must be a whole number from 1 to 4000000." };
+      return {
+        error: tr(
+          "波特率必须是 1 到 4000000 之间的整数。",
+          "The baud rate must be a whole number from 1 to 4000000."
+        )
+      };
     }
     return {
       args: {

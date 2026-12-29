@@ -286,6 +286,28 @@
   overscroll-behavior: contain;
 }
 
+/* The page-wide `.app button { padding: 0 }` reset belongs to the mockup chrome; the legacy
+   Terminal workspace embedded in 本机工具 keeps its own control boxes (a zero-padding primary
+   button clipped "New session" against the pill edge). */
+.app .d-local-tools-body[data-lf-local-tools-body="terminal"] button {
+  min-height: var(--control-h);
+  padding: var(--control-pad-y) var(--sp-3);
+}
+.app .d-local-tools-body[data-lf-local-tools-body="terminal"] button.mini {
+  min-height: var(--control-h);
+  padding: var(--sp-1) var(--sp-2);
+}
+.app .d-local-tools-body[data-lf-local-tools-body="terminal"] button.link {
+  min-height: var(--control-h);
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.app .d-local-tools-body[data-lf-local-tools-body="terminal"] .seg button {
+  min-height: var(--control-h);
+  padding: var(--sp-1) var(--sp-2);
+}
+
 /* The embedded toolbar's "Machine directory" label used the old low-contrast grey. */
 .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-body .files-root {
   color: #565a65;
