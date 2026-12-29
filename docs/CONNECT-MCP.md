@@ -1,23 +1,30 @@
 # Connecting an AI client
 
-> **2026-12-29 update (current canary `v2.2.18`; rollback `2.2.17`, with 2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
-> also retained).** `v2.2.18` is a page-fix patch release on 2.2.17: no change to the AI door,
-> client contract, Task API, token format or protocol. The one-button **连接 AI** access page
-> (one connection code + QR, one merged `已连接的 AI` list, `高级选项`) and the read-only
-> `操作显示` card in a running task (with its `放大` dialog) ship on the page; AI doors still
-> require `X-Summrise-Client-Id` + `X-Summrise-Client-Name` (optional `-Version`) and a running
-> task (`task.begin`, title required) before non-ambient work, and audit rows carry client
-> identity and `task_id`/`run_id`/`session_id`/`txn_id`. The hard contract stays **enforced**.
-> E2a signing is **internal trust only** (E2b public trust OWNER/open; the internal root is
-> installed on 9VH/84T). The page renders no pause/approval/takeover/end control; page access
-> generates scoped, short-lived, revocable invites (text primary, QR optional; manual MCP
-> fallback). A page-policy change still revokes existing fleet tokens; policy responses say so
-> (`tokens_revoked`, `revokes_fleet_tokens`, `warning`) — re-issue tokens after a policy change.
-> Hub and 9VH/84T on 2.2.18 (`previous=2.2.17`); rollback `2.2.17`; evidence `/home/zss/lf-evidence/2.2.18-release/`;
-> acceptance unchanged (accepted canary, PARTIAL / WAIVED; `R-3` 2026-12-20 NOT RUN; 2.2.18 rerun
-> PASS (14/14 checks; standard /api/group/audit fanout complete this run: rows=37, r3=20, task_rows=19, target=19, probe=16, gaps=0)).
+> **2026-12-29 update (current canary `v2.2.19`; rollback `2.2.18`, with 2.2.17/2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
+> also retained).** `v2.2.19` is a page-fix patch release on 2.2.18: no change to the AI door,
+> client contract, Task API, token format or protocol. The page adds the quiet task thread,
+> first-visit language following the browser (`zh` → 中文, else English; a manual 中/EN switch
+> persists), and `清除测试任务 (N)` / `Clear test tasks (N)` calling
+> `POST /api/local/operator/tasks/clear-tests {}` when ended release/acceptance test records
+> exist (ended test records only; running probes and real tasks, audit rows and transactions
+> stay; audited `operator.tasks_cleared`); `summrise-ops release-cleanup` now also clears those
+> ended test records and records `cleared_tests`. The one-button **连接 AI** access page (one
+> connection code + QR, one merged `已连接的 AI` list, `高级选项`) and the read-only `操作显示`
+> card in a running task (with its `放大` dialog) ship on the page; AI doors still require
+> `X-Summrise-Client-Id` + `X-Summrise-Client-Name` (optional `-Version`) and a running task
+> (`task.begin`, title required) before non-ambient work, and audit rows carry client identity
+> and `task_id`/`run_id`/`session_id`/`txn_id`. The hard contract stays **enforced**. E2a signing
+> is **internal trust only** (E2b public trust OWNER/open; the internal root is installed on
+> 9VH/84T). The page renders no pause/approval/takeover/end control; page access generates scoped,
+> short-lived, revocable invites (text primary, QR optional; manual MCP fallback). A page-policy
+> change still revokes existing fleet tokens; policy responses say so (`tokens_revoked`,
+> `revokes_fleet_tokens`, `warning`) — re-issue tokens after a policy change. Hub and 9VH/84T on
+> 2.2.19 (`previous=2.2.18`); rollback `2.2.18`; evidence `/home/zss/lf-evidence/2.2.19-release/`;
+> acceptance unchanged (accepted canary, PARTIAL / WAIVED; `R-3` 2026-12-20 NOT RUN; 2.2.19 rerun
+> PASS (14/14 checks; target-authoritative merge of 84T local audit after partial 1.5 s /api/group/audit fanout: rows=19, r3=19, task_rows=19, target=19, probe=0, gaps=0; standard fanout audit.json kept FAIL)).
 
-> **Prior updates (2026-12-28 and earlier; historical):** the 2.2.17 patch record is in
+> **Prior updates (2026-12-29 and earlier; historical):** the 2.2.18 page-fix record is in
+> [docs/history/2026-12-29-v2.2.18-release.md](history/2026-12-29-v2.2.18-release.md); the 2.2.17 patch record is in
 > [docs/history/2026-12-28-v2.2.17-release.md](history/2026-12-28-v2.2.17-release.md); the 2.2.16 single-release record is in
 > [docs/history/2026-12-27-v2.2.16-release.md](history/2026-12-27-v2.2.16-release.md); the 2.2.15
 > hardening record is in [docs/history/2026-12-27-v2.2.15-release.md](history/2026-12-27-v2.2.15-release.md); the 2.2.14 release record is in
@@ -27,7 +34,7 @@
 
 **Status: final client contract, shipped in the operator-directed `v2.2.1` canary; final code
 `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de` with tag `v2.2.1` (release
-`489217009`), and carried through 2.2.18.** The design home is
+`489217009`), and carried through 2.2.19.** The design home is
 [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (rewritten under operator decision
 D11; earlier annotations are superseded background). Decisions D1–D11 are in
 `/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/DECISIONS.md`; the historical closeout
@@ -38,9 +45,9 @@ acceptance rows are in
 shipped in the 2.2.1 canary, and the hostless migration/cutover (R-2/S5) was executed on
 2026-12-20: vm2 is a hostless hub (`role: node`) and group `Local` has 3/3 machines online. The
 2026-12-20 acceptance is signed **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on
-2026-12-20); 2.2.18 is the current release (the 2026-12-29 addendum records the 2.2.18 reruns,
-rollback drill and cleanup; the 2026-12-27 addendum records the re-scoped `R-3`/B1 entry and the
-hub rollback drill — none is a new sign-off). Current state:
+2026-12-20); 2.2.19 is the current release (the 2026-12-29 v2.2.19 addendum records the 2.2.19
+reruns, rollback drill and cleanup; the 2026-12-29 2.2.18 addendum and the 2026-12-27 addendum
+record the earlier closeouts — none is a new sign-off). Current state:
 [status document](design/2026-12-17-local-first-status.md), [RELEASE.md](RELEASE.md).
 
 There is no public MCP origin and no operator sign-in. An AI client on a Summrise machine talks to
@@ -99,7 +106,8 @@ Accept: application/json, text/event-stream
   descriptions and executable errors). Reconnect with `task.list` / `task.status` to recover a
   running task.
 - **`tools/list` is the advertised AI profile.** The core profile (38 tools) is advertised by
-  default; a credential switched to the **full** profile on the Access page also sees 19 management
+  default; a credential assigned the **full** profile (the per-credential profile switch; the
+  one-button **连接 AI** path uses the core default) also sees 19 management
   tools (57 advertised); the 7 operator-only/internal tools (`txn.*`, `browser.cast`,
   `plugins.add/remove/restart`) are never advertised. The token's `tools` allowlist filters the list too. `txn.*` is never advertised and is
   refused at call time on AI doors (§4). On `/mcp/all`, a multi-machine token's standard
@@ -256,7 +264,7 @@ The device registry declares built-in tools in **15 capability groups** (`task`,
   `terminal.create/write/read/resize/close/list/screen/goal`; `runs.exec/status/list/get`;
   `files.read/write/mkdir/list`; `memory.append/update/delete/search/list/export`;
   `state.get`, `host.facts`, `screen.capture`.
-- **Full profile (optional, per AI credential on the Access page):** adds 19 management tools —
+- **Full profile (optional, per AI credential via the profile switch; the one-button **连接 AI** path uses the core default):** adds 19 management tools —
   `forward.add/remove/list`; `monitor.add/remove/list/probe/status`;
   `plugins.list/inspect/logs`; `system.process_list/process_kill/net_test`;
   `journal.get/read/day`; `host.restart`; `browser.shutdown`.
@@ -416,11 +424,12 @@ cause `no_approval_surface`, creates no pending row and does not wait; a legacy 
   automatic
   defaults; a corrupt or unreadable file fails closed to the old five tools plus
   `browser_actions: "ask"` (never less asking).
-  The operator edits the default or a specific verified credential (`install`, `token:<record>`,
-  `principal:<id>`, `grant` — never `clientInfo`) on the Access page: ask tools, browser actions
-  `allow`/`ask`/`inherit`, revision CAS. Changes are audited `approval.policy.updated`; the AI
-  cannot change the policy; a corrupt policy falls back to built-in defaults (more asking, never
-  less).
+  The device-local policy (`GET|POST /api/local/approvals/policy`) sets the default or a specific
+  verified credential (`install`, `token:<record>`, `principal:<id>`, `grant` — never `clientInfo`):
+  ask tools, browser actions `allow`/`ask`/`inherit`, revision CAS. The 2.2.18 page has no
+  approval-policy editor (the product path has none; the page's 高级选项 only explains the
+  no-approval-card posture). Changes are audited `approval.policy.updated`; the AI cannot change
+  the policy; a corrupt policy falls back to built-in defaults (more asking, never less).
 - **Flow:** `/events` pushes `approval.requested`; an approval-capable local page (the pre-2.2.14
   UI, an API-driven operator or tests) shows the `等待确认` card with the tool, scrubbed argument
   summary, session and countdown, and the operator clicks `允许一次` or `拒绝`. **The 2.2.14+
@@ -527,23 +536,23 @@ remote Tasks read-only and cannot act on them.
 
 - **Install token** — local `/mcp` only; read from `<data>/token`; no `srm_…` token or grant is
   accepted at local `/mcp`.
-- **Fleet token (`srm_…`)** — the group credential, minted/revoked by a group admin in **接入与策略**
+- **Fleet token (`srm_…`)** — the group credential, minted/revoked by a group admin in **设置 → AI 接入**
   (or the group panel), scoped to an explicit non-empty list of group machines, a tool
   set, destructive consent and optional expiry. Shown once; stored only as a hash; the target
   verifies it from its merged group state on every call. Removing a machine tombstones tokens
   scoped to it; an admin removal or leave, a **policy change** or an explicit epoch bump advances
   the token epoch, and all old fleet tokens (including short-lived QR invite tokens) must be
   re-minted/re-onboarded. The policy response carries `tokens_revoked`/`revokes_fleet_tokens` and a
-  `warning` that says so. `last_used` is not tracked per call: Access says "Not tracked — see Activity", and
-  Activity rows can be searched by token name (`credential_name`) when the row was written after
+  `warning` that says so. `last_used` is not tracked per call; use Activity, whose rows can be
+  searched by token name (`credential_name`) when the row was written after
   2.2.12. **A token's `tools` list is a snapshot from its mint time.** A page-minted token without
   an explicit list gets the *current default*: the 57 advertised AI tools — the 64-tool registry
   except the seven operator-only/internal tools (`txn.begin`, `txn.commit`, `txn.abort`,
   `browser.cast`, `plugins.add`, `plugins.remove`, `plugins.restart`; the 2.2.12–2.2.14 default
   was 60 tools without the first four). When a
-  later release adds tools, older tokens keep their signed snapshot: they still work, and Access
-  shows the token's tool count against the current default plus `missing_tools`, `extra_tools`
-  and a stale-scope warning. Re-mint the token and update the client to pick up newer tools (for
+  later release adds tools, older tokens keep their signed snapshot: they still work, and the
+  credential API reports the token's tool count against the current default plus `missing_tools`,
+  `extra_tools` and a stale-scope warning. Re-mint the token and update the client to pick up newer tools (for
   example `task.*`); the backend never rewrites an existing token's scope. Tokens minted before
   2.2.12 had older snapshots (the two then used by AI clients — `work-dsh-mcp`, `local-dsh-mcp` —
   had 57 tools, missing `task.*` and `browser.click`/`browser.type` and carrying the four internal
@@ -688,7 +697,7 @@ hostless store is `<data>/group-audit.jsonl` with one rotated generation (`group
 
 Replace `<port>` with `<data>\device.port` and the bearer with the install token (on a Windows
 install, `<install>\data\token`; earlier releases used `C:\ProgramData\Summrise\token`). Keep the header out of the repository or have
-the deployment inject it from a secret. In 2.2.18, **设置 → AI 接入
+the deployment inject it from a secret. Since 2.2.18, **设置 → AI 接入
 → 连接 AI** calls `POST /api/local/connect` and produces one connection code: it copies the
 `summrise://connect?…` URI and the same facts in plain language (endpoint `/mcp`, install token,
 client id `dsh-local`, client name `DeepSeek Harness`, permission, expiry), and shows the same
@@ -703,14 +712,14 @@ For a joined group, the same client points at `http://127.0.0.1:<port>/mcp/all` 
 (`srm_…`), minted in **设置 → AI 接入 → 连接 AI** (or the group panel); every tool call names its
 target in `device` unless the token names exactly one machine. The target verifies the caller,
 token, epoch and scope directly. The same two identity headers apply to `/mcp/all`. A token's own
-`allow_destructive` and the group policy gate destructive tools. In 2.2.18 the
+`allow_destructive` and the group policy gate destructive tools. Since 2.2.18 the
 default **连接 AI** in a joined group mints one long-lived, this-machine-only, operating token
 (`allow_destructive: true`, no expiry); **高级选项 → 临时只读连接** mints one this-machine,
 core-tools, `allow_destructive: false` token with a 30-minute TTL. The page lists and
 revokes/rotates both the fleet connections and the local install credential in **已连接的 AI**;
 2.2.17 and earlier offered the required-name `接入别人` card with a fixed
 30-minute, this-machine, core-tools, non-destructive invite.
-The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.18;
+The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.19;
 the hostless cutover was executed on 2026-12-20 and the 2026-12-20 acceptance is signed **accepted
 canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
 
@@ -733,7 +742,7 @@ canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
   per task; observation 8 connections / 4 per task / 16 sessions, ≤2 fps, browser frame ≤512 KiB,
   terminal/run ≤16 KiB; task slots 20 (8 per holder), ended retention 64; internal
   `txn.*`/`browser.cast`/`plugins.add`/`remove`/`restart` hidden and refused at call time on AI doors.
-- **Implementation shipped in the 2.2.1 canary and carried through 2.2.18.** The final Task
+- **Implementation shipped in the 2.2.1 canary and carried through 2.2.19.** The final Task
   API, profiles, approvals, observation and page shipped in the 2.2.1 canary; the 2.2.1 closeout
   checklist is historical (local rows `PASS`/`PARTIAL`, `[R]` rows NOT RUN, overall PARTIAL / NOT
   RELEASABLE; the canary did not re-verify any row), and the 2026-12-20 acceptance is signed
@@ -814,7 +823,7 @@ the single-machine token rule). The full quickstart is in [`QUICKSTART.md`](QUIC
   2.2.0 host role and its private listener are rollback/history only and never hostless authority.
   Hostless targets refuse legacy console/root/subkey grants (`legacy_grant_refused`).
 - **The old Connect sheet, hub-entry token lists and five-destination console** are gone with that
-  page; the current page's Access/AI clients/tokens/policy/endpoints replace them.
+  page; the current page's 设置 → AI 接入 (connections, tokens, endpoints) and settings tabs replace them.
 - **No old-client compatibility.** No legacy `txn.*` -> Task aliases, no old-token control-plane
   bypass, no `session_required` / `approval_required` / `-32002` requirements on new AI flows.
 

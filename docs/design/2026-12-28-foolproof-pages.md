@@ -1,7 +1,7 @@
 # Foolproof pages (2026-12-28)
 
 Status: **operator-directed 2026-12-28; shipped in v2.2.18 (2026-12-29
-operator-feedback amendment in §5).** This
+operator-feedback amendment in §5); the 2026-12-29 v2.2.19 pass is §6.** This
 record covers the second pass over the local page's first-level information: the workbench's
 live view, onboarding, update/rollback, devices and groups, and the group-management panel. It
 supersedes the `展开实时画面` / desktop-workbench entry in
@@ -223,8 +223,9 @@ Local page (`device/console-page/web`), with the built `dist/index.html`:
   1600/980/760/390, the live panel at 390, and the terminal drawer.
 - **Real-device check:** rebuilt `summrise-device` from this tree and drove a temporary instance
   on a fresh data directory (`--port 18080`); see `/home/zss/lf-evidence/foolproof-pages-20261228/EVIDENCE.md`
-  for the 2026-12-29 pass (new page + Chinese drawer). The 2.2.18 release embeds this
-  build; the live canary page serves it.
+  for the 2026-12-29 pass (new page + Chinese drawer); the 2026-12-29 v2.2.19 pass is §6. The
+  2.2.18 release embedded the §5 build; the 2.2.19 release embeds the §6 build and the live
+  canary page serves it.
 - `scripts/build-web.sh --check` — passed at commit time over the committed page bundle.
 - `cargo test -p summrise-ops release_cleanup` — 5 passed (the cleanup probe rule is now
   version-agnostic); `cargo fmt --all --check`, `git diff --check`, and the static gates

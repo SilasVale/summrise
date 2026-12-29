@@ -4,30 +4,35 @@ The current engineering map: what runs, what owns what, and where it lives. It d
 local-first page, the approved hostless group architecture (2026-12-18), the hostless node the
 hub runs (cutover executed 2026-12-20), and the final UI/MCP code shipped from the
 operator-directed `v2.2.1` canary (functional code `211a5973`, candidate HEAD `d4eef5d6`) and
-carried through `v2.2.14` into the current **`v2.2.18` page-fix patch** (on 2.2.17). Acceptance is
-**accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20; the 2026-12-27, 2026-12-28 and
-2026-12-29 addenda record the re-scoped `R-3`/B1 entry, the rollback drills and the 2.2.18 reruns,
-none a new sign-off).
+carried through `v2.2.14` into the current **`v2.2.19` page-fix patch** (on 2.2.18). Acceptance is
+**accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20; the 2026-12-27 and 2026-12-28
+addenda plus the 2026-12-29 2.2.18 and 2.2.19 addenda record the re-scoped `R-3`/B1 entry, the
+rollback drills and the 2.2.19 reruns, none a new sign-off).
 
-> **2026-12-29 current release update (v2.2.18 page-fix patch on 2.2.17).** The hostless cutover
+> **2026-12-29 current release update (v2.2.19 page-fix patch on 2.2.18).** The hostless cutover
 > was executed on 2026-12-20: vm2 runs the hostless hub (`role: node`), group `Local` is 3/3
 > online, and the own MCP paths are `/mcp/all` (57-tool advertised AI surface per machine: 38 core
 > + 19 full; 7 operator-only/internal in the 64-tool registry) and `/api/group/mcp` (page hop).
-> `v2.2.18` is the current canary (`54f73663`, release `501711942`) on hub/9VH/84T; rollback is
-> `2.2.17`. The page is the one-task/settings surface: 工作台 / 设置 (tabs AI 接入, 更新, 设备与
-> 群组, 高级), the task-thread record with the read-only `操作显示` card and `本机工具` drawer,
-> and the 2.2.14 desktop workbench only as 高级 → 旧版桌面视图（调试）; it renders no
-> pause/approval/takeover/end control and no CUA. 2.2.18 ships the 2026-12-28 foolproof-pages pass
+> `v2.2.19` is the current canary (`82a0b3d2`, release `501955463`) on hub/9VH/84T;
+> rollback is `2.2.18`. The page is the one-task/settings surface: 工作台 / 设置 (tabs AI 接入,
+> 更新, 设备与群组, 高级), the task-thread record with the read-only `操作显示` card and
+> `本机工具` drawer, and the 2.2.14 desktop workbench only as 高级 → 旧版桌面视图（调试）; it
+> renders no pause/approval/takeover/end control and no CUA. 2.2.18 shipped the foolproof pages
 > and the 2026-12-29 operator-feedback pass (in-task live card + `放大` dialog, Chinese `本机工具`,
-> plain-Chinese refusals, same-version rollback state, 390 debug-view overflow fix) with no
-> AI-door, protocol, topology, group-state or token-format change; the 2.2.17 and 2.2.16 rules
-> stand (AI hard contract, `approval_ui=0`, operator-only plugin mutations, F3 probe fix, E2a
-> internal trust only). R-3 2.2.18 rerun PASS (14/14 checks; the standard `/api/group/audit`
-> fanout was complete this run); the device rollback drill and cleanup are recorded. Acceptance
-> remains **accepted canary, PARTIAL / WAIVED** (signed 2026-12-20, unchanged) — see
-> `docs/RELEASE.md`, the 2026-12-29 addendum and the 2026-12-27/2026-12-28 addenda. Statements
-> below that call an earlier canary current, or describe the pre-2.2.18 page, are earlier records;
-> the historical release blocks are in `docs/history/`.
+> plain-Chinese refusals, same-version rollback state, 390 debug-view overflow fix). 2.2.19 quiets
+> the task thread (no `· 只读` suffix or `只读记录` footer, lifecycle calls not shown as activity
+> rows, `runs.exec` args not repeated, clickable other-running indicator, `.dh-thread` 1080 px),
+> follows the browser language on first visit (`zh` → 中文, else English; a stored manual 中/EN
+> wins), and adds `清除测试任务 (N)` + `POST /api/local/operator/tasks/clear-tests {}` for
+> ended test records (audited `operator.tasks_cleared`), with `summrise-ops release-cleanup`
+> clearing ended test records too; protocol, topology, group state, data layout and token format
+> are unchanged. The 2.2.18/2.2.17/2.2.16 rules stand (AI hard contract, `approval_ui=0`,
+> operator-only plugin mutations, F3 probe fix, E2a internal trust only). R-3 2.2.19 rerun: PASS (14/14 checks; target-authoritative merge of 84T local audit after partial 1.5 s /api/group/audit fanout: rows=19, r3=19, task_rows=19, target=19, probe=0, gaps=0; standard fanout audit.json kept FAIL);
+> the device rollback drill and cleanup are recorded. Acceptance remains **accepted canary,
+> PARTIAL / WAIVED** (signed 2026-12-20, unchanged) — see `docs/RELEASE.md`, the 2026-12-29
+> v2.2.19 addendum and the earlier addenda. Statements below that call an earlier canary current,
+> or describe the pre-2.2.18 page, are earlier records; the historical release blocks are in
+> `docs/history/`.
 
 **Shipped in the 2.2.1 canary:** local source-driven observation (`b92ee814`), group
 `observe.follow` stream + caller bridge + remote task discovery (`4f9ce13d`), run attribution as
@@ -135,12 +140,14 @@ hub origin to prefer. That page is the whole operator UI:
   target-local-page only; group pages observe remote Tasks read-only. `txn` never appears on the
   page.
 
-**Where it stands (2026-12-29, after the 2.2.18 page-fix patch).** `v2.2.18` (source `54f73663`,
-release `501711942`, rollback `2.2.17`) is the current canary on hub/9VH/84T. It ships the
+**Where it stands (2026-12-29, after the 2.2.19 page-fix patch).** `v2.2.19` (source `82a0b3d2`,
+release `501955463`, rollback `2.2.18`) is the current canary on hub/9VH/84T. It ships the
 one-task/settings page (工作台 / 设置; 设置 tabs AI 接入 / 更新 / 设备与群组 / 高级), the in-task
 read-only `操作显示` card with its `放大` dialog, the Chinese `本机工具` drawer, plain-Chinese
-activity refusals and the same-version rollback state; the 2.2.14 read-only desktop workbench is
-only the 高级 debug view. Break-glass stop/resume lives outside the page (tray/menu +
+activity refusals and the same-version rollback state; the 2.2.19 pass adds the quiet task thread,
+browser-language default on first visit and `清除测试任务 (N)` with
+`POST /api/local/operator/tasks/clear-tests {}`; the 2.2.14 read-only desktop workbench is only
+the 高级 debug view. Break-glass stop/resume lives outside the page (tray/menu +
 `scripts/operator-stop`), approval honesty (`approval_ui=0`) and operator-only plugin mutations
 stand from 2.2.15, and the AI hard contract / E2a internal signing from 2.2.16. The hostless
 cutover was executed on 2026-12-20 (vm2 `role: node`, group `Local` 3/3); functional code
@@ -149,7 +156,7 @@ real-browser gate (`device/console-page/web/scripts/gate-local.mjs`, wired as `n
 into CI's `console-web` job) covers 8 fixture legs since 2026-12-28 (the 2.2.14/2.2.15 releases had
 7); real-process `group_e2e` covers the group path. The 2026-12-20 acceptance is **accepted
 canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20); the 2026-12-27/28/29 addenda record the
-re-scoped `R-3`/B1 entry, the hub and device rollback drills and the 2.2.18 R-3 rerun without a new
+re-scoped `R-3`/B1 entry, the hub and device rollback drills and the 2.2.19 R-3 rerun without a new
 sign-off. Release truth: `docs/RELEASE.md`; prior records: `docs/history/`.
 
 
@@ -226,7 +233,7 @@ and export facts are in [`OPERATIONS.md`](OPERATIONS.md).
 
 ## The group (hostless)
 
-**Status (2026-12-29, after the v2.2.18 release).** The hostless group base (Slices 1–5 plus
+**Status (2026-12-29, after the v2.2.19 release).** The hostless group base (Slices 1–5 plus
 M1–M8/O8/O9/O10) merged into `main` at `5ef77ce9` and shipped in the operator-directed 2.2.1
 canary; the hostless migration/cutover (R-2/S5) was **executed on 2026-12-20** (vm2 runs the
 hostless hub with `role: node`, group `Local` 3/3; the legacy 2.2.0 host role is not in use). The
@@ -237,7 +244,7 @@ remote Tasks read-only (`observe.follow` → page SSE), and no group/mesh route 
 2.2.15 adds break-glass stop/resume outside the workbench, approval honesty (`approval_ui=0`) and
 operator-only plugin mutations. Acceptance is **accepted canary, PARTIAL / WAIVED** (signed
 2026-12-20; `R-3` NOT RUN on 2026-12-20; the 2026-12-27, 2026-12-28 and 2026-12-29 addenda
-record the re-scoped `R-3`/B1 entry, the hub and device rollback drills and the 2.2.18 reruns,
+record the re-scoped `R-3`/B1 entry, the hub and device rollback drills and the 2.2.19 reruns,
 none a new sign-off). The sections below describe the landed
 group base.
 
@@ -299,7 +306,7 @@ transport workarounds.
   `403 admin_required`); minting requires explicit `device_ids` and refuses an empty selection
   (`explicit_scope_required`), never auto-filling the fleet. Removing a member tombstones scoped
   tokens; an admin removal/leave, policy change or recovery bumps the epoch and invalidates all old
-  tokens. `last_used` is not replicated per call: Access says "Not tracked — see Activity".
+  tokens. `last_used` is not replicated per call (not tracked; see Activity).
 - **Direct page and AI calls.** `POST /api/group/mcp` is the page's remote door: the local page
   sends only `{device_id, request}`; its device resolves the target in local canonical state,
   signs a short-lived **page caller grant** bound to group, caller, target, epoch and nonce and to
@@ -361,7 +368,7 @@ these boundaries; do not carry them into hostless copy or behavior.
 ## MCP doors
 
 The final direction (code `211a5973`, candidate HEAD `d4eef5d6`, shipped from the 2.2.1 canary,
-current in 2.2.18; hostless cutover executed 2026-12-20; acceptance accepted canary, PARTIAL /
+current in 2.2.19; hostless cutover executed 2026-12-20; acceptance accepted canary, PARTIAL /
 WAIVED) makes events and
 connections first-class: Task API first, `txn` never visible to AI or page, one Task language, no
 old-client compatibility. The door map is [`mcp-endpoint.md`](mcp-endpoint.md); the client
@@ -413,13 +420,13 @@ trust-root rules above remain the mesh contract. The mesh client-dial fix (`conn
 ## Release and brand
 
 - **Version:** the 2.1.0 draft (`486080015`) and tag `v2.1.0` are held and obsolete (never
-  published; do not reuse). **`v2.2.18`** is the current published canary (page-fix patch on
-  2.2.17; source `54f73663`, release `501711942`) on the hub, 9VH and 84T; the hostless group base
+  published; do not reuse). **`v2.2.19`** is the current published canary (page-fix patch on
+  2.2.18; source `82a0b3d2`, release `501955463`) on the hub, 9VH and 84T; the hostless group base
   (`5ef77ce9`) and final UI/MCP code (`211a5973`, candidate HEAD `d4eef5d6`) shipped from the
   operator-directed 2.2.1 canary, and the hostless migration/cutover (R-2/S5) was executed on
   2026-12-20. Acceptance is **accepted canary, PARTIAL / WAIVED** (signed 2026-12-20; `R-3` NOT
   RUN on 2026-12-20); the 2026-12-27/28/29 addenda record the closeouts, the re-scoped `R-3`/B1
-  entry, the hub and device rollback drills and the 2.2.18 rerun. Rollback is 2.2.17 (2.2.16 and
+  entry, the hub and device rollback drills and the 2.2.19 rerun. Rollback is 2.2.18 (2.2.17 and
   older also retained; the 2.2.0 canary `b4bf79e1` remains history). See
   [`RELEASE.md`](RELEASE.md) for release truth and tooling state.
 - **Brand:** one light mark — white rounded tile `#FFFFFF`, ink border and squared S `#121214`,
@@ -477,9 +484,9 @@ docs/              current truth + design records + index; see docs/README.md
 - [`design/2026-12-17-local-first-group-architecture.md`](design/2026-12-17-local-first-group-architecture.md) — local-first principles; fixed-host parts superseded by the 2026-12-18 design and page/visual shape amended by the final design.
 - [`design/2026-12-17-local-first-acceptance.md`](design/2026-12-17-local-first-acceptance.md) — the 2.2.0 acceptance checklist (historical); host-shaped rows are superseded by the hostless acceptance record and the 2026-12-20 accepted-canary record (the hostless cutover was executed that day).
 - [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) — final UI/MCP design (D11 rewrite); [`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md) — closeout final acceptance (local `PASS`/`PARTIAL`, `[R]` rows NOT RUN; overall PARTIAL / NOT RELEASABLE).
-- [`design/2026-12-17-local-first-status.md`](design/2026-12-17-local-first-status.md) — landed / retired / open / next, with the 2.2.18 release block.
+- [`design/2026-12-17-local-first-status.md`](design/2026-12-17-local-first-status.md) — landed / retired / open / next, with the 2.2.19 release block.
 - [`OPERATIONS.md`](OPERATIONS.md) — build, test, install, update, onboarding, audit, group and anchor custody, release records.
-- [`RELEASE.md`](RELEASE.md) — current release status: the 2.2.18 page-fix patch release, rollback assets, 2.2.0 history, 2.1.0 held/obsolete, tooling state.
+- [`RELEASE.md`](RELEASE.md) — current release status: the 2.2.19 page-fix patch release, rollback assets, 2.2.0 history, 2.1.0 held/obsolete, tooling state.
 - [`CONNECT-MCP.md`](CONNECT-MCP.md) and [`mcp-endpoint.md`](mcp-endpoint.md) — MCP client contract and door map.
 - [`PROTOCOL-REFERENCE.md`](PROTOCOL-REFERENCE.md) — versioned wire shapes; [`MAINTENANCE.md`](MAINTENANCE.md) — build-host maintenance; [`operations/`](operations/) — device browser and gate-memory runbooks.
 - [`../device/README.md`](../device/README.md) — the device runtime map, supervision, local page, group client, updates, keys and custody.

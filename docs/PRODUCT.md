@@ -10,7 +10,7 @@
 > and hostless group rules remain. The navigation shape is amended by
 > [design/2026-12-21-navigation-redesign.md](design/2026-12-21-navigation-redesign.md).
 >
-> **Current page shape (2.2.18 one-task page; one-button AI access and foolproof pages shipped in 2.2.18):** the rail is
+> **Current page shape (2.2.19 one-task page; one-button AI access and foolproof pages shipped in 2.2.18; the quiet task thread, browser-language default and clear-test-tasks pass added in 2.2.19):** the rail is
 > **工作台** / **设置**; 设置 has tabs **AI 接入**, **更新**, **设备与群组** and **高级**
 > ([design/2026-12-28-one-task-one-thread.md](design/2026-12-28-one-task-one-thread.md),
 > [design/2026-12-28-foolproof-pages.md](design/2026-12-28-foolproof-pages.md)). The
@@ -22,39 +22,57 @@
 > facts fold behind explicit details. A running task carries the read-only `操作显示` card in
 > its thread (what the AI is doing now, the current step, an honest live/paused/disconnected
 > badge, the newest real browser/terminal/run frame, and one `放大` view with
-> `画面/终端/命令` tabs); it adds no pause/approval/end control. The 2.2.14 desktop workbench
+> `画面/终端/命令` tabs); it adds no pause/approval/end control. Since 2.2.19 the task thread is
+> quiet (no `· 只读` suffix or `只读记录` footer, no bookkeeping activity rows, `runs.exec` args
+> not repeated), first-visit language follows the browser (`zh` → 中文, else English; a stored
+> manual 中/EN wins), and Tasks offers `清除测试任务 (N)` for ended release/acceptance test
+> records via `POST /api/local/operator/tasks/clear-tests {}`. The 2.2.14 desktop workbench
 > (formerly reached from the home live-view overlay) is no longer on the first level: that view
 > remains only under 高级 → 旧版桌面视图（调试）. Earlier paragraphs in this file that describe the 2.2.8
 > four-destination rail, 本机/群组/接入与策略 as inline pages, the old approval/policy cards or
 > the 2.2.14 workbench as the primary workbench describe earlier surfaces and are not the
 > current page.
 >
-> **2026-12-29 v2.2.18 page-fix patch update — the foolproof page and its in-task live card ship.**
-> `v2.2.18` is a patch release on 2.2.17 with **no protocol, topology, group-state, data-layout or
-> token-format change**. It ships the 2026-12-28 foolproof-pages pass and the 2026-12-29
-> operator-feedback pass: one task-thread workbench; a read-only `操作显示` card inside a running
-> task (what the AI is doing now, the current plan step, an honest `实时`/`已暂停`/`已断开`/
-> `正在重连`/`正在连接`/`暂不可用`/`已结束`/`等待中` badge, the newest real browser or
-> terminal/run frame, and one `放大` dialog with `画面/终端/命令` tabs that closes on Esc/backdrop
-> and returns focus) with no pause/approval/takeover/end control; a Chinese `本机工具` drawer
-> (`终端/文件/运行/屏幕`) with the English default unchanged; plain-Chinese activity refusals
-> with no raw codes; the same-version rollback state (no restore); group member/info copy and the
-> 390 legacy debug-view overflow fix. The 2.2.14 desktop workbench stays only under 高级 →
-> 旧版桌面视图（调试）; `approval_ui=0` stays, and the page renders no human controls.
-> **Release:** `v2.2.18` — source `main` `54f73663a28a1c3c5153c234792cd850761c76bf`, release `501711942`, 22 assets, E2a
+> **2026-12-29 v2.2.19 page-fix patch update — the task thread goes quiet, language follows the browser, test tasks clear.**
+> `v2.2.19` is a patch release on 2.2.18 with **no protocol, topology, group-state, data-layout or
+> token-format change**. It ships the 2026-12-29 operator-feedback pass: the task thread drops the
+> `· 只读` eyebrow suffix and the `只读记录` footer (one read-only explanation stays; a remote
+> machine keeps its stronger remote note); `task.begin`/`task.update`/`task.status`/`task.end`/
+> `task.list` no longer render as activity rows and a `runs.exec` row shows its command once in
+> `Run <command>` (no repeated `command=…` arg); the other-running indicator is a clickable button
+> that selects another running task, and the topbar says `1 个任务运行中` / `1 task running` when
+> exactly one task is running and it is not the selected one (keeping `AI 正在操作` / `AI is working`
+> when the selected task is running); `.dh-thread` max-width moves 900 → 1080 px. On first visit
+> without a stored `summrise.locale` the page follows the browser (`zh` → 中文, else English); a
+> manual 中/EN still persists and wins; this affects the local page chrome only. The Tasks column
+> offers `清除测试任务 (N)` / `Clear test tasks (N)` when N ended release/acceptance test records
+> exist: it calls `POST /api/local/operator/tasks/clear-tests {}` (loopback + same-origin, empty
+> object only), removes only ended `origin=api` test tasks (client `Summrise Release Probe…`, title
+> `Release…` or `R-3 … probe`), keeps running probes and real/operator tasks, keeps audit rows and
+> transactions, audits `operator.tasks_cleared` (`count`, `task_ids`, `kept_running`), and updates
+> the page immediately. `summrise-ops release-cleanup` calls that route after ending matching
+> running probes, matches R-3 probes + probe clients + `Release…` titles, records `cleared_tests`,
+> and requires the clear to succeed for `ok`; the 2.2.19 release cleanup also clears the hub's
+> ended test tasks (vm2 loopback) after verification. The 2.2.18 page-fix features (in-task
+> read-only `操作显示` card with `放大` dialog, Chinese `本机工具` drawer, plain-Chinese activity
+> refusals, same-version rollback state, 390 legacy debug-view overflow fix) and the 2.2.17/2.2.16
+> rules stand; `approval_ui=0` stays and the page renders no human controls.
+> **Release:** `v2.2.19` — source `main` `82a0b3d2a7a949cdd0d205c0776fc2f4d1f58bd0`, release `501955463`, 22 assets, E2a
 > internal-trust signed only (E2b public trust, B4 external pilot, E1 landing deploy, E3 macOS
-> and E4 cadence remain OWNER/open); rollback **`2.2.17`**; hub + 9VH/84T on 2.2.18,
-> group `Local` 3/3 (oracle target `100.85.163.159:51698` -> `100.85.163.159:44810`); backup `/var/backups/summrise-pre-2.2.18-20261229T012950Z`;
-> cleanup `9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; page 200 and panel 2.2.18; receiver stopped and probe token revoked; no MCP target call after cleanup`; live verify `LIVE_VERIFY PASS (hub 2.2.18 role node; hard contract; A1/A2/A3; 9VH/84T page+C2+CP936+A4+A1; D2 summary; group 3/3; policy member_page_destructive=false)`; D2 `D2 both PASS (9VH 19.4 s / 59 product-browser calls; 84T 26.6 s / 59 calls; screenshots, in-task live card, legacy overlay from 高级, no console errors)`; device rollback
-> `9VH and 84T PASS: official page rollback 2.2.18 -> 2.2.17 then roll-forward with the verified 2.2.18 Setup (9VH 40.7 s, 84T 81.3 s); data/ACL/keys preserved, E2a verified; 84T re-run once after the startup auto-update race (see EVIDENCE)`; R-3 2.2.18 rerun `PASS (14/14 checks; standard /api/group/audit fanout complete this run: rows=37, r3=20, task_rows=19, target=19, probe=16, gaps=0)`; evidence `/home/zss/lf-evidence/2.2.18-release/`; release truth
+> and E4 cadence remain OWNER/open); rollback **`2.2.18`**; hub + 9VH/84T on 2.2.19,
+> group `Local` 3/3 (oracle target `100.85.163.159:44810` -> `100.85.163.159:38732`); backup `/var/backups/summrise-pre-2.2.19-20261229T062355Z`;
+> cleanup `9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; clear-tests route cleared 9VH 9 / 84T 64 ended test records, kept_running=0, tasks_after total=0; hub loopback clear-tests cleared 6, kept_running=0, total=0; page 200 and panel 2.2.19; receiver stopped and probe token revoked; no MCP target call after cleanup`; live verify `LIVE_VERIFY PASS (hub 2.2.19 role node; hard contract; A1/A2/A3; 9VH/84T page+C2+CP936+A4+A1; D2 summary; group 3/3; policy member_page_destructive=false)`; D2 `D2 both PASS (9VH 19.23 s / 62 product-browser calls; 84T 30.0 s / 62 calls; screenshots, quiet thread, browser-default language, clear-test-tasks conditional, legacy overlay from 高级, no console errors)`; device rollback
+> `9VH and 84T PASS: official page rollback 2.2.19 -> 2.2.18 then roll-forward with the verified 2.2.19 Setup (9VH 45.9 s, 84T 81.3 s); data/ACL/keys preserved, E2a verified; 84T rollback POST transport timeout recovered (wait_version confirmed 2.2.18), see EVIDENCE`; R-3 2.2.19 rerun `PASS (14/14 checks; target-authoritative merge of 84T local audit after partial 1.5 s /api/group/audit fanout: rows=19, r3=19, task_rows=19, target=19, probe=0, gaps=0; standard fanout audit.json kept FAIL)`; evidence `/home/zss/lf-evidence/2.2.19-release/`; release truth
 > [RELEASE.md](RELEASE.md). Acceptance remains as signed on 2026-12-20: **accepted canary,
 > PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20; the signed 2026-12-20 R-3 row stays NOT RUN);
-> the [2026-12-29 addendum](design/2026-12-29-acceptance-addendum.md) records the 2.2.18 facts
-> and is not a new sign-off. See [docs/RELEASE.md](RELEASE.md) and the 2026-12-29 addendum.
+> the [2026-12-29 v2.2.19 addendum](design/2026-12-29-acceptance-addendum-v2.2.19.md) records the
+> 2.2.19 facts and is not a new sign-off. See [docs/RELEASE.md](RELEASE.md) and the 2026-12-29
+> v2.2.19 addendum.
 
-Prior release updates and prior-state records (2.2.17 and earlier) are kept in
+Prior release updates and prior-state records (2.2.18 and earlier) are kept in
 [docs/history/README.md](history/README.md); the 2026-12-21 navigation redesign, the 2026-12-28 foolproof-pages
-record and the 2026-12-26 read-only desktop workbench remain the design notes.
+record (with the 2026-12-29 operator-feedback passes in §5 and §6) and the 2026-12-26 read-only
+desktop workbench remain the design notes.
 
 ## One sentence
 
@@ -151,14 +169,14 @@ token (`srm_…`) is the group credential verified by the target on every call. 
 `Ask` or the target's approval policy creates a **pending approval on the target machine** without
 executing; the backend waits for a one-time decision within a bounded wait. There is no
 always-allow or remembered approval, no AI self-approval, and no approval on a group peer's page
-for another machine's Call. The 2.2.14+ workbench renders no per-call confirmation: Access lists
-pending records and their history for information, and the supported configuration is the
-automated default (`ask_tools` empty) so no call asks. Under 2.2.15 A2 the page declares
-`approval_ui=0`; a non-empty `ask_tools` or `browser_actions=ask` with only that page connected
-fails fast with `approval_unavailable` instead of parking, and the Access page warns; a legacy
-approval-capable `/events` viewer keeps the pending/allow/deny flow. Token minting does not decide per-call
-approval; the record shows every call, decision and handover. Group token metadata does not track
-per-call use: Access says "Not tracked — see Activity".
+for another machine's Call. The 2.2.14+ workbench and the 2.2.18+ page render no per-call
+confirmation and expose no approval-policy editor; the supported configuration is the automated
+default (`ask_tools` empty) so no call asks. Under 2.2.15 A2 the page declares `approval_ui=0`; a
+non-empty `ask_tools` or `browser_actions=ask` with only that page connected fails fast with
+`approval_unavailable` instead of parking (the page's 高级选项 explains this posture); a legacy
+approval-capable `/events` viewer keeps the pending/allow/deny flow. Token minting does not decide
+per-call approval; the record shows every call, decision and handover. Group token metadata does
+not track per-call use; Activity is the record of calls.
 
 ## The pillars
 
@@ -247,7 +265,7 @@ the page shape is:
   the automated policy default (`ask_tools` empty, browser actions allow); under 2.2.15 A2 a
   policy that still lists `ask_tools` fails fast with `approval_unavailable` when only the
   read-only workbench is connected (a legacy approval-capable viewer keeps the pending/allow/deny
-  flow), and the Access page warns (design record:
+  flow), and the page's 高级选项 explains this posture (design record:
   `docs/design/2026-12-26-desktop-workbench.md`). Break-glass stop/resume is outside the
   workbench: the desktop tray/menu **Stop AI Work** / **Resume AI Work** and
   `scripts/operator-stop` call the local operator API. The
@@ -617,21 +635,23 @@ public listener.
 - `docs/design/2026-12-17-local-first-group-architecture.md` — the local-first principles; its
   fixed-host parts are superseded by the 2026-12-18 design and its page/visual shape is amended by
   the final design.
-- `docs/design/2026-12-17-local-first-status.md` — the living handoff: the 2.2.18 release
-  block, what is landed, open defects and known limits; its 2.2.17-and-earlier prior blocks are
+- `docs/design/2026-12-17-local-first-status.md` — the living handoff: the 2.2.19 release
+  block, what is landed, open defects and known limits; its 2.2.18-and-earlier prior blocks are
   retained history.
 - `docs/CONNECT-MCP.md`, `docs/ARCHITECTURE.md`, `docs/mcp-endpoint.md`, `docs/QUICKSTART.md` —
   client contract, engineering map, door map and first-run guide.
-- `docs/RELEASE.md` — release truth: the 2.2.18 page-fix patch canary (current), the rollback assets
-  and the acceptance boundary. Prior release records (2.2.17 and earlier) are in
-  [docs/history/README.md](history/README.md), with the 2.2.17 record in
-  [docs/history/2026-12-28-v2.2.17-release.md](history/2026-12-28-v2.2.17-release.md).
+- `docs/RELEASE.md` — release truth: the 2.2.19 page-fix patch canary (current), the rollback assets
+  and the acceptance boundary. Prior release records (2.2.18 and earlier) are in
+  [docs/history/README.md](history/README.md), with the 2.2.18 record in
+  [docs/history/2026-12-29-v2.2.18-release.md](history/2026-12-29-v2.2.18-release.md).
 - `docs/design/2026-12-27-hardening-plan.md` — the 2026-12-27 hardening plan (Phase 1 delivered
-  in 2.2.15; Phase 2 open; not an acceptance record), and the acceptance addenda filled at the
-  2.2.15, 2.2.17 and 2.2.18 closeouts:
+  in 2.2.15; Phase 2 delivered in 2.2.16; Phase 3 started in 2.2.17; 2.2.18 and 2.2.19 are
+  page-fix patches; not an acceptance record), and the acceptance addenda filled at the 2.2.15,
+  2.2.17, 2.2.18 and 2.2.19 closeouts:
   [design/2026-12-27-acceptance-addendum.md](design/2026-12-27-acceptance-addendum.md),
   [design/2026-12-28-acceptance-addendum.md](design/2026-12-28-acceptance-addendum.md),
-  [design/2026-12-29-acceptance-addendum.md](design/2026-12-29-acceptance-addendum.md).
+  [design/2026-12-29-acceptance-addendum.md](design/2026-12-29-acceptance-addendum.md),
+  [design/2026-12-29-acceptance-addendum-v2.2.19.md](design/2026-12-29-acceptance-addendum-v2.2.19.md).
 - `docs/PILOT.md` — the external pilot kit (OWNER B4) and its metrics; `tools/release/README.md`
   — the reusable release/current-state and evidence-retention helpers.
 - `device/console-page/web/src/local/localRoutes.test.ts`, `device/console-page/web/src/local/LocalApp.test.tsx`

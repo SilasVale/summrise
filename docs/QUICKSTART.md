@@ -6,15 +6,18 @@ long forms are [`CONNECT-MCP.md`](CONNECT-MCP.md) (client contract, Task API, to
 [`PLUGINS.md`](PLUGINS.md) (plugin contract). The product statement is [`PRODUCT.md`](PRODUCT.md);
 the final design is [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md).
 
-> **2026-12-29 update (current canary `v2.2.18`).** `v2.2.18` is a page-fix patch release on 2.2.17
-> — no protocol, topology, group-state or token-format change. It ships the foolproof page and
-> the 2026-12-29 operator-feedback pass: one task-thread workbench, a read-only `操作显示` card
-> inside a running task (with its `放大` dialog), a Chinese `本机工具` drawer, plain-Chinese
-> activity refusals, a same-version rollback state and the 390 legacy debug-view overflow fix.
-> The 2.2.17 fixes, the 2.2.16 AI client hard contract (headers + `task.begin`, enforced), page
-> access invites and E2a internal-trust signing stand (E2b public trust OWNER/open; SmartScreen
-> may still warn). Rollback target **2.2.17** (also retained: 2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4);
-> see [RELEASE.md](RELEASE.md) and the 2026-12-29 acceptance addendum.
+> **2026-12-29 update (current canary `v2.2.19`).** `v2.2.19` is a page-fix patch release on
+> 2.2.18 — no protocol, topology, group-state or token-format change. It ships the 2026-12-29
+> operator-feedback pass: a quiet task thread (no `· 只读` suffix or `只读记录` footer, lifecycle
+> calls not shown as activity rows, `runs.exec` args not repeated, clickable other-running
+> indicator, wider thread), first-visit language following the browser (`zh` → 中文, else English;
+> a stored manual 中/EN wins), and `清除测试任务 (N)` calling
+> `POST /api/local/operator/tasks/clear-tests {}` for ended test records (`summrise-ops
+> release-cleanup` clears ended test records too). The 2.2.18 page-fix features, the 2.2.17 fixes,
+> the 2.2.16 AI client hard contract (headers + `task.begin`, enforced), page access invites and
+> E2a internal-trust signing stand (E2b public trust OWNER/open; SmartScreen may still warn).
+> Rollback target **`2.2.18`** (also retained: 2.2.17/2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4); see
+> [RELEASE.md](RELEASE.md) and the 2026-12-29 v2.2.19 acceptance addendum.
 
 ## 1. Install
 
@@ -27,10 +30,10 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 
 The version to install is what the release pointer reports; do not treat a version pinned in these
 docs as current — read the configured release source and [`RELEASE.md`](RELEASE.md) first. The
-2.1.0 draft/tag is held and obsolete; the published release is the 2.2.18 page-fix patch canary.
+2.1.0 draft/tag is held and obsolete; the published release is the 2.2.19 page-fix patch canary.
 The hostless cutover was executed on 2026-12-20, and the 2026-12-20 acceptance is **accepted
 canary, PARTIAL / WAIVED** (`R-3` NOT RUN); see [`RELEASE.md`](RELEASE.md) and the 2026-12-29
-addendum.
+v2.2.19 addendum.
 
 The device's own page is loopback only and has no login — if you can read it, you are on the box.
 Published canary devices listen on `127.0.0.1:18090`; the compiled default **7737** and the old
@@ -107,35 +110,43 @@ Open Summrise (or `http://127.0.0.1:<port>/` on this machine). There is no sign-
 or session cookie: the page is served on loopback and guarded by the loopback/same-origin gate, so
 if you can open it on the box, you are the operator.
 
-The page is one local page: one left rail, one topbar, and four labelled rail destinations —
-**AI 工作台**, **本机**, **群组** (only while joined) and **接入与策略**. **本机** (工具/机器),
-**群组** (总览/机器/活动) and **接入与策略** are inline pages. The **AI 工作台** is the 2.2.14
-read-only desktop workbench: a 320px operations sidebar, a main Run/Browser/Terminal window, a
-live strip of up to three other running tasks, an execution film, a task Dock, 窗口总览,
-follow/pin and honest failure/disconnect/idle states. It renders no pause/resume, approve/reject,
-approval cards, takeover/handback, end, cancel or retry control and no screen/mouse/keyboard input;
-the operator observes and switches views, and local Terminal/Files/Runs/Screen tools stay
-operator-driven. The page defaults to English with a 中/EN switch. Break-glass stop/resume is
-outside the workbench: the tray/menu **Stop AI Work** / **Resume AI Work** and
-`scripts/operator-stop`. The page declares `approval_ui=0`, so an `ask_tools` /
+The page is one local page: one left rail **工作台** / **设置**, one topbar; 设置 has tabs **AI 接入**,
+**更新**, **设备与群组** and **高级**. The **工作台** is the one-task page's task-thread record:
+the read-only `操作显示` card inside a running task (honest live/paused/disconnected badge, newest
+real frame, one `放大` dialog with 画面/终端/命令 tabs), the `本机工具` drawer, and the 2.2.14
+read-only desktop workbench only under 高级 → 旧版桌面视图（调试）. It renders no pause/resume,
+approve/reject, approval cards, takeover/handback, end, cancel or retry control and no
+screen/mouse/keyboard input; the operator observes and switches views, and local
+Terminal/Files/Runs/Screen tools stay operator-driven. Since 2.2.19 the task thread is quiet (no
+`· 只读` suffix or `只读记录` footer, no bookkeeping activity rows, `runs.exec` args not repeated),
+first-visit language follows the browser (`zh` → 中文, else English; a manual 中/EN switch
+persists), and Tasks offers `清除测试任务 (N)` when ended release/acceptance test records exist.
+Break-glass stop/resume is outside the page: the tray/menu **Stop AI Work** / **Resume AI Work**
+and `scripts/operator-stop`. The page declares `approval_ui=0`, so an `ask_tools` /
 `browser_actions=ask` policy fails fast with `approval_unavailable` while only this page is
 connected (a legacy approval-capable page keeps the flow).
 
 Onboarding is one card with three choices: **Use this machine only**, **Create a group**, and
-**Join a group**; while local there is no 群组 rail entry, and joining later is via the account
-menu's 群组面板 and onboarding. [`PRODUCT.md`](PRODUCT.md) owns the page shape and rules; the
+**Join a group**; while local there is no group panel entry, and joining later is via
+设置 → 设备与群组 (the group panel) and onboarding. [`PRODUCT.md`](PRODUCT.md) owns the page shape and rules; the
 navigation design record is
-[`design/2026-12-21-navigation-redesign.md`](design/2026-12-21-navigation-redesign.md) and the
+[`design/2026-12-21-navigation-redesign.md`](design/2026-12-21-navigation-redesign.md); the
+current page records are
+[`design/2026-12-28-foolproof-pages.md`](design/2026-12-28-foolproof-pages.md) and
+[`design/2026-12-28-ai-access-connect.md`](design/2026-12-28-ai-access-connect.md), and the
 2.2.14 workbench record is
 [`design/2026-12-26-desktop-workbench.md`](design/2026-12-26-desktop-workbench.md). The
-local-origin real-browser gate is `npm run gate:local` in `device/console-page/web` (7 legs in the
-2.2.14 and 2.2.15 releases).
+local-origin real-browser gate is `npm run gate:local` in `device/console-page/web` (8 legs since
+2026-12-28: local, home, states, layout, access, update, devices, en; the 2.2.14 and 2.2.15
+releases had 7).
 
 ## 4. Connect a client
 
-The page's **MCP access** card (avatar menu) and **接入与策略** show the endpoints, the
-install-token path, a copyable client configuration and the AI clients/policy/profile/token
-controls. The client contract is [`CONNECT-MCP.md`](CONNECT-MCP.md).
+The page's **设置 → AI 接入** tab shows the endpoints, the install-token path and the AI
+connections. Since 2.2.18 its first level is one zero-input **连接 AI** action (one connection
+code + QR), one merged **已连接的 AI** list with **断开**, and a closed **高级选项** holding the
+manual MCP facts, the 30-minute read-only connection and the approval/emergency-stop reference.
+The client contract is [`CONNECT-MCP.md`](CONNECT-MCP.md).
 
 1. **Local endpoint.** This machine's MCP URL is
    `http://127.0.0.1:<port>/mcp` with the install token from `<data>\token`:
@@ -159,13 +170,16 @@ controls. The client contract is [`CONNECT-MCP.md`](CONNECT-MCP.md).
    `txn` argument, no legacy compatibility. Call binding and auto ad-hoc tasks are in
    [`CONNECT-MCP.md`](CONNECT-MCP.md#task-api--the-way-new-clients-work).
 4. **Tokens.** Local `/mcp` uses the install-token file. Fleet tokens are minted and revoked in
-   **接入与策略** (or the group panel) by a group admin: an explicit non-empty list of group
-   machines, a tool set, destructive consent and optional expiry; the value is shown once and
-   stored only as a hash. `last_used` is not tracked per call: Access says "Not tracked — see
-   Activity". AI tokens are client credentials, never a way to sign in to the page or gain admin
-   rights.
+   **设置 → AI 接入** (or the group panel) by a group admin: in a joined group the default
+   **连接 AI** mints one long-lived, this-machine-only, operating token, **高级选项 → 临时只读连接**
+   mints a 30-minute this-machine read-only token, and **已连接的 AI → 断开** revokes a connection
+   (or rotates the local install token). Existing multi-machine fleet tokens still carry an
+   explicit non-empty machine list, a tool set, destructive consent and optional expiry; the
+   value is shown once (connection code) and stored only as a hash. `last_used` is not tracked
+   per call; use Activity to see calls. AI tokens are client credentials, never a
+   way to sign in to the page or gain admin rights.
 5. **Profiles.** By default an AI credential gets the lean **core** profile (38 tools); the
-   **full** profile (toggled per credential in Access) adds 19 management tools (57 advertised);
+   **full** profile (assigned per credential; the one-button **连接 AI** path uses the core default) adds 19 management tools (57 advertised);
    7 tools are operator-only/internal — `txn.*`, `browser.cast` and `plugins.add`/`remove`/
    `restart` — and are never advertised to AI. The AI full profile keeps `plugins.list`/`inspect`/
    `logs`; the page/legacy catalogue stays at 64 tools. Profiles filter `tools/list` only
@@ -225,8 +239,9 @@ curl -sS -X POST "$ENDPOINT" \
   no approval card and declares `approval_ui=0`: 2.2.15 A2 fails an Ask fast with
   `approval_unavailable` / cause `no_approval_surface` (no pending row, no 60 s wait) while only
   non-approval viewers are connected; a legacy approval-capable `/events` viewer keeps the flow.
-  The Access page warns when `ask_tools` / `browser_actions=ask` is set. The operator can adjust
-  the policy per verified credential on the Access page.
+  The page's 高级选项 explains the no-approval-card posture (a call that needs confirmation does
+  not run and does not wait). The policy itself is device-local (`GET|POST
+  /api/local/approvals/policy`); the 2.2.18 page has no policy editor.
 - Task `status` is `running` (with optional `paused` / `ai_detached` flags), `handed_over`,
   `completed`, `aborted` or `expired`; 30-min idle expiry is last-resort cleanup, and a full slot
   pool evicts the oldest idle running task. Device restart loses live tasks; old ids answer
@@ -234,7 +249,7 @@ curl -sS -X POST "$ENDPOINT" \
 - On `/mcp/all`, add `device` to calls unless the fleet token names exactly one machine; the
   same Task flow applies.
 
-You can also skip the client for a first look: **本机 · 工具** lists every tool the machine
+You can also skip the client for a first look: **设置 → 高级** lists every tool the machine
 advertises with its schema.
 
 ## 6. Add a plugin
@@ -249,7 +264,7 @@ record.
    [`examples/plugins/hello/README.md`](../examples/plugins/hello/README.md)). No plugin ships with
    the installer; the example is source you build and install yourself.
 
-2. In the page, **本机 · 工具 → Plugins → Add plugin**, paste `C:\SummrisePlugin\hello`. The
+2. In the page, **设置 → 高级 → Plugins → Add plugin**, paste `C:\SummrisePlugin\hello`. The
    path field calls `plugins.inspect`, which reads the manifest and starts nothing; **Add and run**
    stays disabled until the path is valid. The trust sentence is above the button:
 
@@ -257,7 +272,7 @@ record.
 
 3. The row shows **Running**, its namespace and its tool count. The same page's catalogue lists
    `hello.greet` with its schema. Plugin mutations are **operator-only** in 2.2.15: the page
-   (本机 · 工具 → Plugins) installs, removes and restarts; an AI full-profile credential keeps
+   (设置 → 高级 → Plugins) installs, removes and restarts; an AI full-profile credential keeps
    `plugins.list`/`inspect`/`logs` only, and an AI call to `plugins.add`/`remove`/`restart` is
    refused with `-32602` (the AI surface is 38 core + 19 full = 57 advertised + 7
    operator-only/internal). Plugin code runs unsandboxed as the device user — install only code
@@ -272,7 +287,7 @@ with the console crate; the page path and the device's own tests are the current
 ## 7. Revoke the token
 
 The local `/mcp` credential is the install-token file `<data>\token`; it is this machine's AI
-credential and is read at device startup. In 2.2.18, **设置 → AI
+credential and is read at device startup. Since 2.2.18, **设置 → AI
 接入 → 已连接的 AI** can disconnect the **本机 AI** row by rotating the install token
 (`POST /api/local/install-token/rotate` overwrites the file in place and updates the running
 device): every local `/mcp` client using the old token is refused on its next request, and a
@@ -294,9 +309,9 @@ authorization for this machine's AI tools, including destructive ones, but it do
 an explicit approval policy: a Call that hits the policy needs an approval-capable local page to
 decide `允许一次` or `拒绝` (the 2.2.14 workbench has no approval card, and the supported default
 keeps `ask_tools` empty). Treat the file as this machine's password; the page never prints it.
-The **MCP access** card shows the loopback endpoint
-(`http://127.0.0.1:<port>/mcp`), the token file's path and read command, and a client configuration
-with the value left out. Send the 64 characters as the bearer, without the file's trailing newline.
+**设置 → AI 接入** shows the loopback endpoint via **连接 AI** (one connection code + QR) and the
+manual block under **高级选项** (`http://127.0.0.1:<port>/mcp`, the token file's path and read
+command, and a client configuration with the value left out). Send the 64 characters as the bearer, without the file's trailing newline.
 
 ## 9. When it does not work
 
@@ -318,7 +333,7 @@ with the value left out. Send the 64 characters as the bearer, without the file'
 | The machine says **offline** right after joining | Presence is this machine's mesh observation, not a global view: a peer may be offline here while online elsewhere, and a machine that just (re)joined can take a refresh cycle to be observed. A machine in a partition keeps its last merged state and shows out of sync. |
 | `http://<machine>:7737` does not open | The device binds `127.0.0.1` only, and the installer passes the publish's port (`18090` for these builds), not the compiled default 7737. Open this machine's local page; it is only for someone on the box. If the **tray** also points at 7737, the desktop shell could not read its port file: check that `%ProgramData%\SummriseHelper\device.port` exists and is readable by the user. |
 | No tray icon after an upgrade | The installer stops a stale shell process from an older release, replaces `desktop\`, and refreshes the Run value and shortcuts. In a signed-in session where the tray is still missing, run `summrise-launch.exe --start-shell --install <install>` or start `<install>\desktop\SummriseDesktop.exe` there. |
-| `PLUGIN_TIMEOUT` from a plugin tool | The plugin did not answer inside 120 s. The call may still be running; read the plugin's log in **本机 · 工具 → Plugins → Logs**, then retry. |
+| `PLUGIN_TIMEOUT` from a plugin tool | The plugin did not answer inside 120 s. The call may still be running; read the plugin's log in **设置 → 高级 → Plugins → Logs**, then retry. |
 | Plugins says the machine needs a newer Summrise | The device build has no plugin host. The endpoint and the built-ins still work; update the device to add plugins. |
 
 For build/test commands and the runtime map see [`OPERATIONS.md`](OPERATIONS.md) and

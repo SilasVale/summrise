@@ -34,15 +34,15 @@ approval, takeover or end controls.
   recorded and shown live in the read-only workbench. The backend Task API (pause, approval,
   takeover/handback, end) remains for compatibility and rollback; the workbench renders none of
   those controls, and the AI cannot change policy.
-- **A read-only operation desktop.** The local page is English by default with a 中/EN switch and
-  keeps four rail destinations — AI 工作台, 本机, 群组 (only while joined) and 接入与策略 — with 本机,
-  群组 and 接入与策略 as inline pages. The AI 工作台 is a read-only workbench: a 320px operations
-  sidebar with the plan, a main Run/Browser/Terminal window, a live strip of up to three other
-  running tasks with their latest output line, an execution film of the task's runs, a task Dock,
-  an idle local Dock and honest failure, disconnect and idle states. The operator observes and
-  switches views; the workbench has no pause, approve/reject, takeover/handback, end, cancel or
-  retry control, and nothing drives the screen, mouse or keyboard. No draggable windows and no
-  Mission Control.
+- **A read-only operation desktop.** The local page is the one-task/settings surface: rail
+  **工作台** / **设置** (tabs AI 接入, 更新, 设备与群组, 高级), the task-thread record with the
+  read-only `操作显示` card and the `本机工具` drawer; the 2.2.14 desktop workbench is only
+  高级 → 旧版桌面视图（调试）. First-visit language follows the browser since 2.2.19 (`zh` → 中文,
+  else English) and a manual 中/EN switch persists; the 2026-12-29 pass also quiets the task
+  thread (no `· 只读` suffix or `只读记录` footer, no bookkeeping activity rows, `runs.exec` args
+  not repeated) and adds `清除测试任务 (N)` for ended release/acceptance test records. The
+  operator observes and switches views; the page has no pause, approve/reject, takeover/handback,
+  end, cancel or retry control, and nothing drives the screen, mouse or keyboard.
 - **Local tools stay yours.** Terminal, Files, Runs and read-only Screen are operator-driven local
   tools outside the AI workbench; group pages observe remote Tasks read-only. There is no screen,
   mouse or keyboard automation (no CUA).
@@ -68,13 +68,13 @@ A plugin is an MCP server installed from a directory; its tools appear as `<name
 <td width="50%" valign="top">
 
 **Automate, watch, switch views**<br>
-A read-only desktop workbench: a 320px operations sidebar with the plan, a main Run/Browser/Terminal window, a live strip of up to three other running tasks with their latest output line, an execution film of the task's runs, a task Dock and honest failure, disconnect and idle states. The operator observes and switches views; local Terminal, Files, Runs and read-only Screen tools stay operator-driven.
+A read-only task thread: the running task's `操作显示` card (honest state badge, newest real frame, one `放大` dialog), the `本机工具` drawer, update/restore in 设置 and one-button connect in 设置 → AI 接入. The operator observes and switches views; local Terminal, Files, Runs and read-only Screen tools stay operator-driven.
 
 </td>
 <td width="50%" valign="top">
 
 **Reach your own machines**<br>
-The device dials only the machines in its own group over your private network; no public listener. The page is this machine's own at `127.0.0.1`; 本机, 接入与策略 and the read-only AI 工作台 keep working when peers are unreachable or the group is out of sync.
+The device dials only the machines in its own group over your private network; no public listener. The page is this machine's own at `127.0.0.1`; 工作台, the settings tabs (AI 接入, 更新, 设备与群组, 高级) and the read-only task thread keep working when peers are unreachable or the group is out of sync.
 
 </td>
 </tr>
@@ -88,46 +88,51 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 :: 2. open Summrise on this machine's local page: use it alone, or create/join a group
 ::    (no browser console and no public console origin; a join uses an invite link from an admin)
 :: 3. connect a client and begin a Task
-::    MCP access on the page (avatar menu; 接入与策略 when joined): this machine's
+::    settings → AI 接入 on the page: this machine's
 ::    http://127.0.0.1:<port>/mcp with its install token; task.begin -> calls -> task.end.
 ::    A group's /mcp/all takes a fleet token and an explicit machine list.
 ```
 
 **Where it stands (2026-12-29).** The **hostless cutover was executed** on 2026-12-20: vm2
-(`100.85.163.159`) is a hostless `role: node`, group `Local` 3/3. **2.2.18 is the published
-canary** (`v2.2.18`, source `main` `54f73663`, release `501711942`): a page-fix patch on 2.2.17
-shipping the 2026-12-28 foolproof-pages pass and the 2026-12-29 operator-feedback pass — a
-read-only `操作显示` live card inside a running task (`放大` dialog with `画面/终端/命令` tabs, no
-human control), a Chinese `本机工具` drawer, plain-Chinese activity refusals, a same-version
-rollback state and the 390 legacy debug-view overflow fix — plus refreshed page markers and a
-version-agnostic release-cleanup probe rule. Protocol, topology, group state and token format
-are unchanged; the 2.2.17 fixes and the 2.2.16 Attribution & Trust / one-task page / page
-access rules stand. Hub oracle target `100.85.163.159:51698` -> `100.85.163.159:44810`, group 3/3;
-9VH/84T on 2.2.18 with `<install>\data` preserved and `previous=2.2.17`; rollback **2.2.17**
-with 2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
-retained. E2a is **internal trust only** (E2b public trust is OWNER/open; SmartScreen may still
-warn). R-3 2.2.18 rerun: PASS (14/14 checks; standard /api/group/audit fanout complete this run: rows=37, r3=20, task_rows=19, target=19, probe=16, gaps=0); cleanup: 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; page 200 and panel 2.2.18; receiver stopped and probe token revoked; no MCP target call after cleanup; live verify LIVE_VERIFY PASS (hub 2.2.18 role node; hard contract; A1/A2/A3; 9VH/84T page+C2+CP936+A4+A1; D2 summary; group 3/3; policy member_page_destructive=false); D2
-D2 both PASS (9VH 19.4 s / 59 product-browser calls; 84T 26.6 s / 59 calls; screenshots, in-task live card, legacy overlay from 高级, no console errors); device rollback 9VH and 84T PASS: official page rollback 2.2.18 -> 2.2.17 then roll-forward with the verified 2.2.18 Setup (9VH 40.7 s, 84T 81.3 s); data/ACL/keys preserved, E2a verified; 84T re-run once after the startup auto-update race (see EVIDENCE); evidence in `/home/zss/lf-evidence/2.2.18-release/`. Acceptance
-remains **accepted canary, PARTIAL / WAIVED** (signed 2026-12-20; `R-3` NOT RUN on 2026-12-20);
-the [2026-12-29 acceptance addendum](docs/design/2026-12-29-acceptance-addendum.md) records the
-2.2.18 rerun and rollback facts without changing that verdict.
+(`100.85.163.159`) is a hostless `role: node`, group `Local` 3/3. **2.2.19 is the published
+canary** (`v2.2.19`, source `main` `82a0b3d2`, release `501955463`): a page-fix patch on
+2.2.18 shipping the 2026-12-29 operator-feedback pass — a quiet task thread (no `· 只读` eyebrow
+suffix or `只读记录` footer; lifecycle calls not shown as activity rows; `runs.exec` args not
+repeated; clickable other-running indicator; `.dh-thread` 900→1080 px), first-visit language
+following the browser (`zh` → 中文, else English; a manual 中/EN switch is stored and wins),
+`清除测试任务 (N)` in Tasks calling `POST /api/local/operator/tasks/clear-tests {}`, and
+`summrise-ops release-cleanup` clearing ended test records and recording `cleared_tests` — plus
+refreshed page markers. The 2.2.18 page-fix features (in-task `操作显示` live card with `放大`
+dialog, Chinese `本机工具` drawer, plain-Chinese refusals, same-version rollback state, 390
+debug-view overflow fix), the 2.2.17 fixes and the 2.2.16 Attribution & Trust / one-task page /
+page access rules stand. Protocol, topology, group state and token format are unchanged. Hub
+oracle target `100.85.163.159:44810` -> `100.85.163.159:38732`, group 3/3; 9VH/84T on 2.2.19 with
+`<install>\data` preserved and `previous=2.2.18`; rollback **`2.2.18`** with
+2.2.17/2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained. E2a is **internal trust only** (E2b public trust is OWNER/open;
+SmartScreen may still warn). R-3 2.2.19 rerun: PASS (14/14 checks; target-authoritative merge of 84T local audit after partial 1.5 s /api/group/audit fanout: rows=19, r3=19, task_rows=19, target=19, probe=0, gaps=0; standard fanout audit.json kept FAIL); cleanup: 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; clear-tests route cleared 9VH 9 / 84T 64 ended test records, kept_running=0, tasks_after total=0; hub loopback clear-tests cleared 6, kept_running=0, total=0; page 200 and panel 2.2.19; receiver stopped and probe token revoked; no MCP target call after cleanup; live verify
+LIVE_VERIFY PASS (hub 2.2.19 role node; hard contract; A1/A2/A3; 9VH/84T page+C2+CP936+A4+A1; D2 summary; group 3/3; policy member_page_destructive=false); D2 D2 both PASS (9VH 19.23 s / 62 product-browser calls; 84T 30.0 s / 62 calls; screenshots, quiet thread, browser-default language, clear-test-tasks conditional, legacy overlay from 高级, no console errors); device rollback 9VH and 84T PASS: official page rollback 2.2.19 -> 2.2.18 then roll-forward with the verified 2.2.19 Setup (9VH 45.9 s, 84T 81.3 s); data/ACL/keys preserved, E2a verified; 84T rollback POST transport timeout recovered (wait_version confirmed 2.2.18), see EVIDENCE; evidence in
+`/home/zss/lf-evidence/2.2.19-release/`. Acceptance remains **accepted canary, PARTIAL / WAIVED** (signed
+2026-12-20; `R-3` NOT RUN on 2026-12-20); the
+[2026-12-29 v2.2.19 acceptance addendum](docs/design/2026-12-29-acceptance-addendum-v2.2.19.md)
+records the 2.2.19 rerun and rollback facts without changing that verdict.
 
 ## Docs
 
 - **[Quick start](docs/QUICKSTART.md)** — install, use alone or join a group, first call, first plugin.
 - **[Product](docs/PRODUCT.md)** — what it is, the Task/Call model, the AI-operations page and the design rules.
-- **[Hardening plan](docs/design/2026-12-27-hardening-plan.md)** — the 2026-12-27 hardening program (Phase 1 delivered in 2.2.15: break-glass, approval honesty, operator-only plugin mutations, F3 fix, rollback drill, docs split; Phase 2 delivered in 2.2.16; Phase 3 started in 2.2.17).
-- **[Acceptance addendum (2026-12-29)](docs/design/2026-12-29-acceptance-addendum.md)** — the 2.2.18 page-fix closeout: the in-task 操作显示 live card, Chinese 本机工具 drawer, same-version rollback state, refreshed page markers, R-3 rerun and device rollback drill; it does not rewrite the 2026-12-20 operator sign-off.
+- **[Hardening plan](docs/design/2026-12-27-hardening-plan.md)** — the 2026-12-27 hardening program (Phase 1 delivered in 2.2.15: break-glass, approval honesty, operator-only plugin mutations, F3 fix, rollback drill, docs split; Phase 2 delivered in 2.2.16; Phase 3 started in 2.2.17; 2.2.18 and 2.2.19 are page-fix patches).
+- **[Acceptance addendum (2026-12-29, v2.2.19)](docs/design/2026-12-29-acceptance-addendum-v2.2.19.md)** — the 2.2.19 page-fix closeout: quiet task thread, browser-language default, clear test tasks + route, release-cleanup ended-test clearing, R-3 rerun and device rollback drill; it does not rewrite the 2026-12-20 operator sign-off.
+- **[Acceptance addendum (2026-12-29, v2.2.18)](docs/design/2026-12-29-acceptance-addendum.md)** — the 2.2.18 page-fix closeout: the in-task 操作显示 live card, Chinese 本机工具 drawer, same-version rollback state, refreshed page markers, R-3 rerun and device rollback drill; it does not rewrite the 2026-12-20 operator sign-off.
 - **[Acceptance addendum (2026-12-28)](docs/design/2026-12-28-acceptance-addendum.md)** — the 2.2.17 patch closeout: four fixes, Phase 3 start, R-3 rerun and device rollback drill; it does not rewrite the 2026-12-20 operator sign-off.
 - **[Acceptance addendum (2026-12-27)](docs/design/2026-12-27-acceptance-addendum.md)** — the 2.2.15 closeout facts, the re-scoped `R-3`/B1 entry and the hub rollback drill; it does not rewrite the 2026-12-20 operator sign-off.
 - **[Pilot kit](docs/PILOT.md)** — the 30-minute external-operator pilot (OWNER B4) and the metrics it feeds.
 - **[Release tools](tools/release/README.md)** — reusable current-state renderer and evidence-retention helper.
 - **[Final MCP/UI design](docs/design/2026-12-18-mcp-api.md)** — Task API, events/connections, lean tools, approvals, observation, pause/takeover/handover, page direction.
 - **[Acceptance records](docs/design/2026-12-19-final-ui-mcp-acceptance.md)** — the historical 2.2.1 closeout checklist (PARTIAL / NOT RELEASABLE); the 2026-12-20 acceptance is **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN).
-- **[History archive](docs/history/README.md)** — prior release records and prior-state blocks (2.2.17 and earlier) moved out of the living docs, including the 2.2.17, 2.2.16, 2.2.15 and 2.2.14 release records; historical, not current instructions.
+- **[History archive](docs/history/README.md)** — prior release records and prior-state blocks (2.2.18 and earlier) moved out of the living docs, including the 2.2.18, 2.2.17, 2.2.16, 2.2.15 and 2.2.14 release records; historical, not current instructions.
 - **[Architecture](docs/ARCHITECTURE.md)** — the runtime's parts, the local page and the repository layout.
 - **[Operations](docs/OPERATIONS.md)** — build, test, install, update, onboard, release.
-- **[Release](docs/RELEASE.md)** — release truth: 2.2.18 current block, rollback assets, acceptance boundary and tooling/signing notes; prior release blocks (2.2.17 and earlier) in [docs/history](docs/history/README.md).
+- **[Release](docs/RELEASE.md)** — release truth: 2.2.19 current block, rollback assets, acceptance boundary and tooling/signing notes; prior release blocks (2.2.18 and earlier) in [docs/history](docs/history/README.md).
 - **[All documentation](docs/README.md)** — every living document, and the records kept as written.
 - **Public site:** <https://summrise.saisi.online>
 

@@ -1,7 +1,7 @@
 # Design records
 
 This directory holds the current local-first design pair, the living status/handoff and the
-approved hostless group and final UI/MCP design. Current release truth is `v2.2.18` (see
+approved hostless group and final UI/MCP design. Current release truth is `v2.2.19` (see
 [../RELEASE.md](../RELEASE.md)); the hostless cutover was executed on 2026-12-20 (vm2 hostless hub
 `role: node`, group `Local` 3/3) and the 2026-12-20 acceptance is signed **accepted canary,
 PARTIAL / WAIVED** (`R-3` NOT RUN). The 2.2.1 canary shipped the hostless base (`5ef77ce9`) and the
@@ -9,7 +9,7 @@ final UI/MCP implementation (`211a5973`; candidate HEAD `d4eef5d6`, clippy-clean
 that direction is carried through 2.2.14 into 2.2.15 (hardening: break-glass stop/resume,
 approval honesty, operator-only plugin mutations, F3 fix, rollback drill, docs split), into 2.2.16
 (attribution/trust, mandatory AI-client contract, one-task page, page access, device rollback) and
-into 2.2.17 (the four 2.2.16 fixes and the start of Phase 3 cleanup) and into 2.2.18 (the foolproof pages and the 2026-12-29 operator-feedback pass: in-task `操作显示` card, Chinese `本机工具` drawer, plain-Chinese refusals, same-version rollback state). The earlier dated design records (capability hub,
+into 2.2.17 (the four 2.2.16 fixes and the start of Phase 3 cleanup), into 2.2.18 (the foolproof pages and the 2026-12-29 operator-feedback pass: in-task `操作显示` card, Chinese `本机工具` drawer, plain-Chinese refusals, same-version rollback state) and into 2.2.19 (the 2026-12-29 operator-feedback pass: quiet task thread, browser-language default on first visit, `清除测试任务 (N)` + `POST /api/local/operator/tasks/clear-tests {}`, and `release-cleanup` ended-test clearing; no protocol change). The earlier dated design records (capability hub,
 architecture-of-record, console reviews, v1 notes, landing explorations, forward/rules notes,
 program ledger) were removed from the working tree in the 2026-12-17 docs cleanup; they remain in
 git history only and are not current instructions. Prior release and prior-state records are in
@@ -20,12 +20,23 @@ git history only and are not current instructions. Prior release and prior-state
 - [2026-12-28-phase2-iteration-plan.md](2026-12-28-phase2-iteration-plan.md) — the approved
   post-2.2.15 plan, executed as **one release v2.2.16** (former 2.2.16/2.2.17/2.2.18 workstreams
   in one version); the follow-up patch **v2.2.17** fixed the four defects recorded against 2.2.16
-  and started Phase 3. It records scope, decisions, verification and the OWNER items that stay open.
+  and started Phase 3; 2.2.18 and 2.2.19 are page-fix patches. It records scope, decisions,
+  verification and the OWNER items that stay open.
 - [2026-12-28-one-task-one-thread.md](2026-12-28-one-task-one-thread.md) — the approved UI/MCP
   design implemented in v2.2.16: 2-rail page (工作台/设置), one task/one thread, read-only live
   workbench overlay, page-managed DSH connect + invite/QR, read-only page and the AI client hard
   contract (required `X-Summrise-Client-*` headers, running task for work, optional plan, short
   instructions and executable errors). Complex calls and page evidence stay in the page.
+- [2026-12-28-foolproof-pages.md](2026-12-28-foolproof-pages.md) — the 2026-12-28
+  foolproof-pages pass (shipped in 2.2.18; §5 operator-feedback pass) and the 2026-12-29 v2.2.19
+  pass (§6 quiet task thread, browser-language default, clear test tasks): one task-thread
+  workbench + `本机工具` drawer, read-only `操作显示` card with `放大`, update/rollback states,
+  folded device/group details, plain-Chinese refusals; supersedes the one-task-thread workbench
+  and live-view entry.
+- [2026-12-28-ai-access-connect.md](2026-12-28-ai-access-connect.md) — one-button AI access
+  shipped in 2.2.18 and carried in 2.2.19: one zero-input `连接 AI` action (connection code + QR),
+  one merged `已连接的 AI` list with `断开`, and a closed `高级选项`; supersedes
+  one-task-one-thread §5.1.
 - [2026-12-28-isolation-and-trust.md](2026-12-28-isolation-and-trust.md) — A4/A5 design and first
   enforcement: fresh per-launch browser profile, operator-installed unsandboxed plugins,
   page-holder destructive calls opt-in (`member_page_destructive=false` default), group
@@ -61,6 +72,10 @@ git history only and are not current instructions. Prior release and prior-state
 - [2026-12-29-acceptance-addendum.md](2026-12-29-acceptance-addendum.md) — the 2.2.18 page-fix
   closeout addendum: the in-task `操作显示` live card, Chinese `本机工具` drawer, same-version
   rollback state, refreshed page markers, R-3 2.2.18 rerun, device rollback drill and cleanup.
+- [2026-12-29-acceptance-addendum-v2.2.19.md](2026-12-29-acceptance-addendum-v2.2.19.md) — the
+  2.2.19 page-fix closeout addendum: the quiet task thread, browser-language default,
+  `清除测试任务 (N)` + clear-tests route, `release-cleanup` ended-test clearing, R-3 2.2.19 rerun,
+  device rollback drill and cleanup.
   None of the addenda rewrites the 2026-12-20 sign-off.
 - [2026-12-21-navigation-redesign.md](2026-12-21-navigation-redesign.md) — the approved
   navigation redesign (feature `95336984`; page design completed in v2.2.8): four labelled rail
@@ -75,7 +90,7 @@ git history only and are not current instructions. Prior release and prior-state
   checklist (historical; the 2.2.1 closeout checklist and the 2026-12-20 acceptance supersede its
   status).
 - [2026-12-17-local-first-status.md](2026-12-17-local-first-status.md) — the living handoff: the
-  2.2.17 release block, what is landed, open defects, known limits and canary boundaries. Its
+  2.2.19 release block, what is landed, open defects, known limits and canary boundaries. Its
   older prior blocks are retained history.
 
 ## Approved hostless group design (2026-12-18; shipped in the 2.2.1 canary; cutover executed 2026-12-20)
@@ -93,7 +108,7 @@ git history only and are not current instructions. Prior release and prior-state
   PARTIAL / WAIVED). It supersedes fixed-host parts of the approved architecture for the
   post-2.2.0 candidate; `v2.2.0` stays in history for rollback.
 
-## Final UI/MCP contract (2026-12-18; shipped in the 2.2.1 canary: functional code `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de`, tag `v2.2.1`; carried through 2.2.14 into 2.2.17; acceptance accepted canary, PARTIAL / WAIVED)
+## Final UI/MCP contract (2026-12-18; shipped in the 2.2.1 canary: functional code `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de`, tag `v2.2.1`; carried through 2.2.14 into 2.2.19; acceptance accepted canary, PARTIAL / WAIVED)
 
 - [2026-12-18-mcp-api.md](2026-12-18-mcp-api.md) — **final MCP/API contract; shipped in the 2.2.1 canary;
   this is a design record, not a release record.** **rewritten 2026-12-19
@@ -107,7 +122,7 @@ git history only and are not current instructions. Prior release and prior-state
   doors; AI-door-only image blocks/caps with `/mcp/all` 1 MiB frame ceilings and page/legacy raw
   answers), approvals on the target local page, read-only observation,
   pause/takeover/handover, and the Option D **AI-operations workbench** matching the D mockups
-  (Chinese chrome originally; English default with a 中/EN switch since 2.2.3; the 2.2.14 AI 工作台
+  (Chinese chrome originally; English default with a 中/EN switch since 2.2.3; first-visit language follows the browser since 2.2.19; the 2.2.14 AI 工作台
   body is the read-only desktop workbench). `v2.2.0` is untouched. The 2.2.1 closeout checklist
   [2026-12-19-final-ui-mcp-acceptance.md](2026-12-19-final-ui-mcp-acceptance.md) is the
   historical closeout record (local `PASS`/`PARTIAL`, `[R]` rows `NOT RUN`; overall **PARTIAL /
@@ -118,7 +133,7 @@ git history only and are not current instructions. Prior release and prior-state
   amends the page/visual parts of the earlier records; their local-first, no-login and hostless
   rules remain. The living docs (`PRODUCT.md`, `CONNECT-MCP.md`, `ARCHITECTURE.md`,
   `mcp-endpoint.md`, `QUICKSTART.md`, `OPERATIONS.md`, `AGENTS.md` and `RELEASE.md`) carry the
-  current 2.2.17 truth; the 2.2.1-canary-era text is history, with prior records in
+  current 2.2.19 truth; the 2.2.1-canary-era text is history, with prior records in
   [../history/README.md](../history/README.md).
 
 For the product statement see [../PRODUCT.md](../PRODUCT.md); for the full document index see

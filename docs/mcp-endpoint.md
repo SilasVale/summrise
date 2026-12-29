@@ -1,13 +1,13 @@
 # MCP doors and page channels
 
-**Status: current release `v2.2.18` (page-fix patch on 2.2.17);
+**Status: current release `v2.2.19` (page-fix patch on 2.2.18);
 carried from the operator-directed `v2.2.1` canary (functional code `211a5973`, candidate HEAD
-`d4eef5d6`) through 2.2.18.** The design home is
+`d4eef5d6`) through 2.2.19.** The design home is
 [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (rewritten under D11); the client
 contract is [`CONNECT-MCP.md`](CONNECT-MCP.md); the runtime map is
 [`ARCHITECTURE.md`](ARCHITECTURE.md). The hostless group base merged at `5ef77ce9` is included,
 and the hostless migration/cutover (R-2/S5) was executed on 2026-12-20: vm2 runs the hostless hub
-(`role: node`, version `2.2.18`), group `Local` is 3/3 online; 84T's local broker is retired and
+(`role: node`, version `2.2.19`), group `Local` is 3/3 online; 84T's local broker is retired and
 the vm2 broker/relay + oracle STUN remain residual. F1 is fixed/verified (2.2.4), F4 in 2.2.5,
 and in 2.2.15 the D4 F3 fix makes the Setup upgrade probe skip the live `chrome-profile` so the
 rollout no longer pre-stops the browser engine. 2.2.15 A2 adds `approval_ui=0` fast-fail
@@ -15,11 +15,15 @@ rollout no longer pre-stops the browser engine. 2.2.15 A2 adds `approval_ui=0` f
 AI profile is 38 core + 19 full = 57 advertised + 7 operator-only/internal in the 64-tool
 registry. 2.2.18 is a page-fix patch: the in-task read-only `操作显示` card with its `放大` dialog,
 the Chinese `本机工具` drawer, plain-Chinese refusals, the same-version rollback state and the 390
-debug-view overflow fix; no AI-door, protocol, topology, group-state or token-format change. Acceptance was executed on 2026-12-20 and operator-signed as **accepted canary,
+debug-view overflow fix. 2.2.19 is a page-fix patch on 2.2.18: the quiet task thread, first-visit
+language following the browser, `清除测试任务 (N)` + `POST /api/local/operator/tasks/clear-tests {}`
+for ended test records, and `release-cleanup` ended-test clearing; no AI-door, protocol, topology,
+group-state or token-format change. Acceptance was executed on 2026-12-20 and operator-signed as **accepted canary,
 PARTIAL / WAIVED** (R-3 NOT RUN on 2026-12-20; waivers/known issues in
 `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); the 2026-12-27 addendum records
 the 2.2.15 closeout, the re-scoped R-3/B1 entry and the hub rollback drill, and the 2026-12-29
-addendum records the 2.2.18 reruns, rollback drill and cleanup; none is a new sign-off.
+2.2.18 and v2.2.19 addenda record the 2.2.18/2.2.19 reruns, rollback drills and cleanup; none is
+a new sign-off.
 Current state: [status doc](design/2026-12-17-local-first-status.md), [RELEASE.md](RELEASE.md).
 Shipped in the 2.2.1 canary: observation (`b92ee814`, `4f9ce13d`), task Sessions/run attribution
 (`31573057`, `4d7f3639`), profiles (`aa38e2de`, `0f3b2dec`), media/caps and AI-door shaping,
@@ -54,7 +58,7 @@ released, `/mcp/all` are the client path. An AI token can never open the page or
 - The AI surface is the lean **core profile** (38 tools: Task API, browser actions incl.
   `browser.click`/`browser.type`/`browser.screenshot`/`browser.close`, terminal core,
   `runs.exec/status/list/get`, files, memory core, `state.get`, `host.facts`, `screen.capture`).
-  The **full profile** (per AI credential on the Access page) adds 19 management tools
+  The **full profile** (per AI credential via the profile switch; the one-button **连接 AI** path uses the core default) adds 19 management tools
   (`forward.*`, `monitor.*`, `plugins.list/inspect/logs`, `system.*`, `journal.*`, `host.restart`,
   `browser.shutdown`). Seven operator-only/internal tools — `txn.begin`/`txn.commit`/`txn.abort`,
   `browser.cast` and `plugins.add`/`plugins.remove`/`plugins.restart` (2.2.15 A3: plugin install
