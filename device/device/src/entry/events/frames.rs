@@ -42,13 +42,23 @@ pub(crate) fn keepalive_frame() -> Vec<u8> {
 }
 
 /// One `device` frame: a journal row verbatim inside the page's `device_event` envelope, with
-/// the composite cursor map after this row in `id:`.
-pub(crate) fn device_frame(device: &str, envelope: &Envelope, cursor: &FleetCursor) -> Vec<u8> {
+/// the composite cursor map after this row in `id:`. A row from the opening bounded tail also
+/// carries `"replay": true`: it is recent history the activity rail may draw, not a live fact
+/// the AI task/call state should be rebuilt from.
+pub(crate) fn device_frame(
+    device: &str,
+    envelope: &Envelope,
+    cursor: &FleetCursor,
+    replay: bool,
+) -> Vec<u8> {
     let id = cursor.id_after(device);
-    let data = serde_json::to_string(&json!({
+    let mut body = json!({
         "device_event": { "device": device, "event": envelope },
-    }))
-    .unwrap_or_else(|_| "{}".to_owned());
+    });
+    if replay {
+        body["replay"] = json!(true);
+    }
+    let data = serde_json::to_string(&body).unwrap_or_else(|_| "{}".to_owned());
     sse_event("device", Some(&id), &data)
 }
 
@@ -178,7 +188,8 @@ mod tests {
         let device = "ab".repeat(32);
         let mut cursor = FleetCursor::new();
         cursor.set(&device, 9);
-        let text = String::from_utf8(device_frame(&device, &envelope(10), &cursor)).expect("utf-8");
+        let text =
+            String::from_utf8(device_frame(&device, &envelope(10), &cursor, false)).expect("utf-8");
         let mut lines = text.lines();
         assert_eq!(lines.next(), Some("event: device"));
         let id = lines.next().expect("the id line");
@@ -197,7 +208,28 @@ mod tests {
             value["device_event"]["event"]["payload"]["tool"],
             "state.get"
         );
+        assert!(
+            value.get("replay").is_none(),
+            "a live row carries no replay flag"
+        );
         assert!(text.ends_with("\n\n"));
+    }
+
+    #[test]
+    fn a_replayed_tail_row_is_marked_as_history() {
+        let device = "ab".repeat(32);
+        let mut cursor = FleetCursor::new();
+        cursor.set(&device, 3);
+        let text =
+            String::from_utf8(device_frame(&device, &envelope(4), &cursor, true)).expect("utf-8");
+        let data = text
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .expect("a data line");
+        let value: serde_json::Value = serde_json::from_str(data).expect("json data");
+        assert_eq!(value["replay"], true);
+        assert_eq!(value["device_event"]["event"]["seq"], 4);
+        assert_eq!(value["device_event"]["event"]["type"], "call.finished");
     }
 
     #[test]

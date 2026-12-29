@@ -21,7 +21,8 @@ class FakeSource implements EventSourceLike {
   }
 }
 
-const deviceFrame = (type: string, payload: Record<string, unknown>, seq = 1, ts = "2026-12-19T00:00:01.000Z") => ({
+const deviceFrame = (type: string, payload: Record<string, unknown>, seq = 1, ts = "2026-12-19T00:00:01.000Z", replay = false) => ({
+  ...(replay ? { replay: true } : {}),
   device_event: { device: "abc", event: { v: 1, plane: "control", seq, ts, type, payload } }
 });
 
@@ -65,6 +66,38 @@ describe("useLocalFeed: one /events?approval_ui=0 stream for lines and AI state"
     });
     expect(result.current.ai.tasks["task-x"]).toBeUndefined();
     expect(result.current.ai.tasks).toEqual({});
+  });
+
+  it("ignores replayed opening-tail task rows in the AI state while still applying live rows", () => {
+    const { result } = renderHook(() => useLocalFeed(true));
+    const source = FakeSource.instances[0]!;
+    act(() => {
+      source.emit("snapshot", { lines: [], running: [] });
+      // The opening tail replays a cleared test task's old lifecycle: activity history, not a
+      // current task. It must not rebuild a row the authoritative task list no longer has.
+      source.emit("device", deviceFrame("task.started", { task_id: "task-cleared", title: "Release probe", started_at_ms: 1_000 }, 1, "2026-12-29T06:00:01.000Z", true));
+      source.emit("device", deviceFrame("task.ended", { task_id: "task-cleared", state: "completed", outcome: "completed", ended_at_ms: 2_000 }, 2, "2026-12-29T06:00:06.000Z", true));
+    });
+    expect(result.current.ai.tasks["task-cleared"]).toBeUndefined();
+    expect(result.current.aiVersion).toBe(1);
+
+    act(() => {
+      source.emit("device", deviceFrame("task.started", { task_id: "task-live", title: "Live work", started_at_ms: 3_000 }, 3, "2026-12-29T06:00:07.000Z"));
+    });
+    expect(result.current.ai.tasks["task-live"]).toMatchObject({ title: "Live work" });
+    expect(result.current.ai.tasks["task-cleared"]).toBeUndefined();
+  });
+
+  it("drops rows named by a live operator.tasks_cleared frame", () => {
+    const { result } = renderHook(() => useLocalFeed(true));
+    const source = FakeSource.instances[0]!;
+    act(() => {
+      source.emit("snapshot", { lines: [], running: [] });
+      source.emit("device", deviceFrame("task.started", { task_id: "task-a", title: "Release A", started_at_ms: 1_000 }, 1));
+      source.emit("device", deviceFrame("task.started", { task_id: "task-b", title: "Real work", started_at_ms: 2_000 }, 2));
+      source.emit("device", deviceFrame("operator.tasks_cleared", { count: 1, task_ids: ["task-a"], kept_running: 0, at_ms: 3_000 }, 3));
+    });
+    expect(Object.keys(result.current.ai.tasks)).toEqual(["task-b"]);
   });
 
   it("merges AI tasks from a snapshot and counts reconnect snapshots", () => {

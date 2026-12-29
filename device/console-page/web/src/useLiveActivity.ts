@@ -215,8 +215,8 @@ export function useLiveActivity(
       recovered: () => { if (current()) setRecoveries((value) => value + 1); },
       // Additive observers ride the same connection; a caller that passes neither sees exactly the
       // old behaviour.
-      rawDevice: (device, event) => {
-        if (current()) extrasRef.current?.rawDevice?.(device, event);
+      rawDevice: (device, event, replay) => {
+        if (current()) extrasRef.current?.rawDevice?.(device, event, replay);
       },
       aiSnapshot: (frame) => {
         if (current()) extrasRef.current?.aiSnapshot?.(frame);

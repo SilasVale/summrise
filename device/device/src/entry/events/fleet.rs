@@ -91,6 +91,9 @@ pub(crate) enum FollowItem {
     Reset(FollowReset),
     /// One journal row, verbatim.
     Row(Envelope),
+    /// One journal row replayed from the bounded tail a first open starts with (not a live row).
+    /// The page still shows it as activity, but it is history, not a current task/call fact.
+    Replay(Envelope),
     /// The follow is alive while its journal is quiet.
     Heartbeat,
     /// The follow ended cleanly; the supervisor reopens per its retry policy.
@@ -128,6 +131,9 @@ pub(crate) struct LocalFollow {
     pending_reset: Option<FollowReset>,
     subscription: summrise_bus::Subscription,
     heartbeat: tokio::time::Interval,
+    /// Last sequence replayed from the opening tail (0 when this follow starts live or from a
+    /// cursor): those rows are history, never the page's current AI facts.
+    replay_through: u64,
 }
 
 impl LocalFollow {
@@ -146,6 +152,7 @@ impl LocalFollow {
             pending_reset: plan.reset,
             subscription,
             heartbeat,
+            replay_through: if from_seq == 0 { plan.last_seq } else { 0 },
         })
     }
 }
@@ -159,6 +166,7 @@ impl EventStream for LocalFollow {
         tokio::select! {
             _ = self.heartbeat.tick() => FollowItem::Heartbeat,
             next = self.subscription.next() => match next {
+                Some(envelope) if envelope.seq <= self.replay_through => FollowItem::Replay(envelope),
                 Some(envelope) => FollowItem::Row(envelope),
                 None => FollowItem::End,
             },
@@ -181,6 +189,8 @@ enum MergeMsg {
         device: String,
         /// The verbatim journal envelope.
         envelope: Envelope,
+        /// True when the row is from the opening bounded tail (history, not a live fact).
+        replay: bool,
     },
 }
 
@@ -340,7 +350,7 @@ impl Coordinator {
                                 .insert(device.clone(), reset.snapshot_seq.saturating_add(1));
                             frames::reset_frame(&device, &reset, &self.cursor)
                         }
-                        MergeMsg::Row { device, envelope } => {
+                        MergeMsg::Row { device, envelope, replay } => {
                             if let Some(expected) = self.next_seq.get(&device).copied() {
                                 if envelope.seq < expected {
                                     // A row already delivered (a supervisor replays from
@@ -365,7 +375,7 @@ impl Coordinator {
                             self.cursor.set(&device, envelope.seq);
                             self.next_seq
                                 .insert(device.clone(), envelope.seq.saturating_add(1));
-                            frames::device_frame(&device, &envelope, &self.cursor)
+                            frames::device_frame(&device, &envelope, &self.cursor, replay)
                         }
                     };
                     if self.frame_tx.send(Arc::from(frame)).await.is_err() {
@@ -475,6 +485,18 @@ async fn run_supervisor(
                             resume_from = envelope.seq.saturating_add(1);
                             let msg = MergeMsg::Row {
                                 device: target.device.clone(),
+                                replay: false,
+                                envelope,
+                            };
+                            if tx.send(msg).await.is_err() {
+                                return;
+                            }
+                        }
+                        FollowItem::Replay(envelope) => {
+                            resume_from = envelope.seq.saturating_add(1);
+                            let msg = MergeMsg::Row {
+                                device: target.device.clone(),
+                                replay: true,
                                 envelope,
                             };
                             if tx.send(msg).await.is_err() {

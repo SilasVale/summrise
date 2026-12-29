@@ -391,11 +391,17 @@ async fn self_journal_serves_the_preserved_wire_and_composite_cursors() {
     assert_eq!(value["device_event"]["event"]["seq"], 1);
     assert_eq!(value["device_event"]["event"]["type"], "session.opened");
     assert_eq!(value["device_event"]["event"]["payload"]["n"], 1);
+    assert_eq!(value["replay"], true, "an opening tail row is history");
     assert!(first.id.as_deref().expect("an id").starts_with("ev1."));
     assert_eq!(id_cursor(&first).get(&self_device), Some(1));
 
     let second = sse.device().await;
     assert_eq!(device_seq(&second), (self_device.clone(), 2));
+    assert_eq!(
+        data(&second)["replay"],
+        true,
+        "an opening tail row is history"
+    );
     assert_eq!(id_cursor(&second).get(&self_device), Some(2));
 
     // A live row published while the viewer is connected arrives on the same wire.
@@ -403,6 +409,10 @@ async fn self_journal_serves_the_preserved_wire_and_composite_cursors() {
         .expect("a live row");
     let third = sse.device().await;
     assert_eq!(device_seq(&third), (self_device.clone(), 3));
+    assert!(
+        data(&third).get("replay").is_none(),
+        "a live row is not marked as replayed history"
+    );
     let cursor = id_cursor(&third);
     assert_eq!(cursor.get(&self_device), Some(3));
 

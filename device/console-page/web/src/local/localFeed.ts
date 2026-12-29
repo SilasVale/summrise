@@ -40,7 +40,10 @@ export function useLocalFeed(
     setAiVersion(0);
   }, [enabled, sessionKey]);
 
-  const rawDevice = useCallback((_device: string, event: DeviceEvent) => {
+  const rawDevice = useCallback((_device: string, event: DeviceEvent, replay?: boolean) => {
+    // The opening `/events` tail is history for the activity list, not a current task fact: a
+    // cleared task's replayed task.started must not rebuild a row the task list no longer has.
+    if (replay === true) return;
     setAiVersion((value) => value + 1);
     setAi((state) => aiApplyEvent(state, event as unknown as AiRawEvent));
   }, []);

@@ -47,7 +47,7 @@ describe("operatorApi: task reads (7 s bound, exact same-origin URLs)", () => {
   it("lists tasks from GET /api/local/tasks and sorts newest first", async () => {
     const { fetchFn, calls } = server({ body: { tasks: [{ task_id: "task-1", title: "older", updated_at_ms: 10 }, { task_id: "task-2", title: "newer", updated_at_ms: 20, plan: [{ title: "step" }] }] } });
     const result = await listTasks(fetchFn);
-    expect(calls[0]!.url).toBe("/api/local/tasks");
+    expect(calls[0]!.url).toBe("/api/local/tasks?limit=64");
     expect(calls[0]!.init.method).toBe("GET");
     expect(calls[0]!.init.body).toBeUndefined();
     expect(result.kind).toBe("ok");

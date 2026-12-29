@@ -27,6 +27,7 @@ import {
   aiPendingApprovals,
   aiRecentTasks,
   aiReconnectDelay,
+  aiReconcileTaskList,
   aiRemoveTasks,
   aiTaskSessionQuota,
   aiTaskView,
@@ -1105,5 +1106,51 @@ describe("C2 summary extras (failures / lastTool / activeCall)", () => {
     const withoutNewest = aiRemoveTasks(removed, ["task-b"]);
     expect(withoutNewest.taskOrder).toEqual(["task-c"]);
     expect(withoutNewest.tasks["task-b"]).toBeUndefined();
+  });
+
+  it("drops rows a fresh task-list read no longer lists, keeping only tasks live events added during the read", () => {
+    const base = aiMergeTaskList(emptyAiState(), [
+        parseAiTask({ task_id: "task-ghost", title: "Release probe", state: "completed", updated_at_ms: 1_000 })!,
+        parseAiTask({ task_id: "task-kept", title: "Kept", state: "running", updated_at_ms: 5_000 })!
+    ]);
+    // A task a live event delivered while the list read was in flight (newer than its start).
+    const state = aiMergeTaskList(base, [
+      parseAiTask({ task_id: "task-during-read", title: "New work", state: "running", updated_at_ms: 6_000 })!
+    ]);
+    const read = [parseAiTask({ task_id: "task-kept", title: "Kept", state: "running", updated_at_ms: 5_000 })!];
+    const reconciled = aiReconcileTaskList(state, read, 4_000);
+    expect(Object.keys(reconciled.tasks).sort()).toEqual(["task-during-read", "task-kept"]);
+    expect(reconciled.taskOrder).toEqual(["task-during-read", "task-kept"]);
+
+    // An empty authoritative list (clear-tests or a service restart) leaves only in-flight rows.
+    const emptyRead = aiReconcileTaskList(reconciled, [], 5_500);
+    expect(Object.keys(emptyRead.tasks)).toEqual(["task-during-read"]);
+
+    // Events landing during the read win over the older list rows, and old ghosts still go.
+    const newer = aiMergeTaskList(reconciled, [parseAiTask({ task_id: "task-kept", title: "Kept (event)", state: "running", updated_at_ms: 7_000 })!]);
+    const older = [parseAiTask({ task_id: "task-kept", title: "Kept (read)", state: "running", updated_at_ms: 5_000 })!];
+    const merged = aiReconcileTaskList(newer, older, 6_500, false);
+    expect(merged.tasks["task-kept"]!.title).toBe("Kept (event)");
+    expect(merged.tasks["task-during-read"]).toBeUndefined();
+
+    // Nothing to prune leaves the merged state object untouched by the prune step.
+    const stable = aiReconcileTaskList(aiMergeTaskList(emptyAiState(), read), read, 4_000);
+    expect(Object.keys(stable.tasks)).toEqual(["task-kept"]);
+
+    // A selected task outside the read window stays for its own detail read to confirm or 404.
+    const selectedKept = aiReconcileTaskList(reconciled, [], 9_000, true, ["task-kept"]);
+    expect(Object.keys(selectedKept.tasks)).toEqual(["task-kept"]);
+  });
+
+  it("removes the rows a live operator.tasks_cleared frame names", () => {
+    const state = aiMergeTaskList(emptyAiState(), [
+      parseAiTask({ task_id: "task-a", title: "Release A", state: "completed", updated_at_ms: 1_000 })!,
+      parseAiTask({ task_id: "task-b", title: "Real work", state: "completed", updated_at_ms: 2_000 })!
+    ]);
+    const cleared = aiApplyEvent(state, ev("operator.tasks_cleared", { count: 1, task_ids: ["task-a"], kept_running: 0, at_ms: 3_000 }), 3_000);
+    expect(Object.keys(cleared.tasks)).toEqual(["task-b"]);
+
+    const malformed = aiApplyEvent(state, ev("operator.tasks_cleared", { task_ids: "nope" }), 3_000);
+    expect(malformed).toBe(state);
   });
 });

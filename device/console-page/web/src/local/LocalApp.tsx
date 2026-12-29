@@ -89,11 +89,11 @@ import {
   aiLiveStatus,
   aiMergeApprovals,
   aiMergeOperator,
-  aiMergeTaskList,
   aiMergeTaskRead,
   aiMergeTaskReadUnderEvents,
   aiPendingApprovals,
   aiRecentTasks,
+  aiReconcileTaskList,
   aiRemoveTasks,
   aiTasksNewestFirst,
   aiTaskView,
@@ -587,6 +587,7 @@ export function LocalApp({
   const loadTasks = useCallback(async () => {
     const seq = ++tasksSeq.current;
     const startVersion = versionRef.current;
+    const readStartedMs = Date.now();
     const result = await listTasks(fetchFn);
     if (seq !== tasksSeq.current || !mountedRef.current) return;
     if (result.kind !== "ok") {
@@ -596,15 +597,10 @@ export function LocalApp({
     setTasksRead({ state: "ok" });
     const fresh = versionRef.current === startVersion;
     const tasks = result.value;
-    applyAi((state) => {
-      if (fresh) return aiMergeTaskList(state, tasks);
-      // Events landed while the list was in flight: add only tasks the stream has not seen yet.
-      let next = state;
-      for (const task of tasks) {
-        if (next.tasks[task.id] === undefined) next = aiMergeTaskList(next, [task]);
-      }
-      return next;
-    });
+    // The list is authoritative: rows absent from it (cleared test tasks, a retention sweep, a
+    // service restart's reset in-memory list) leave the page, unless a live event added them
+    // after the read started. Events landing during the read still win over the older rows.
+    applyAi((state) => aiReconcileTaskList(state, tasks, readStartedMs, fresh, [selectedTaskIdRef.current]));
   }, [fetchFn, applyAi]);
 
   const loadOperator = useCallback(async () => {

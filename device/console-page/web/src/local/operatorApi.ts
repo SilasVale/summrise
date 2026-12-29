@@ -204,9 +204,13 @@ async function aiRequest(
 
 // ── Task reads (`/api/local/tasks`) ───────────────────────────────────────────────────────────
 
-/** `GET /api/local/tasks` → newest-first task summaries (7 s bound). */
+/**
+ * `GET /api/local/tasks` → newest-first task summaries (7 s bound). The page reads the server's
+ * full retained window (max 64) so the list read can reconcile the rows it holds; it draws up to
+ * 40 of them.
+ */
 export async function listTasks(fetchFn: FetchLike = defaultFetch): Promise<AiResult<AiTask[]>> {
-  const answer = await aiRequest("GET", "/api/local/tasks", undefined, fetchFn, AI_READ_TIMEOUT_MS);
+  const answer = await aiRequest("GET", "/api/local/tasks?limit=64", undefined, fetchFn, AI_READ_TIMEOUT_MS);
   if (answer.kind !== "ok") return answer;
   return { kind: "ok", value: parseAiTaskList(answer.value) };
 }

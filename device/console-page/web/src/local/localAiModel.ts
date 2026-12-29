@@ -1241,6 +1241,7 @@ const TASK_EVENT_KINDS = new Set([
   "approval.decided",
   "operator.paused",
   "operator.resumed",
+  "operator.tasks_cleared",
   "handover",
   "task.handed_over",
   "task.handback",
@@ -1736,6 +1737,16 @@ export function aiApplyEvent(state: AiState, raw: AiRawEvent | null | undefined,
       const next: AiState = { ...state, pausedTasks };
       return putTask(next, { ...base, paused, updatedAtMs: at }, nowMs);
     }
+    case "operator.tasks_cleared": {
+      // `POST /api/local/operator/tasks/clear-tests` removed ended test records from the
+      // retained list (the audit/journal rows stay). Drop the named rows from the page too, so
+      // a page that was open during the clear updates at once instead of waiting for a click.
+      const rawIds = eventField(payload, raw, "task_ids");
+      const ids = Array.isArray(rawIds)
+        ? rawIds.filter((id): id is string => typeof id === "string" && id !== "")
+        : [];
+      return ids.length === 0 ? state : aiRemoveTasks(state, ids);
+    }
     case "handover":
     case "task.handed_over": {
       if (taskId === "") return state;
@@ -1810,6 +1821,54 @@ export function aiRemoveTasks(state: AiState, ids: readonly string[]): AiState {
   }
   if (!changed) return state;
   return { ...state, tasks, taskOrder: recomputeOrder(tasks), revision: state.revision + 1 };
+}
+
+/** The newest timestamp a task row carries (used to tell an in-flight live task from a ghost). */
+function taskFreshnessMs(task: AiTask): number {
+  return Math.max(
+    task.updatedAtMs ?? 0,
+    task.lastActivityMs ?? 0,
+    task.startedAtMs ?? 0,
+    task.endedAtMs ?? 0
+  );
+}
+
+/**
+ * Merge an authoritative `/api/local/tasks` read and drop rows that read no longer lists: a
+ * cleared test task, a retention sweep, or a service restart's reset in-memory list. A row is
+ * kept when it is absent from the read but newer than the read's start — a task a live event
+ * delivered while the read was in flight — never a ghost rebuilt from an old event.
+ *
+ * `mergeExisting: false` is for the case where events landed during the read: incoming rows
+ * then only fill gaps, so the read cannot regress richer state the events already updated.
+ */
+export function aiReconcileTaskList(
+  state: AiState,
+  tasks: readonly AiTask[],
+  readStartedMs: number,
+  mergeExisting = true,
+  keepIds: readonly (string | null | undefined)[] = []
+): AiState {
+  const incoming = new Set(tasks.map((task) => task.id));
+  const keep = new Set(keepIds.filter((id): id is string => typeof id === "string" && id !== ""));
+  let base: AiState;
+  if (mergeExisting) {
+    base = aiMergeTaskList(state, tasks);
+  } else {
+    const missing = tasks.filter((task) => state.tasks[task.id] === undefined);
+    base = missing.length > 0 ? aiMergeTaskList(state, missing) : state;
+  }
+  let dropped = false;
+  const kept: Record<string, AiTask> = {};
+  for (const [id, task] of Object.entries(base.tasks)) {
+    if (incoming.has(id) || keep.has(id) || taskFreshnessMs(task) >= readStartedMs) {
+      kept[id] = task;
+      continue;
+    }
+    dropped = true;
+  }
+  if (!dropped) return base;
+  return { ...base, tasks: kept, taskOrder: recomputeOrder(kept), revision: base.revision + 1 };
 }
 
 /**

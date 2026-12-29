@@ -355,8 +355,12 @@ export type LiveHandlers = {
    * Additive: the same raw journal event, before the wasm/`deviceLine` projection. The AI-ops
    * model reads task/call/approval/operator frames itself (the projection only knows session and
    * call rows), so a caller can reduce them without a second stream. Existing callers omit it.
+   *
+   * `replay` is true when the row came from the bounded tail a first `/events` open starts with:
+   * recent history for the activity list, not a current task/call fact. The AI model ignores
+   * those rows so a cleared task's old `task.started` cannot come back as a row on the page.
    */
-  rawDevice?: (device: string, event: DeviceEvent) => void;
+  rawDevice?: (device: string, event: DeviceEvent, replay?: boolean) => void;
   /**
    * Additive: the parsed `/events` `snapshot` frame body whenever one arrives, before projection.
    * A frame that carries no AI fields is a no-op for the AI model; existing callers omit it.
@@ -475,7 +479,7 @@ export function openLiveActivity(
     // only the fields the rail draws and would drop task/approval/operator payloads (and reject a
     // call half that carries no rail `tool`). `rawDevice` sees the relayed envelope as written.
     const raw = rawDeviceEventOf(frame);
-    if (raw !== null) handlers.rawDevice?.(raw.device, raw.event);
+    if (raw !== null) handlers.rawDevice?.(raw.device, raw.event, raw.replay);
     const parsed = liveActivityAsDeviceEvent(frame);
     if (parsed) handlers.device?.(parsed.device, parsed.event);
   };
@@ -500,10 +504,13 @@ export function openLiveActivity(
 }
 
 /**
- * The relayed device envelope as the console wrote it: `{device_event: {device, event}}`.
- * `rawDevice` observers receive the unprojected event; the rail still reads the wasm projection.
+ * The relayed device envelope as the console wrote it: `{device_event: {device, event}}`, with
+ * `"replay": true` on the bounded tail a first open replays. `rawDevice` observers receive the
+ * unprojected event; the rail still reads the wasm projection.
  */
-function rawDeviceEventOf(frame: Record<string, unknown> | null): { device: string; event: DeviceEvent } | null {
+function rawDeviceEventOf(
+  frame: Record<string, unknown> | null
+): { device: string; event: DeviceEvent; replay: boolean } | null {
   if (frame === null) return null;
   const wrapper = frame.device_event;
   if (typeof wrapper !== "object" || wrapper === null || Array.isArray(wrapper)) return null;
@@ -512,7 +519,7 @@ function rawDeviceEventOf(frame: Record<string, unknown> | null): { device: stri
   const rawEvent = record.event;
   if (typeof device !== "string" || device === "") return null;
   if (typeof rawEvent !== "object" || rawEvent === null || Array.isArray(rawEvent)) return null;
-  return { device, event: rawEvent as DeviceEvent };
+  return { device, event: rawEvent as DeviceEvent, replay: frame.replay === true };
 }
 
 function parse(text: unknown): Record<string, unknown> | null {

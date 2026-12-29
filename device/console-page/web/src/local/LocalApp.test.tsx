@@ -418,7 +418,7 @@ function makeServer(initial: Mode = "local", initialRole: "admin" | "member" = "
         install_root: "/opt/summrise"
       });
     }
-    if (url === "/api/local/tasks") return reply(200, { tasks: [] });
+    if (url.split("?")[0] === "/api/local/tasks") return reply(200, { tasks: [] });
     if (url.startsWith("/api/local/tasks/")) return reply(404, { error: "task_unknown", message: "no such task" }, "Not Found");
     if (url.startsWith("/api/local/approvals")) return reply(200, { pending: [], recent: [], limits: {}, revision: 1 });
     if (url === "/api/local/operator/pause") return reply(200, { paused: true, revision: 2 });
