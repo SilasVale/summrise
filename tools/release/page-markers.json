@@ -1,5 +1,5 @@
 {
-  "version": "2.2.20",
+  "version": "2.2.21",
   "note": "Literal substrings from the committed page bundle. Reconcile with dist/index.html; the live page check asserts these markers.",
   "markers": {
     "shell": "data-lf-shell\":\"true\"",
