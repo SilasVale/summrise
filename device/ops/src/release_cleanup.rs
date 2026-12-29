@@ -1,12 +1,12 @@
 //! `release-cleanup`: the detached SYSTEM task that ends the release's auto tasks and leaked probe
-//! tasks after the v2.2.16 rollout, posts the facts to the hub receiver, and unregisters itself.
+//! tasks after a release rollout, posts the facts to the hub receiver, and unregisters itself.
 //!
 //! It only talks to the local loopback API (the AI doors are paused by design at that moment):
 //! `GET /`, `GET /api/panel`, `GET /api/local/tasks`, then for each matching running task
 //! `POST /api/local/operator/pause {"scope":"task","task_id":ID,"paused":true}` followed by
 //! `POST /api/local/operator/tasks/ID/end {"outcome":"completed","reason":"release_cleanup"}`.
 //! Matching is exactly the old cleanup's rule: `origin=auto` tasks started at or after
-//! `--cutoff-ms`, and `origin=api` tasks whose title starts with `Release` and contains `2.2.16`
+//! `--cutoff-ms`, and `origin=api` tasks whose title starts with `Release`
 //! started at or after the cutoff. Unrelated tasks are never touched.
 //!
 //! Order: sleep ~12 s (the register/start probe task must finish), probe before, end matches, probe
@@ -78,8 +78,8 @@ fn encode_path_segment(segment: &str) -> String {
 }
 
 /// Whether a task summary is one the cleanup owns: `origin=auto` at/after the cutoff, or an
-/// `origin=api` release probe (`title` starts with `Release` and contains `2.2.16`) at/after the
-/// cutoff.
+/// `origin=api` release probe (`title` starts with `Release`) at/after the cutoff. The rule is
+/// version-agnostic so a rollout never needs a code edit to clean up its own probe tasks.
 pub fn is_cleanup_target(task: &Value, cutoff_ms: u64) -> bool {
     let started = task
         .get("started_at_ms")
@@ -94,7 +94,7 @@ pub fn is_cleanup_target(task: &Value, cutoff_ms: u64) -> bool {
     }
     if origin == "api" {
         let title = task.get("title").and_then(Value::as_str).unwrap_or("");
-        return title.starts_with("Release") && title.contains("2.2.16");
+        return title.starts_with("Release");
     }
     false
 }
@@ -375,7 +375,7 @@ mod tests {
                 task("auto-old", "auto", "anything", "running", 500),
                 task("probe-new", "api", "Release probe 2.2.16", "running", 1_500),
                 task("probe-nonrelease", "api", "Other 2.2.16", "running", 1_500),
-                task("probe-other-version", "api", "Release probe 2.2.15", "running", 1_500),
+                task("probe-any-version", "api", "Release probe 2.2.15", "running", 1_500),
                 task("probe-old", "api", "Release probe 2.2.16", "running", 500),
                 task("api-other", "api", "Operator work", "running", 2_000),
                 task("auto-done", "auto", "anything", "completed", 2_000),
@@ -386,7 +386,11 @@ mod tests {
         let matched = matching_running(&tasks, cutoff);
         assert_eq!(
             ids_of(&matched),
-            vec!["auto-new".to_owned(), "probe-new".to_owned(),]
+            vec![
+                "auto-new".to_owned(),
+                "probe-new".to_owned(),
+                "probe-any-version".to_owned(),
+            ]
         );
     }
 
