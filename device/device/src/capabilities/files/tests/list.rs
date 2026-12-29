@@ -32,6 +32,43 @@ fn list_is_capped_and_a_larger_directory_is_an_error_not_a_prefix() {
         error.to_string().contains("1000"),
         "the refusal names the cap: {error}"
     );
+    assert!(
+        error.to_string().contains("offset"),
+        "the refusal names the way through: {error}"
+    );
+}
+
+#[test]
+fn a_page_returns_the_requested_slice_of_the_sorted_directory_and_its_total() {
+    let (_dir, root) = rooted("files-list-page");
+    let total = MAX_LIST_ENTRIES + 2;
+    for index in (0..total).rev() {
+        fs::write(root.join(format!("note-{index:04}.txt")), b"x").expect("the fixture entry");
+    }
+
+    let first = list_page(&root, Path::new(""), 0).expect("the first page lists");
+    assert_eq!(first.total, total);
+    assert_eq!(first.entries.len(), MAX_LIST_ENTRIES);
+    assert!(
+        first
+            .entries
+            .windows(2)
+            .all(|pair| pair[0].name < pair[1].name),
+        "each page is sorted by name"
+    );
+
+    let tail = list_page(&root, Path::new(""), MAX_LIST_ENTRIES).expect("the tail lists");
+    assert_eq!(tail.total, total);
+    let names: Vec<&str> = tail
+        .entries
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    assert_eq!(names, ["note-1000.txt", "note-1001.txt"]);
+
+    let past = list_page(&root, Path::new(""), total + 10).expect("a page past the end is empty");
+    assert!(past.entries.is_empty());
+    assert_eq!(past.total, total);
 }
 
 #[cfg(unix)]

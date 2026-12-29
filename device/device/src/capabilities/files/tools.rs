@@ -104,25 +104,25 @@ pub fn call(
             Ok(json!({ "path": arguments.path, "created": true }).to_string())
         }
         "files.list" => {
-            let arguments: PathArgs = parse(arguments, tool)?;
+            let arguments: ListArgs = parse(arguments, tool)?;
             let root = root_for(arguments.root.as_deref(), workspace, shared)?;
-            let entries =
-                list(root, Path::new(&arguments.path)).map_err(|error| refused(tool, error))?;
-            let entries: Vec<Value> = entries
-                .iter()
-                .map(|entry| {
-                    json!({
-                        "name": entry.name,
-                        "kind": match entry.kind {
-                            Kind::File => "file",
-                            Kind::Directory => "directory",
-                            Kind::Other => "other",
-                        },
-                        "len": entry.len,
-                    })
-                })
-                .collect();
-            Ok(Value::Array(entries).to_string())
+            let path = Path::new(&arguments.path);
+            let Some(offset) = arguments.offset else {
+                let entries = list(root, path).map_err(|error| refused(tool, error))?;
+                return Ok(Value::Array(entries_json(&entries)).to_string());
+            };
+            let page = list_page(root, path, offset).map_err(|error| refused(tool, error))?;
+            let entries = entries_json(&page.entries);
+            let next_offset = offset
+                .checked_add(entries.len())
+                .filter(|next| *next < page.total);
+            Ok(json!({
+                "entries": entries,
+                "offset": offset,
+                "total": page.total,
+                "next_offset": next_offset,
+            })
+            .to_string())
         }
         other => Err(ToolError::Internal(format!(
             "{other}: the files capability does not declare this tool"
@@ -154,7 +154,24 @@ fn refused(tool: &str, error: impl std::fmt::Display) -> ToolError {
     ToolError::Refused(format!("{tool}: {error}"))
 }
 
-/// The arguments `files.read` and `files.list` take.
+fn entries_json(entries: &[Entry]) -> Vec<Value> {
+    entries
+        .iter()
+        .map(|entry| {
+            json!({
+                "name": entry.name,
+                "kind": match entry.kind {
+                    Kind::File => "file",
+                    Kind::Directory => "directory",
+                    Kind::Other => "other",
+                },
+                "len": entry.len,
+            })
+        })
+        .collect()
+}
+
+/// The arguments `files.read` and `files.mkdir` take.
 #[allow(dead_code)] // constructed by serde, never by code
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -162,6 +179,20 @@ struct PathArgs {
     path: String,
     /// `workspace` (the default) or the operator-configured `shared` root.
     root: Option<String>,
+}
+
+/// The arguments `files.list` takes.
+///
+/// Without `offset` the answer is the entry array (a directory over the cap is refused). With
+/// `offset` the answer is one page plus the directory's total, so a caller can page a larger
+/// directory.
+#[allow(dead_code)] // constructed by serde, never by code
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListArgs {
+    path: String,
+    root: Option<String>,
+    offset: Option<usize>,
 }
 
 /// The arguments `files.write` takes.

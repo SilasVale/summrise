@@ -45,13 +45,23 @@ function listedPath(args: Record<string, unknown>): string {
   return args.path as string;
 }
 
+/// One paged `files.list` answer; a small mock listing is one complete page.
+function listing(
+  entries: unknown[],
+  offset = 0,
+  total = entries.length,
+  nextOffset: number | null = null
+): string {
+  return JSON.stringify({ entries, offset, total, next_offset: nextOffset });
+}
+
 describe("FilesPage listing", () => {
   beforeEach(() => {
     mocked.mockReset();
   });
 
   it("filters the listing by name without asking the device", async () => {
-    mocked.mockResolvedValue(JSON.stringify(ROOT));
+    mocked.mockResolvedValue(listing(ROOT));
     render(<FilesPage grant={GRANT} />);
     const filter = await screen.findByLabelText("Filter this folder");
     expect(screen.getByText("docs/")).toBeInTheDocument();
@@ -66,7 +76,7 @@ describe("FilesPage listing", () => {
   });
 
   it("says when nothing matches instead of an empty list", async () => {
-    mocked.mockResolvedValue(JSON.stringify(ROOT));
+    mocked.mockResolvedValue(listing(ROOT));
     render(<FilesPage grant={GRANT} />);
     await screen.findByRole("button", { name: "notes.txt" });
 
@@ -101,7 +111,7 @@ describe("FilesPage listing", () => {
     mocked.mockReturnValueOnce(pending);
     const view = render(<FilesPage grant={GRANT} />);
     view.rerender(<FilesPage grant={GRANT} deviceOnline={false} />);
-    await act(async () => { resolveList(JSON.stringify(ROOT)); await pending; });
+    await act(async () => { resolveList(listing(ROOT)); await pending; });
     expect(screen.queryByRole("button", { name: "notes.txt" })).not.toBeInTheDocument();
     expect(screen.getByText("Its files cannot be read.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Refresh list" })).toBeDisabled();
@@ -110,7 +120,7 @@ describe("FilesPage listing", () => {
   it("keeps an unconfigured shared root refusal separate from workspace files", async () => {
     mocked.mockImplementation(async (_grant, name, args) => {
       if (name === "files.list" && args.root === "shared") throw new ToolError("the shared files root is not configured", 200, null, true);
-      if (name === "files.list") return JSON.stringify(ROOT);
+      if (name === "files.list") return listing(ROOT);
       throw new Error(`unexpected ${name}`);
     });
     render(<FilesPage grant={GRANT} />);
@@ -118,10 +128,11 @@ describe("FilesPage listing", () => {
     fireEvent.change(screen.getByLabelText("Root"), { target: { value: "shared" } });
     const refusal = await screen.findByRole("alert");
     expect(refusal).toHaveTextContent(
-      "The files root could not be read. Refresh the list, or check that the machine is online."
+      "The machine could not read the files root. Refresh the list to try again."
     );
     // The device's own words are the line's title, not its sentence.
     expect(refusal).toHaveAttribute("title", "the shared files root is not configured");
+    expect(refusal).not.toHaveTextContent(/check that the machine is online/i);
     expect(screen.queryByRole("button", { name: "notes.txt" })).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("New folder"), { target: { value: "drafts" } });
     expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
@@ -129,7 +140,7 @@ describe("FilesPage listing", () => {
   });
 
   it("keeps the upload control labelled and focusable", async () => {
-    mocked.mockResolvedValue(JSON.stringify(ROOT));
+    mocked.mockResolvedValue(listing(ROOT));
     render(<FilesPage grant={GRANT} />);
     await screen.findByText("notes.txt");
 
@@ -143,18 +154,18 @@ describe("FilesPage listing", () => {
     mocked.mockImplementation(async (_grant, name, args) => {
       if (name !== "files.list") throw new Error(`the test did not expect a ${name} call`);
       calls.push(args);
-      if (args.root === "shared") return JSON.stringify([{ name: "shared.txt", kind: "file", len: 1 }]);
-      return JSON.stringify(ROOT);
+      if (args.root === "shared") return listing([{ name: "shared.txt", kind: "file", len: 1 }]);
+      return listing(ROOT);
     });
 
     render(<FilesPage grant={GRANT} />);
     await screen.findByText("notes.txt");
-    expect(calls[0]).toEqual({ path: "" });
+    expect(calls[0]).toEqual({ path: "", offset: 0 });
 
     fireEvent.change(screen.getByLabelText("Root"), { target: { value: "shared" } });
 
     expect(await screen.findByText("shared.txt")).toBeInTheDocument();
-    expect(calls[calls.length - 1]).toEqual({ path: "", root: "shared" });
+    expect(calls[calls.length - 1]).toEqual({ path: "", root: "shared", offset: 0 });
     expect(screen.queryByText("notes.txt")).not.toBeInTheDocument();
   });
 
@@ -164,8 +175,8 @@ describe("FilesPage listing", () => {
       if (name !== "files.list") throw new Error(`the test did not expect a ${name} call`);
       const path = listedPath(args);
       lists.push(path);
-      if (path === "") return JSON.stringify(ROOT);
-      if (path === "docs") return JSON.stringify(DOCS);
+      if (path === "") return listing(ROOT);
+      if (path === "docs") return listing(DOCS);
       throw new Error(`the test did not expect a listing of ${path}`);
     });
 
@@ -190,7 +201,7 @@ describe("FilesPage listing", () => {
     expect(lists).toEqual(["", "docs"]);
   });
 
-  it("shows the machine's refusal sentence when the root cannot be listed", async () => {
+  it("shows a machine refusal without blaming the network when the root cannot be listed", async () => {
     const sentence = "the files root is not readable by this grant";
     mocked.mockImplementation(async (_grant, name) => {
       if (name === "files.list") throw new ToolError(sentence, 200, null, true);
@@ -201,9 +212,10 @@ describe("FilesPage listing", () => {
 
     expect(await screen.findByText("The machine's files could not be read.")).toBeInTheDocument();
     const refusal = screen.getByText(
-      "The files root could not be read. Refresh the list, or check that the machine is online."
+      "The machine could not read the files root. Refresh the list to try again."
     );
     expect(refusal).toHaveAttribute("title", sentence);
+    expect(refusal).not.toHaveTextContent(/check that the machine is online/i);
     expect(screen.queryByRole("list")).not.toBeInTheDocument();
     // A root the page cannot list offers no write that must fail, and says why once. The name is
     // filled in so Create is disabled by the unreadable root, not by an empty field. Refresh is the
@@ -220,7 +232,7 @@ describe("FilesPage listing", () => {
   });
 
   it("keeps the write controls live when the root is readable", async () => {
-    mocked.mockResolvedValue(JSON.stringify(ROOT));
+    mocked.mockResolvedValue(listing(ROOT));
 
     render(<FilesPage grant={GRANT} />);
     await screen.findByRole("button", { name: "notes.txt" });
@@ -236,6 +248,89 @@ describe("FilesPage listing", () => {
   });
 });
 
+describe("FilesPage paging and listing refusals", () => {
+  beforeEach(() => {
+    mocked.mockReset();
+  });
+
+  it("lists every page of a folder larger than one page", async () => {
+    const calls: Record<string, unknown>[] = [];
+    mocked.mockImplementation(async (_grant, name, args) => {
+      if (name !== "files.list") throw new Error(`the test did not expect a ${name} call`);
+      calls.push(args);
+      if (args.offset === 0) {
+        return listing(
+          [
+            { name: "a.txt", kind: "file", len: 1 },
+            { name: "b.txt", kind: "file", len: 2 }
+          ],
+          0,
+          3,
+          2
+        );
+      }
+      if (args.offset === 2) {
+        return listing([{ name: "c.txt", kind: "file", len: 3 }], 2, 3, null);
+      }
+      throw new Error(`the test did not expect offset ${String(args.offset)}`);
+    });
+
+    render(<FilesPage grant={GRANT} />);
+
+    expect(await screen.findByRole("button", { name: "c.txt" })).toBeInTheDocument();
+    expect(screen.getByText("3 entries: 3 files.")).toBeInTheDocument();
+    expect(calls).toEqual([
+      { path: "", offset: 0 },
+      { path: "", offset: 2 }
+    ]);
+  });
+
+  it("names the page's listing limit instead of listing an enormous folder", async () => {
+    const calls: Record<string, unknown>[] = [];
+    mocked.mockImplementation(async (_grant, name, args) => {
+      if (name !== "files.list") throw new Error(`the test did not expect a ${name} call`);
+      calls.push(args);
+      return listing([{ name: "a.txt", kind: "file", len: 1 }], 0, 6000, 1000);
+    });
+
+    render(<FilesPage grant={GRANT} />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "This folder has 6000 entries, more than the page lists (5000). Use the terminal to browse it, or open a subfolder."
+    );
+    expect(calls).toEqual([{ path: "", offset: 0 }]);
+    expect(screen.queryByRole("button", { name: "a.txt" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
+  });
+
+  it("does not blame the network when the machine refused the listing", async () => {
+    const refusal = "files.list: the directory holds more than 1000 entries; files.list returns at most 1000 per page — pass offset to page through it";
+    mocked.mockRejectedValue(new ToolError(refusal, 200, null, true));
+
+    render(<FilesPage grant={GRANT} />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "The machine could not read the files root. Refresh the list to try again."
+    );
+    expect(alert).not.toHaveTextContent(/check that the machine is online/i);
+    expect(alert).toHaveAttribute("title", refusal);
+  });
+
+  it("still suggests checking the machine when no answer arrived", async () => {
+    mocked.mockRejectedValue(new ToolError("Failed to fetch", 0));
+
+    render(<FilesPage grant={GRANT} />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "The files root could not be read. Refresh the list, or check that the machine is online."
+    );
+    expect(alert).toHaveAttribute("title", "Failed to fetch");
+  });
+});
+
 describe("FilesPage opening a file", () => {
   beforeEach(() => {
     mocked.mockReset();
@@ -243,7 +338,7 @@ describe("FilesPage opening a file", () => {
 
   it("reads a text file with files.read, shows its text, and Close returns to the list", async () => {
     mocked.mockImplementation(async (_grant, name) => {
-      if (name === "files.list") return JSON.stringify(ROOT);
+      if (name === "files.list") return listing(ROOT);
       if (name === "files.read") return "hello world\n";
       throw new Error(`the test did not expect a ${name} call`);
     });
@@ -273,7 +368,7 @@ describe("FilesPage opening a file", () => {
     let resolveFile!: (value: string) => void;
     const pending = new Promise<string>((resolve) => { resolveFile = resolve; });
     mocked.mockImplementation(async (grant, name) => {
-      if (name === "files.list") return JSON.stringify(grant === GRANT ? ROOT : DOCS);
+      if (name === "files.list") return listing(grant === GRANT ? ROOT : DOCS);
       if (name === "files.read") return pending;
       throw new Error(`unexpected ${name}`);
     });
@@ -292,7 +387,7 @@ describe("FilesPage opening a file", () => {
     mocked.mockImplementation(async (_grant, name, args) => {
       if (name === "files.list") {
         lists.push(listedPath(args));
-        return JSON.stringify(ROOT);
+        return listing(ROOT);
       }
       if (name === "files.read") return "hello world\n";
       if (name === "files.write") return JSON.stringify({ path: "notes.txt", bytes: 12 });
@@ -323,7 +418,7 @@ describe("FilesPage opening a file", () => {
   it("keeps the draft after a refused write and can save the same draft again", async () => {
     let writes = 0;
     mocked.mockImplementation(async (_grant, name) => {
-      if (name === "files.list") return JSON.stringify(ROOT);
+      if (name === "files.list") return listing(ROOT);
       if (name === "files.read") return "saved text";
       if (name === "files.write") {
         if (++writes === 1) throw new ToolError("write refused", 200, null, true);
@@ -349,7 +444,7 @@ describe("FilesPage opening a file", () => {
 
   it("reads a file at the 1 MiB boundary but refuses an upload one byte over it", async () => {
     mocked.mockImplementation(async (_grant, name) => {
-      if (name === "files.list") return JSON.stringify([{ name: "boundary.txt", kind: "file", len: 1_048_576 }]);
+      if (name === "files.list") return listing([{ name: "boundary.txt", kind: "file", len: 1_048_576 }]);
       if (name === "files.read") return "boundary text";
       throw new Error(`unexpected ${name}`);
     });
@@ -372,7 +467,7 @@ describe("FilesPage opening a file", () => {
       if (name === "files.list") {
         const path = listedPath(args);
         lists.push(path);
-        return JSON.stringify(path === "" ? ROOT : docs);
+        return listing(path === "" ? ROOT : docs);
       }
       if (name === "files.mkdir") {
         docs = [{ name: "reports", kind: "directory", len: 0 }];
@@ -407,7 +502,7 @@ describe("FilesPage closing a dirty editor", () => {
   /// Open `notes.txt`, let the device answer, and type a draft that is not what the page read.
   async function openAndEdit(rows = ROOT) {
     mocked.mockImplementation(async (_grant, name, args) => {
-      if (name === "files.list") return JSON.stringify(rows);
+      if (name === "files.list") return listing(rows);
       if (name === "files.read") return args.path === "other.txt" ? "second file\n" : "hello world\n";
       if (name === "files.write") return JSON.stringify({ path: "notes.txt", bytes: 12 });
       throw new Error(`the test did not expect a ${name} call`);
@@ -431,13 +526,15 @@ describe("FilesPage closing a dirty editor", () => {
     const dialog = screen.getByRole("dialog", { name: "Discard unsaved changes?" });
     expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
     expect(root).toHaveValue("workspace");
-    expect(mocked).not.toHaveBeenCalledWith(GRANT, "files.list", { path: "", root: "shared" });
+    expect(mocked).not.toHaveBeenCalledWith(GRANT, "files.list", { path: "", root: "shared", offset: 0 });
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.getByLabelText("Text editor")).toHaveValue("hello again\n");
 
     fireEvent.change(root, { target: { value: "shared" } });
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Discard changes" }));
-    await waitFor(() => expect(mocked).toHaveBeenCalledWith(GRANT, "files.list", { path: "", root: "shared" }));
+    await waitFor(() =>
+      expect(mocked).toHaveBeenCalledWith(GRANT, "files.list", { path: "", root: "shared", offset: 0 })
+    );
     expect(root).toHaveValue("shared");
     expect(screen.queryByLabelText("Text editor")).not.toBeInTheDocument();
     expect(mocked).not.toHaveBeenCalledWith(GRANT, "files.write", expect.anything());
@@ -526,7 +623,7 @@ describe("FilesPage review boundaries", () => {
 
   it("preserves the draft and directory through temporary offline and reconnect", async () => {
     mocked.mockImplementation(async (_grant, name, args) => {
-      if (name === "files.list") return JSON.stringify(args.path === "docs" ? DOCS : ROOT);
+      if (name === "files.list") return listing(args.path === "docs" ? DOCS : ROOT);
       if (name === "files.read") return "saved";
       if (name === "files.write") return JSON.stringify({ path: "docs/inner.txt", bytes: 5 });
       throw new Error(`unexpected ${name}`);
@@ -555,7 +652,7 @@ describe("FilesPage review boundaries", () => {
     let resolveFile!: (value: string) => void;
     const pending = new Promise<string>((resolve) => { resolveFile = resolve; });
     mocked.mockImplementation(async (_grant, name, args) => {
-      if (name === "files.list") return JSON.stringify([...ROOT, { name: "other.txt", kind: "file", len: 5 }]);
+      if (name === "files.list") return listing([...ROOT, { name: "other.txt", kind: "file", len: 5 }]);
       if (name === "files.read") return args.path === "other.txt" ? pending : "first file";
       throw new Error(`unexpected ${name}`);
     });
@@ -585,7 +682,7 @@ describe("FilesPage review boundaries", () => {
     const newRequest = new Promise<string>((resolve) => { resolveNew = resolve; });
     let mutations = 0;
     mocked.mockImplementation(async (_grant, name, args) => {
-      if (name === "files.list") return JSON.stringify(args.root === "shared" ? [{ name: "shared.txt", kind: "file", len: 5 }] : ROOT);
+      if (name === "files.list") return listing(args.root === "shared" ? [{ name: "shared.txt", kind: "file", len: 5 }] : ROOT);
       if (name === "files.read") return "saved";
       if (name === "files.write" || name === "files.mkdir") return ++mutations === 1 ? oldRequest : newRequest;
       throw new Error(`unexpected ${name}`);
@@ -650,7 +747,7 @@ describe("FilesPage review boundaries", () => {
 
   it.each(["root", "offline", "unmount"] as const)("does not dispatch an upload whose file read finishes after %s", async (transition) => {
     mocked.mockImplementation(async (_grant, name, args) => {
-      if (name === "files.list") return JSON.stringify(args.root === "shared" ? [{ name: "shared.txt", kind: "file", len: 5 }] : ROOT);
+      if (name === "files.list") return listing(args.root === "shared" ? [{ name: "shared.txt", kind: "file", len: 5 }] : ROOT);
       if (name === "files.write") return JSON.stringify({ path: "upload.txt", bytes: 3 });
       throw new Error(`unexpected ${name}`);
     });
@@ -691,7 +788,7 @@ describe("FilesPage binary files", () => {
     const refusal = 'files.read: the file is not UTF-8 text; ask for encoding "base64"';
     mocked.mockImplementation(async (_grant, name, args) => {
       if (name === "files.list") {
-        return JSON.stringify([{ name: "blob.bin", kind: "file", len: 4 }]);
+        return listing([{ name: "blob.bin", kind: "file", len: 4 }]);
       }
       if (name === "files.read") {
         if (args.encoding === "base64") return "AAECAw==";
@@ -766,7 +863,7 @@ describe("FilesPage Chinese locale", () => {
 
   it("renders the empty folder, headings and actions in Chinese", async () => {
     resetLocaleForTest("zh");
-    mocked.mockResolvedValue(JSON.stringify([]));
+    mocked.mockResolvedValue(listing([]));
     render(<FilesPage grant={GRANT} />);
     expect(await screen.findByRole("heading", { name: "文件" })).toBeInTheDocument();
     expect(await screen.findByText("此文件夹为空。使用“新建文件夹”或“上传文件”添加内容。")).toBeInTheDocument();

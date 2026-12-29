@@ -40,14 +40,14 @@ mod types;
 pub use constants::MAX_LIST_ENTRIES;
 #[cfg(test)]
 use hooks::{before_list_enumeration, set_before_list_enumeration};
-pub use ops::{list, read, read_preview};
+pub use ops::{list, list_page, read, read_preview};
 use ops::{mkdir, read_baseline_prefix, write};
 pub use path::resolve_dir;
 use path::*;
 #[cfg(test)]
 pub use tools::names;
 pub use tools::{call, owns};
-pub use types::{Entry, FilesError, Kind, Preview};
+pub use types::{Entry, FilesError, Kind, ListPage, Preview};
 
 #[cfg(test)]
 mod tests;

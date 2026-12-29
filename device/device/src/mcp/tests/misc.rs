@@ -57,6 +57,19 @@ async fn the_shared_root_is_opt_in_and_its_paths_stay_inside_it() {
     // The workspace is still separate, and a root the operator did not configure is refused.
     let workspace = client.call("files.list", json!({ "path": "" })).await;
     assert!(!text_of(&workspace).contains("tmp.txt"));
+    let shared_list = client
+        .call("files.list", json!({ "root": "shared", "path": "" }))
+        .await;
+    let shared_entries: Value =
+        serde_json::from_str(text_of(&shared_list)).expect("the shared listing is JSON");
+    assert!(
+        shared_entries
+            .as_array()
+            .expect("the default list answer is an array")
+            .iter()
+            .any(|entry| entry["name"] == "tmp.txt"),
+        "{shared_list}"
+    );
     let refused = client
         .call(
             "files.write",
@@ -140,6 +153,50 @@ async fn a_file_written_through_mcp_reads_back_through_mcp() {
     assert_eq!(todo["kind"], "file");
     assert_eq!(todo["len"], 8);
 }
+
+#[tokio::test]
+async fn files_list_pages_with_offset_and_reports_the_total() {
+    let device = start("mcp-files-list-pages").await;
+    let mut client = Client::authorized(&device);
+    client.initialize().await;
+
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        let written = client
+            .call("files.write", json!({ "path": name, "content": name }))
+            .await;
+        assert_eq!(written["result"]["isError"], false, "{written}");
+    }
+
+    let page_answer = client
+        .call("files.list", json!({ "path": "", "offset": 1 }))
+        .await;
+    assert_eq!(page_answer["result"]["isError"], false, "{page_answer}");
+    let page: Value =
+        serde_json::from_str(text_of(&page_answer)).expect("a paged listing is one JSON object");
+    assert_eq!(page["offset"], 1);
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["next_offset"], Value::Null);
+    let names: Vec<&str> = page["entries"]
+        .as_array()
+        .expect("the page carries entries")
+        .iter()
+        .map(|entry| entry["name"].as_str().expect("each entry names its file"))
+        .collect();
+    assert_eq!(names, ["b.txt", "c.txt"]);
+
+    let all: Value = serde_json::from_str(text_of(
+        &client.call("files.list", json!({ "path": "" })).await,
+    ))
+    .expect("the default listing is JSON");
+    assert_eq!(
+        all.as_array()
+            .expect("the default list answer is an array")
+            .len(),
+        3,
+        "a call without offset keeps the existing array answer"
+    );
+}
+
 #[tokio::test]
 async fn memory_appended_through_mcp_is_found_by_search() {
     let device = start("mcp-memory-round-trip").await;

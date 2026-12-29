@@ -1176,7 +1176,28 @@ function handle(state, req, res) {
       }
       if (name === 'runs.list') return text(allRunRecords(state));
       if (name === 'terminal.list') return text([]);
-      if (name === 'files.list') return text(args.root === 'shared' ? [] : [{ name: 'notes.txt', kind: 'file', len: 12 }, { name: 'docs', kind: 'directory', len: 0 }]);
+      if (name === 'files.list') {
+        // The page pages a folder larger than one page; split the fixture root over two pages so
+        // the real-browser run exercises next_offset rather than only the happy path.
+        const entries = args.root === 'shared'
+          ? []
+          : [
+              { name: 'docs', kind: 'directory', len: 0 },
+              { name: 'notes.txt', kind: 'file', len: 12 },
+              { name: 'readme.md', kind: 'file', len: 5 }
+            ];
+        if (typeof args.offset === 'number') {
+          const offset = Math.max(0, args.offset);
+          const page = entries.slice(offset, offset + 2);
+          return text({
+            entries: page,
+            offset,
+            total: entries.length,
+            next_offset: offset + page.length < entries.length ? offset + page.length : null
+          });
+        }
+        return text(entries);
+      }
       if (name === 'files.read') return text('meeting notes\nthe checkout layout fix is tracked in task-demo');
       if (name === 'plugins.list') return text([
         { id: 'plugin-git', namespace: 'git', name: 'Git tools', version: '0.4.1', description: 'Read-only repository status, diff and log helpers for the local workspace.', state: 'running', tools: 3, path: '~/.summrise/plugins/git', last_error: null },
@@ -1947,6 +1968,14 @@ async function runHomeLeg(browser, html, evidenceDir) {
     await assertNoHumanControls(page, state, 'local tools');
     await settle(page);
     await shot(page, evidenceDir, 'home-local-tools.png');
+    // The Files tab pages the workspace root: the fixture splits its three entries over two pages.
+    await page.click('[data-lf-local-tools-tab="files"]');
+    await waitFor(async () => (await page.locator('[data-lf-local-tools-body="files"]').innerText()).includes('3 个条目：1 个文件夹，2 个文件。'), { label: 'local tools Files tab listing' });
+    const filesText = await page.locator('[data-lf-local-tools-body="files"]').innerText();
+    for (const needle of ['文件', '根目录', '工作区', 'notes.txt', 'docs', 'readme.md']) assert(filesText.includes(needle), `local tools Files ${needle}: ${filesText.replace(/\n/g, ' | ').slice(0, 500)}`);
+    assertEqual(await page.locator('[data-lf-local-tools-body="files"] [role="alert"]').count(), 0, 'local tools Files tab has no listing error');
+    await settle(page);
+    await shot(page, evidenceDir, 'home-local-tools-files.png');
     await page.click('[data-lf-local-tools-close]');
     await waitFor(async () => (await page.locator('[data-lf-local-tools]').count()) === 0, { label: 'local tools drawer closed' });
     assertEqual(await page.locator('[data-lf-thread]').count(), 1, 'thread visible after closing local tools');
@@ -2146,7 +2175,7 @@ async function runHomeLeg(browser, html, evidenceDir) {
       await fixture.close();
     }
   }
-  evidence.shots = ['home-running.png', 'home-paused.png', 'live-card-browser.png', 'live-expanded.png', 'live-expanded-browser.png', 'live-expanded-390.png', 'home-local-tools.png', 'settings-advanced-legacy.png', 'home-clear-before.png', 'home-clear-after.png'];
+  evidence.shots = ['home-running.png', 'home-paused.png', 'live-card-browser.png', 'live-expanded.png', 'live-expanded-browser.png', 'live-expanded-390.png', 'home-local-tools.png', 'home-local-tools-files.png', 'settings-advanced-legacy.png', 'home-clear-before.png', 'home-clear-after.png'];
   return evidence;
 }
 

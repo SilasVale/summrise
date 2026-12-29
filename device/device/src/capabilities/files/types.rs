@@ -28,6 +28,15 @@ pub struct Entry {
     pub len: u64,
 }
 
+/// One page of a directory listing and the directory's total entry count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListPage {
+    /// The requested slice of the name-sorted entries; at most [`MAX_LIST_ENTRIES`] long.
+    pub entries: Vec<Entry>,
+    /// How many entries the directory holds in total.
+    pub total: usize,
+}
+
 /// A bounded, UTF-8-only view of one file, for the panel's read-only preview.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preview {
@@ -71,7 +80,7 @@ pub enum FilesError {
     /// trailing dot. Resolving it would touch a name `list` does not report, so it is refused.
     #[cfg_attr(not(windows), allow(dead_code))]
     AlternateSpelling,
-    /// The directory holds more entries than [`list`] returns.
+    /// The directory holds more entries than [`list`] returns without paging.
     TooManyEntries {
         /// The cap.
         max: usize,
@@ -115,7 +124,8 @@ impl fmt::Display for FilesError {
             ),
             FilesError::TooManyEntries { max } => write!(
                 f,
-                "the directory holds more than {max} entries; files.list is capped at {max}"
+                "the directory holds more than {max} entries; files.list returns at most {max} \
+                 per page — pass offset to page through it"
             ),
             FilesError::TooLarge { len, max } => {
                 write!(f, "the file is {len} bytes; the cap is {max}")

@@ -73,6 +73,16 @@ fn every_registry_tool_is_advertised_with_its_description_and_a_schema() {
         "a mkdir names the one directory it creates"
     );
     assert_eq!(schema("files.list")["required"], json!(["path"]));
+    assert_eq!(
+        schema("files.list")["properties"]["root"]["enum"],
+        json!(["workspace", "shared"]),
+        "files.list names the shared root it already accepts"
+    );
+    assert_eq!(
+        schema("files.list")["properties"]["offset"]["minimum"],
+        0,
+        "files.list pages from a zero-based entry offset"
+    );
     let restart_schema = schema("host.restart");
     assert_eq!(
         restart_schema["type"], "object",
@@ -1063,7 +1073,7 @@ fn every_schemas_required_set_is_the_parsers_required_set() {
             Required::new(&["path", "content"], &["root", "encoding"]),
         ),
         ("files.mkdir", Required::new(&["path"], &["root"])),
-        ("files.list", Required::new(&["path"], &["root"])),
+        ("files.list", Required::new(&["path"], &["root", "offset"])),
         ("memory.append", Required::new(&["text"], &["tags"])),
         ("memory.update", Required::new(&["id", "text", "tags"], &[])),
         ("memory.delete", Required::new(&["id"], &[])),

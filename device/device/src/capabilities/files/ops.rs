@@ -10,6 +10,42 @@ use super::*;
 /// A directory with more entries is [`FilesError::TooManyEntries`], not a truncated list: a client
 /// cannot tell a capped prefix from the whole directory, so the cap is an error it can act on.
 pub fn list(root: &Path, rel: &Path) -> Result<Vec<Entry>, FilesError> {
+    let (mut entries, truncated) = collect_entries(root, rel, Some(MAX_LIST_ENTRIES))?;
+    if truncated {
+        return Err(FilesError::TooManyEntries {
+            max: MAX_LIST_ENTRIES,
+        });
+    }
+    entries.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(entries)
+}
+
+/// One page of the name-sorted entries under `rel`, with the directory's total count.
+///
+/// Unlike [`list`], a directory over [`MAX_LIST_ENTRIES`] is not a refusal: the page holds the
+/// entries at `offset..offset + MAX_LIST_ENTRIES`. An offset past the end is an empty page (the
+/// total still says how many entries exist).
+pub fn list_page(root: &Path, rel: &Path, offset: usize) -> Result<ListPage, FilesError> {
+    let (mut entries, _) = collect_entries(root, rel, None)?;
+    entries.sort_by(|left, right| left.name.cmp(&right.name));
+    let total = entries.len();
+    let entries = entries
+        .into_iter()
+        .skip(offset)
+        .take(MAX_LIST_ENTRIES)
+        .collect();
+    Ok(ListPage { entries, total })
+}
+
+/// Enumerate one directory under the capability's path rules.
+///
+/// `limit` bounds how many entries are read; when a further entry exists past `limit`, the flag is
+/// true and the caller decides whether that is a refusal ([`list`]) or an unbounded page scan.
+fn collect_entries(
+    root: &Path,
+    rel: &Path,
+    limit: Option<usize>,
+) -> Result<(Vec<Entry>, bool), FilesError> {
     // Keep the typed preflight and its established refusal vocabulary. The actual enumeration then
     // opens the root once as a capability and walks the preflight's canonical root-relative directory
     // through directory handles. Internal absolute symlinks keep working, while replacing a checked
@@ -29,12 +65,12 @@ pub fn list(root: &Path, rel: &Path) -> Result<Vec<Entry>, FilesError> {
         root_dir.open_dir(relative).map_err(FilesError::Io)?
     };
 
-    let mut entries = Vec::new();
+    let mut entries: Vec<Entry> = Vec::new();
     for entry in directory.entries().map_err(FilesError::Io)? {
-        if entries.len() >= MAX_LIST_ENTRIES {
-            return Err(FilesError::TooManyEntries {
-                max: MAX_LIST_ENTRIES,
-            });
+        if let Some(limit) = limit {
+            if entries.len() >= limit {
+                return Ok((entries, true));
+            }
         }
         let entry = entry.map_err(FilesError::Io)?;
         let name = entry
@@ -53,8 +89,7 @@ pub fn list(root: &Path, rel: &Path) -> Result<Vec<Entry>, FilesError> {
         };
         entries.push(Entry { name, kind, len });
     }
-    entries.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok(entries)
+    Ok((entries, false))
 }
 
 /// Read `rel` (a file relative to `root`) into memory, refusing anything over `max_bytes`.

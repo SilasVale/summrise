@@ -16,7 +16,8 @@ paged. A read page defaults to 64 KiB; pass `cursor` (a raw byte offset) and `ma
 1 MiB) to page through a file up to 1 MiB. Through `/mcp/all` the answer rides one 1 MiB mesh \
 frame, so a page is capped lower (128 KiB of text or 640 KiB of base64, noted in the metadata) \
 and the `next` hint always asks for a reachable page. A directory with more than 1000 entries is \
-refused rather than truncated.";
+refused rather than truncated; pass `offset` to list it one page of at most 1000 entries at a \
+time.";
 
 /// This capability's declaration: the one place its tools and their schemas are written down.
 pub const CAPABILITY: Capability = Capability {
@@ -47,7 +48,7 @@ pub const CAPABILITY: Capability = Capability {
         ToolDef {
             name: "files.list",
             destructive: false,
-            description: "Use when you need to see the entries of a directory inside the device's files root.\n\nList a directory inside one of this machine's files roots, sorted, at most 1000 entries. Pass root: \"shared\" to use the operator-configured second root.",
+            description: "Use when you need to see the entries of a directory inside the device's files root.\n\nList a directory inside one of this machine's files roots, sorted by name. Without `offset`, the answer is an array of at most 1000 entries; a larger directory is refused — pass `offset` to page through it. With `offset`, the answer is `{entries, offset, total, next_offset}` with at most 1000 entries from that zero-based position; `next_offset` is null at the end. Pass root: \"shared\" to use the operator-configured second root.",
             schema: Some(list_schema),
         },
     ],
@@ -141,7 +142,17 @@ fn list_schema() -> Value {
         "properties": {
             "path": {
                 "type": "string",
-                "description": "A directory relative to the files root; \"\" lists the root. Returns at most 1000 entries, sorted; a larger directory is an error."
+                "description": "A directory relative to the files root; \"\" lists the root. Returns at most 1000 entries per page, sorted; without offset a larger directory is an error."
+            },
+            "root": {
+                "type": "string",
+                "enum": ["workspace", "shared"],
+                "description": "Which configured root the path is relative to. workspace is the default; shared exists only when the operator configured it."
+            },
+            "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Return one page of at most 1000 entries starting at this zero-based position, as {entries, offset, total, next_offset}. Omit it for the array answer (a directory over 1000 entries is refused)."
             }
         },
         "required": ["path"],

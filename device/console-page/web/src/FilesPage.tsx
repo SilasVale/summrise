@@ -13,7 +13,7 @@ import { Modal } from "./Modal";
 import { useRequestGate } from "./requests";
 import { downloadFile } from "./download";
 import { FileDiffPane } from "./FileDiffPane";
-import { callTool, type Grant } from "./terminal";
+import { callTool, ToolError, type Grant } from "./terminal";
 import { ErrorLine } from "./ui/ErrorLine";
 import { Skeleton } from "./ui/Skeleton";
 import { tr, useTr } from "./local/locale";
@@ -50,6 +50,53 @@ type Failure = { text: string; detail?: string };
 
 /// The device's cap on one `files.read`/`files.write` payload; uploads are refused here first.
 const MAX_FILE_BYTES = 1024 * 1024;
+
+/**
+ * The most entries the page loads into one folder view.
+ *
+ * The device pages `files.list` at 1000 entries per call; following `next_offset` lets a folder
+ * just over that cap open instead of failing. This page-side bound keeps an enormous directory
+ * from becoming an unbounded chain of calls and DOM rows; past it the page says the count and
+ * points to the terminal instead of pretending the folder is unreadable or silently truncating it.
+ */
+const MAX_LISTED_ENTRIES = 5000;
+
+/** One page of `files.list`; see the capability's paged answer. */
+type Listing = { entries: Entry[]; total: number; nextOffset: number | null };
+
+/** The folder is larger than the page will load; the catch names the count and the page's bound. */
+class ListingTooLarge extends Error {
+  constructor(readonly total: number) {
+    super(`the folder has ${total} entries`);
+    this.name = "ListingTooLarge";
+  }
+}
+
+/** Parse one paged `files.list` answer; an unexpected shape is an error, never an empty folder. */
+function parseListing(raw: string): Listing {
+  const parsed: unknown = JSON.parse(raw);
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("The machine returned an unexpected files listing.");
+  }
+  const page = parsed as { entries?: unknown; total?: unknown; next_offset?: unknown };
+  if (
+    !Array.isArray(page.entries) ||
+    typeof page.total !== "number" ||
+    !Number.isInteger(page.total) ||
+    page.total < 0 ||
+    (page.next_offset !== null &&
+      (typeof page.next_offset !== "number" ||
+        !Number.isInteger(page.next_offset) ||
+        page.next_offset <= 0))
+  ) {
+    throw new Error("The machine returned an unexpected files listing.");
+  }
+  return {
+    entries: page.entries as Entry[],
+    total: page.total,
+    nextOffset: page.next_offset as number | null
+  };
+}
 
 /**
  * The device's files root, as a page.
@@ -136,14 +183,25 @@ export function FilesPage({
       setLoadingDir(true);
       setListError(null);
       try {
-        const rows = JSON.parse(
-          await callTool(
+        const rows: Entry[] = [];
+        let offset = 0;
+        for (;;) {
+          if (viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
+          const raw = await callTool(
             grant,
             "files.list",
-            root === "workspace" ? { path: wanted } : { path: wanted, root }
-          )
-        ) as Entry[];
-        if (listGate.stale(ticket)) return;
+            root === "workspace" ? { path: wanted, offset } : { path: wanted, root, offset }
+          );
+          if (listGate.stale(ticket)) return;
+          const page = parseListing(raw);
+          if (page.total > MAX_LISTED_ENTRIES) throw new ListingTooLarge(page.total);
+          rows.push(...page.entries);
+          if (page.nextOffset === null) break;
+          if (page.nextOffset <= offset) {
+            throw new Error("The machine returned a files listing that does not advance.");
+          }
+          offset = page.nextOffset;
+        }
         listed.current = true;
         setRootUnreadable(false);
         // The device sorts by name; the page's order is the file manager's: folders, files, then
@@ -162,9 +220,24 @@ export function FilesPage({
           setNote(tr("无法读取这台电脑上的文件。", "The machine's files could not be read."));
           setRootUnreadable(true);
         }
-        setListError({
-          text:
-            wanted === ""
+        const tooLarge = cause instanceof ListingTooLarge;
+        const refused = cause instanceof ToolError && cause.fromDevice;
+        const text = tooLarge
+          ? tr(
+              `此文件夹有 ${cause.total} 个条目，超过页面可显示的 ${MAX_LISTED_ENTRIES} 个。请使用终端浏览，或打开子文件夹。`,
+              `This folder has ${cause.total} entries, more than the page lists (${MAX_LISTED_ENTRIES}). Use the terminal to browse it, or open a subfolder.`
+            )
+          : refused
+            ? wanted === ""
+              ? tr(
+                  "机器无法读取文件根目录。请刷新列表后重试。",
+                  "The machine could not read the files root. Refresh the list to try again."
+                )
+              : tr(
+                  `机器无法读取文件夹 ${displayFile(wanted)}。请刷新列表后重试。`,
+                  `The machine could not read the folder ${displayFile(wanted)}. Refresh the list to try again.`
+                )
+            : wanted === ""
               ? tr(
                   "无法读取文件根目录。请刷新列表，或检查机器是否在线。",
                   "The files root could not be read. Refresh the list, or check that the machine is online."
@@ -172,8 +245,10 @@ export function FilesPage({
               : tr(
                   `无法读取文件夹 ${displayFile(wanted)}。请刷新列表，或检查机器是否在线。`,
                   `The folder ${displayFile(wanted)} could not be read. Refresh the list, or check that the machine is online.`
-                ),
-          detail: message(cause)
+                );
+        setListError({
+          text,
+          detail: tooLarge ? undefined : message(cause)
         });
       } finally {
         if (!listGate.stale(ticket)) setLoadingDir(false);
@@ -1015,8 +1090,8 @@ export function FilesPage({
         <summary>{t("限制", "Limits")}</summary>
         <p className="hint">
           {t(
-            "路径相对于机器的文件根目录。条目超过 1000 个的文件夹会被拒绝，并显示机器给出的说明；如果 UTF-8 读取因文件不是文本而被拒绝，可以改用 base64 打开。1 MiB 的读取上限同样适用于 base64，因此超限文件无法打开或下载。保存会替换整个文件；上传会替换同名文件。两者上限均为 1 MiB。机器没有删除或重命名工具，所以本页也不提供这两项操作。",
-            "Paths are relative to the machine's files root. A folder with more than 1000 entries is refused with the machine's sentence, and a UTF-8 read that refuses because the file is not text can be opened as base64. The 1 MiB read cap applies to base64 too, so an over-cap file cannot be opened or downloaded. Saving replaces the whole file; an upload replaces a file of the same name. Both are capped at 1 MiB. The machine has no delete or rename tool, so this page offers neither."
+            "路径相对于机器的文件根目录。大文件夹会分页读取，最多显示 5000 个条目；超过这个数量时页面会说明并指向终端。如果 UTF-8 读取因文件不是文本而被拒绝，可以改用 base64 打开。1 MiB 的读取上限同样适用于 base64，因此超限文件无法打开或下载。保存会替换整个文件；上传会替换同名文件。两者上限均为 1 MiB。机器没有删除或重命名工具，所以本页也不提供这两项操作。",
+            "Paths are relative to the machine's files root. Large folders are read page by page and the page lists up to 5000 entries; past that it says so and points to the terminal. A UTF-8 read that refuses because the file is not text can be opened as base64. The 1 MiB read cap applies to base64 too, so an over-cap file cannot be opened or downloaded. Saving replaces the whole file; an upload replaces a file of the same name. Both are capped at 1 MiB. The machine has no delete or rename tool, so this page offers neither."
           )}
         </p>
       </details>
