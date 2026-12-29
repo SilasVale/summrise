@@ -1,9 +1,9 @@
 # E2a internal-trust Authenticode signing (2026-12-27)
 
-**Status:** implemented in v2.2.16, carried in v2.2.17, v2.2.18 and v2.2.19; **internal trust only**.
+**Status:** implemented in v2.2.16, carried in v2.2.17, v2.2.18, v2.2.19 and v2.2.20; **internal trust only**.
 
-**Release closeout (2026-12-29):** v2.2.19 carries the same E2a internal-trust
-signing as 2.2.16/2.2.17/2.2.18: 7 payload files signed and verified in CI (launch, device, helper,
+**Release closeout (2026-12-29):** v2.2.20 carries the same E2a internal-trust
+signing as 2.2.16/2.2.17/2.2.18/2.2.19: 7 payload files signed and verified in CI (launch, device, helper,
 ops, ops-bootstrap, desktop, Setup); root installed on 9VH/84T; payload and Setup verified on both
 during the rollout and again through the rollback drill. This remains internal trust only; E2b is
 still an OWNER decision.

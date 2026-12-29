@@ -1,7 +1,8 @@
 # Foolproof pages (2026-12-28)
 
 Status: **operator-directed 2026-12-28; shipped in v2.2.18 (2026-12-29
-operator-feedback amendment in §5); the 2026-12-29 v2.2.19 pass is §6.** This
+operator-feedback amendment in §5); the 2026-12-29 v2.2.19 pass is §6; the 2026-12-29
+v2.2.20 task-list fix is §7 (no page-shape change).** This
 record covers the second pass over the local page's first-level information: the workbench's
 live view, onboarding, update/rollback, devices and groups, and the group-management panel. It
 supersedes the `展开实时画面` / desktop-workbench entry in
@@ -169,6 +170,28 @@ before they could act:
 - **Unchanged:** no pause/approval/takeover/end control is added; `approval_ui=0` and the
   read-only page rules stand; protocol, topology, group state and token format are unchanged.
 
+## 7. Task-list ghost fix (2026-12-29, v2.2.20)
+
+`v2.2.20` is a page/event-stream fix with **no page-shape or marker change**. The local
+`/events` stream opens with a bounded replay of the newest 64 journal rows; those rows are
+history for the activity rail, but the page's AI reducer used to rebuild tasks from their
+`task.started`/`task.ended` payloads. Because `GET /api/local/tasks` only merged into state, a
+test task that `clear-tests` (or a restart) had removed could come back as a ghost row; clicking
+it hit `404 task_unknown` and 2.2.19's 404 handling dropped just that row. The fix:
+
+- Rust marks opening-tail rows `replay: true` on the `device` frame wrapper (live rows carry no
+  flag); `localFeed.ts` ignores replayed rows for AI task/call state while the activity rail still
+  draws them as history.
+- The page applies the live `operator.tasks_cleared` journal event by removing its `task_ids`.
+- `listTasks` reads `GET /api/local/tasks?limit=64`; `aiReconcileTaskList` reconciles each
+  authoritative read: rows absent from the list are dropped unless a live event added them after
+  the read began or they are the selected task, and newer event rows win over older read rows.
+- The page-marker table keeps the same 44 keys / 41 required (only the version field moves to
+  2.2.20); no visible page layout changed.
+
+Evidence: `/home/zss/lf-evidence/2.2.20-release/` and the 2026-12-29 v2.2.20 acceptance
+addendum.
+
 ## Unchanged
 
 - No login, operator token, cookie, public origin or `fleet` route is introduced.
@@ -223,7 +246,8 @@ Local page (`device/console-page/web`), with the built `dist/index.html`:
   1600/980/760/390, the live panel at 390, and the terminal drawer.
 - **Real-device check:** rebuilt `summrise-device` from this tree and drove a temporary instance
   on a fresh data directory (`--port 18080`); see `/home/zss/lf-evidence/foolproof-pages-20261228/EVIDENCE.md`
-  for the 2026-12-29 pass (new page + Chinese drawer); the 2026-12-29 v2.2.19 pass is §6. The
+  for the 2026-12-29 pass (new page + Chinese drawer); the 2026-12-29 v2.2.19 pass is §6; the
+  2026-12-29 v2.2.20 task-list fix is §7. The
   2.2.18 release embedded the §5 build; the 2.2.19 release embeds the §6 build and the live
   canary page serves it.
 - `scripts/build-web.sh --check` — passed at commit time over the committed page bundle.

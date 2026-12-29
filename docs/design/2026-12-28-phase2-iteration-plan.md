@@ -6,12 +6,16 @@ release, not separate releases. One source CI, one installer CI, one rollout, on
 verification, one docs closeout. This file is the approved plan record; the UI/MCP design is
 [2026-12-28-one-task-one-thread.md](2026-12-28-one-task-one-thread.md).
 
-**Follow-up (2026-12-29, v2.2.19):** v2.2.19 shipped the 2026-12-29 operator-feedback
+**Follow-up (2026-12-29, v2.2.20):** v2.2.20 is a task-list ghost-fix patch on v2.2.19
+(replay-marked `/events` tail ignored by AI state, live `operator.tasks_cleared`, authoritative
+task-list reconciliation; no protocol or page-layout change); v2.2.19 shipped the 2026-12-29
+operator-feedback
 pass on 2.2.18: a quiet task thread, first-visit language following the browser,
 `清除测试任务 (N)` + `POST /api/local/operator/tasks/clear-tests {}`, and `summrise-ops
 release-cleanup` clearing ended test records; protocol, topology, group state and token format
 unchanged. The signed 2026-12-20 acceptance remains accepted canary, PARTIAL / WAIVED; see the
-[2026-12-29 v2.2.19 addendum](2026-12-29-acceptance-addendum-v2.2.19.md).
+[2026-12-29 v2.2.19 addendum](2026-12-29-acceptance-addendum-v2.2.19.md) and the
+[2026-12-29 v2.2.20 addendum](2026-12-29-acceptance-addendum-v2.2.20.md).
 
 **Follow-up (2026-12-29, v2.2.18):** v2.2.18 shipped the 2026-12-28 foolproof-pages pass and the
 2026-12-29 operator-feedback pass (in-task `操作显示` live card, Chinese `本机工具` drawer,

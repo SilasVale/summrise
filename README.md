@@ -94,33 +94,32 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 ```
 
 **Where it stands (2026-12-29).** The **hostless cutover was executed** on 2026-12-20: vm2
-(`100.85.163.159`) is a hostless `role: node`, group `Local` 3/3. **2.2.19 is the published
-canary** (`v2.2.19`, source `main` `82a0b3d2`, release `501955463`): a page-fix patch on
-2.2.18 shipping the 2026-12-29 operator-feedback pass — a quiet task thread (no `· 只读` eyebrow
-suffix or `只读记录` footer; lifecycle calls not shown as activity rows; `runs.exec` args not
-repeated; clickable other-running indicator; `.dh-thread` 900→1080 px), first-visit language
-following the browser (`zh` → 中文, else English; a manual 中/EN switch is stored and wins),
-`清除测试任务 (N)` in Tasks calling `POST /api/local/operator/tasks/clear-tests {}`, and
-`summrise-ops release-cleanup` clearing ended test records and recording `cleared_tests` — plus
-refreshed page markers. The 2.2.18 page-fix features (in-task `操作显示` live card with `放大`
-dialog, Chinese `本机工具` drawer, plain-Chinese refusals, same-version rollback state, 390
-debug-view overflow fix), the 2.2.17 fixes and the 2.2.16 Attribution & Trust / one-task page /
-page access rules stand. Protocol, topology, group state and token format are unchanged. Hub
-oracle target `100.85.163.159:44810` -> `100.85.163.159:38732`, group 3/3; 9VH/84T on 2.2.19 with
-`<install>\data` preserved and `previous=2.2.18`; rollback **`2.2.18`** with
-2.2.17/2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained. E2a is **internal trust only** (E2b public trust is OWNER/open;
-SmartScreen may still warn). R-3 2.2.19 rerun: PASS (14/14 checks; target-authoritative merge of 84T local audit after partial 1.5 s /api/group/audit fanout: rows=19, r3=19, task_rows=19, target=19, probe=0, gaps=0; standard fanout audit.json kept FAIL); cleanup: 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; clear-tests route cleared 9VH 9 / 84T 64 ended test records, kept_running=0, tasks_after total=0; hub loopback clear-tests cleared 6, kept_running=0, total=0; page 200 and panel 2.2.19; receiver stopped and probe token revoked; no MCP target call after cleanup; live verify
-LIVE_VERIFY PASS (hub 2.2.19 role node; hard contract; A1/A2/A3; 9VH/84T page+C2+CP936+A4+A1; D2 summary; group 3/3; policy member_page_destructive=false); D2 D2 both PASS (9VH 19.23 s / 62 product-browser calls; 84T 30.0 s / 62 calls; screenshots, quiet thread, browser-default language, clear-test-tasks conditional, legacy overlay from 高级, no console errors); device rollback 9VH and 84T PASS: official page rollback 2.2.19 -> 2.2.18 then roll-forward with the verified 2.2.19 Setup (9VH 45.9 s, 84T 81.3 s); data/ACL/keys preserved, E2a verified; 84T rollback POST transport timeout recovered (wait_version confirmed 2.2.18), see EVIDENCE; evidence in
-`/home/zss/lf-evidence/2.2.19-release/`. Acceptance remains **accepted canary, PARTIAL / WAIVED** (signed
+(`100.85.163.159`) is a hostless `role: node`, group `Local` 3/3. **2.2.20 is the published
+canary** (`v2.2.20`, source `main` `475c0616`, release `502181504`): a task-list
+ghost-fix patch on 2.2.19. The local `/events` opening tail is marked as replay and ignored by
+the page's AI task state, live `operator.tasks_cleared` is applied, and each authoritative
+`/api/local/tasks` read reconciles the list, so a cleared test task no longer returns as a ghost
+row or disappears one click at a time; no task is created by switching machines. It carries the
+2.2.19 page-fix pass (quiet task thread; browser-following first-visit language; `清除测试任务 (N)`
+and the clear-tests route; `release-cleanup` ending and clearing test records), the 2.2.18/2.2.17/2.2.16
+rules and the hostless group. Protocol, topology, group state, data layout, token format and
+page layout are unchanged; page markers are unchanged. Hub oracle target
+`100.85.163.159:38732` -> `100.85.163.159:48477`, group 3/3; 9VH/84T on 2.2.20 with
+`<install>\data` preserved and `previous=2.2.19`; rollback **`2.2.19`** with
+2.2.18/2.2.17/2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained. E2a is **internal trust only** (E2b public trust is OWNER/open;
+SmartScreen may still warn). R-3 2.2.20 rerun: PASS (14/14 checks; standard /api/group/audit fanout complete this run: rows=24, r3=21, task_rows=20, target=20, probe=0, gaps=0); cleanup: 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; clear-tests route cleared 9VH 9 / 84T 9 ended test records, kept_running=0, tasks_after total=0; hub loopback clear-tests cleared 6, kept_running=0; page 200 and panel 2.2.20; receiver stopped and probe token revoked (API revoked=True, local file missing); no MCP target call after cleanup; the unrelated real work task (`work.saisi.online`) expired by the 30-minute idle rule before the drill and was not cleared (see EVIDENCE); live verify
+LIVE_VERIFY PASS (hub 2.2.20 role node; hard contract; A1/A2/A3; 9VH/84T page+C2+CP936+A4+A1; D2 summary; group 3/3; policy member_page_destructive=false); D2 D2 both PASS (9VH 19.18 s / 62 product-browser calls; 84T 30.36 s / 62 calls; screenshots, quiet thread, browser-default language, clear-test-tasks conditional, legacy overlay from 高级, no console errors); device rollback 9VH and 84T PASS: official page rollback 2.2.20 -> 2.2.19 then roll-forward with the verified 2.2.20 Setup (9VH 52.1 s, 84T 39.1 s); data/ACL/keys preserved, E2a verified; both rollback POSTs returned a transport error (WinHttpReceiveResponse 0x80072EFE on 9VH, 0x80072EE2 on 84T) while wait_version confirmed 2.2.19; 84T drill ran after the unrelated real work task expired by idle timeout; see EVIDENCE; evidence in
+`/home/zss/lf-evidence/2.2.20-release/`. Acceptance remains **accepted canary, PARTIAL / WAIVED** (signed
 2026-12-20; `R-3` NOT RUN on 2026-12-20); the
-[2026-12-29 v2.2.19 acceptance addendum](docs/design/2026-12-29-acceptance-addendum-v2.2.19.md)
-records the 2.2.19 rerun and rollback facts without changing that verdict.
+[2026-12-29 v2.2.20 acceptance addendum](docs/design/2026-12-29-acceptance-addendum-v2.2.20.md)
+records the 2.2.20 rerun and rollback facts without changing that verdict.
 
 ## Docs
 
 - **[Quick start](docs/QUICKSTART.md)** — install, use alone or join a group, first call, first plugin.
 - **[Product](docs/PRODUCT.md)** — what it is, the Task/Call model, the AI-operations page and the design rules.
-- **[Hardening plan](docs/design/2026-12-27-hardening-plan.md)** — the 2026-12-27 hardening program (Phase 1 delivered in 2.2.15: break-glass, approval honesty, operator-only plugin mutations, F3 fix, rollback drill, docs split; Phase 2 delivered in 2.2.16; Phase 3 started in 2.2.17; 2.2.18 and 2.2.19 are page-fix patches).
+- **[Hardening plan](docs/design/2026-12-27-hardening-plan.md)** — the 2026-12-27 hardening program (Phase 1 delivered in 2.2.15: break-glass, approval honesty, operator-only plugin mutations, F3 fix, rollback drill, docs split; Phase 2 delivered in 2.2.16; Phase 3 started in 2.2.17; 2.2.18 and 2.2.19 are page-fix patches; 2.2.20 is a task-list fix patch).
+- **[Acceptance addendum (2026-12-29, v2.2.20)](docs/design/2026-12-29-acceptance-addendum-v2.2.20.md)** — the 2.2.20 task-list ghost-fix closeout: replay-marked `/events` tail ignored by AI state, live `operator.tasks_cleared`, authoritative task-list reconciliation, R-3 rerun and device rollback drill; it does not rewrite the 2026-12-20 operator sign-off.
 - **[Acceptance addendum (2026-12-29, v2.2.19)](docs/design/2026-12-29-acceptance-addendum-v2.2.19.md)** — the 2.2.19 page-fix closeout: quiet task thread, browser-language default, clear test tasks + route, release-cleanup ended-test clearing, R-3 rerun and device rollback drill; it does not rewrite the 2026-12-20 operator sign-off.
 - **[Acceptance addendum (2026-12-29, v2.2.18)](docs/design/2026-12-29-acceptance-addendum.md)** — the 2.2.18 page-fix closeout: the in-task 操作显示 live card, Chinese 本机工具 drawer, same-version rollback state, refreshed page markers, R-3 rerun and device rollback drill; it does not rewrite the 2026-12-20 operator sign-off.
 - **[Acceptance addendum (2026-12-28)](docs/design/2026-12-28-acceptance-addendum.md)** — the 2.2.17 patch closeout: four fixes, Phase 3 start, R-3 rerun and device rollback drill; it does not rewrite the 2026-12-20 operator sign-off.
@@ -129,10 +128,10 @@ records the 2.2.19 rerun and rollback facts without changing that verdict.
 - **[Release tools](tools/release/README.md)** — reusable current-state renderer and evidence-retention helper.
 - **[Final MCP/UI design](docs/design/2026-12-18-mcp-api.md)** — Task API, events/connections, lean tools, approvals, observation, pause/takeover/handover, page direction.
 - **[Acceptance records](docs/design/2026-12-19-final-ui-mcp-acceptance.md)** — the historical 2.2.1 closeout checklist (PARTIAL / NOT RELEASABLE); the 2026-12-20 acceptance is **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN).
-- **[History archive](docs/history/README.md)** — prior release records and prior-state blocks (2.2.18 and earlier) moved out of the living docs, including the 2.2.18, 2.2.17, 2.2.16, 2.2.15 and 2.2.14 release records; historical, not current instructions.
+- **[History archive](docs/history/README.md)** — prior release records and prior-state blocks (2.2.19 and earlier) moved out of the living docs, including the 2.2.19, 2.2.18, 2.2.17, 2.2.16, 2.2.15 and 2.2.14 release records; historical, not current instructions.
 - **[Architecture](docs/ARCHITECTURE.md)** — the runtime's parts, the local page and the repository layout.
 - **[Operations](docs/OPERATIONS.md)** — build, test, install, update, onboard, release.
-- **[Release](docs/RELEASE.md)** — release truth: 2.2.19 current block, rollback assets, acceptance boundary and tooling/signing notes; prior release blocks (2.2.18 and earlier) in [docs/history](docs/history/README.md).
+- **[Release](docs/RELEASE.md)** — release truth: 2.2.20 current block, rollback assets, acceptance boundary and tooling/signing notes; prior release blocks (2.2.19 and earlier) in [docs/history](docs/history/README.md).
 - **[All documentation](docs/README.md)** — every living document, and the records kept as written.
 - **Public site:** <https://summrise.saisi.online>
 

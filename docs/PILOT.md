@@ -1,31 +1,31 @@
 # External pilot kit (B2)
 
-> **2026-12-29 update — v2.2.19 is the current canary.** Page-fix patch on 2.2.18: the quiet
-> task thread (no `· 只读` suffix or `只读记录` footer, lifecycle calls not shown as activity rows,
-> `runs.exec` args not repeated, clickable other-running indicator, wider thread), first-visit
-> language following the browser (`zh` → 中文, else English; a stored manual 中/EN wins), and
-> `清除测试任务 (N)` calling `POST /api/local/operator/tasks/clear-tests {}`; `summrise-ops
-> release-cleanup` clears ended test records and records `cleared_tests`. Protocol, topology,
-> group state and token format unchanged; 2.2.18 page-fix features and 2.2.17/2.2.16 rules stand.
-> E2a is **internal trust only** (E2b public trust OWNER/open; SmartScreen may still warn without
-> the root); rollback target `2.2.18`; R-3 2.2.19 rerun PASS (14/14 checks; target-authoritative merge of 84T local audit after partial 1.5 s /api/group/audit fanout: rows=19, r3=19, task_rows=19, target=19, probe=0, gaps=0; standard fanout audit.json kept FAIL) (the signed
-> 2026-12-20 R-3 row stays NOT RUN). See [RELEASE.md](RELEASE.md), the 2026-12-29 v2.2.19 addendum
-> and `/home/zss/lf-evidence/2.2.19-release/`.
+> **2026-12-29 update — v2.2.20 is the current canary.** Task-list ghost-fix patch on 2.2.19:
+> the `/events` opening tail is marked as replay and ignored by the page's AI task state, the
+> live `operator.tasks_cleared` event is applied, and authoritative task-list reads reconcile the
+> list, so cleared test tasks no longer return as ghost rows; protocol, topology, group state,
+> data layout, token format and page layout are unchanged. The 2.2.19 page-fix pass (quiet task
+> thread, browser-following language, `清除测试任务 (N)`, release-cleanup ended-test clearing) and
+> the 2.2.18/2.2.17/2.2.16 rules stand. E2a is **internal trust only** (E2b public trust
+> OWNER/open; SmartScreen may still warn without the root); rollback target `2.2.19`; R-3 2.2.20
+> rerun PASS (14/14 checks; standard /api/group/audit fanout complete this run: rows=24, r3=21, task_rows=20, target=20, probe=0, gaps=0) (the signed 2026-12-20 R-3 row stays NOT RUN). See [RELEASE.md](RELEASE.md), the
+> 2026-12-29 v2.2.20 addendum and `/home/zss/lf-evidence/2.2.20-release/`.
 
 **Status:** prepared for the OWNER item **B4 (external pilot and operator sign-off)** and refreshed
-for the **v2.2.19** page-fix patch release (on 2.2.18) ([iteration plan](design/2026-12-28-phase2-iteration-plan.md)).
+for the **v2.2.20** task-list ghost-fix patch release (on 2.2.19) ([iteration plan](design/2026-12-28-phase2-iteration-plan.md)).
 **The external pilot has not been run**: it needs a non-owner operator and a spare machine, which
 cannot be self-supplied. This kit is the runbook and the record format for that run; it changes
 no acceptance verdict.
 
-- Acceptance addenda (what 2.2.14/2.2.15 prove; the 2.2.16–2.2.19 closeout facts, R-3 reruns and
+- Acceptance addenda (what 2.2.14/2.2.15 prove; the 2.2.16–2.2.20 closeout facts, R-3 reruns and
   rollback drills):
+  [design/2026-12-29-acceptance-addendum-v2.2.20.md](design/2026-12-29-acceptance-addendum-v2.2.20.md),
   [design/2026-12-29-acceptance-addendum-v2.2.19.md](design/2026-12-29-acceptance-addendum-v2.2.19.md),
   [design/2026-12-29-acceptance-addendum.md](design/2026-12-29-acceptance-addendum.md),
   [design/2026-12-28-acceptance-addendum.md](design/2026-12-28-acceptance-addendum.md),
   [design/2026-12-27-v2.2.16-acceptance-addendum.md](design/2026-12-27-v2.2.16-acceptance-addendum.md),
   [design/2026-12-27-acceptance-addendum.md](design/2026-12-27-acceptance-addendum.md)
-- 2.2.16–2.2.19 design records: [foolproof pages](design/2026-12-28-foolproof-pages.md) (§6 is the 2.2.19 pass),
+- 2.2.16–2.2.20 design records: [foolproof pages](design/2026-12-28-foolproof-pages.md) (§6 is the 2.2.19 pass; §7 is the 2.2.20 task-list fix),
   [one-button AI access](design/2026-12-28-ai-access-connect.md),
   [one task, one thread + AI hard contract](design/2026-12-28-one-task-one-thread.md),
   [isolation/trust + group transport](design/2026-12-28-isolation-and-trust.md),
@@ -39,7 +39,7 @@ no acceptance verdict.
 
 ## What this pilot is — and what it is not
 
-The pilot is a **30-minute, hands-on run** of the `v2.2.19` canary on a machine the
+The pilot is a **30-minute, hands-on run** of the `v2.2.20` canary on a machine the
 operator controls, recorded so the OWNER can decide whether the canary is more than a personal
 preview. Its purpose is to produce the first evidence from a non-owner operator and an independent machine.
 
@@ -49,14 +49,14 @@ It is **not**:
   change the 2026-12-20 verdict or any row;
 - a substitute for the Lead's **B1 / R-3** run on the deployed machines (a real DSH client against
   the hub/device, recorded under `R-3-20261227/`); a pilot run is one operator's own client on
-  their own machine, not an R-3 transcript; the v2.2.19 release includes a separate R-3 rerun;
+  their own machine, not an R-3 transcript; the v2.2.20 release includes a separate R-3 rerun;
 - visual/a11y sign-off (`R-1`/`R-6`), a 16-member/scale or soak test (`R-5`), a production
   rollback drill, or a security review.
 
 **Current acceptance and waivers (state at preparation).** The 2026-12-20 operator sign-off stands:
 **accepted as canary, PARTIAL / WAIVED** — `R-3` NOT RUN on 2026-12-20; `R-1` visual/serial
 waived; `R-5` scale/cold/load waived; `R-2` S5.2 pilot waived; the topology and lossy-rollback
-residuals are accepted. In 2.2.19 the page is the one-task/settings surface: the quiet task thread
+residuals are accepted. In 2.2.20 the page is the one-task/settings surface: the quiet task thread
 carries a read-only `操作显示` card (honest live/paused badge, newest real frame, one `放大` dialog)
 and the `本机工具` drawer, with no `· 只读` suffix or `只读记录` footer, no bookkeeping activity
 rows and no repeated `runs.exec` args; first-visit language follows the browser (`zh` → 中文, else
@@ -68,7 +68,7 @@ The old `R-3` control wording is **re-scoped** in the addendum. Break-glass live
 page (desktop tray/application menu, or `scripts/operator-stop`); the drill below uses that
 operator path. **E2a** is internal-trust signing only; **E2b** public-trust Authenticode is still
 an OWNER item, so SmartScreen may warn on the internal-signed installer — record the warning, do
-not treat it as a release failure. The signed 2026-12-20 verdict is not rewritten by v2.2.19.
+not treat it as a release failure. The signed 2026-12-20 verdict is not rewritten by v2.2.20.
 
 ## Prerequisites
 
@@ -93,11 +93,11 @@ not treat it as a release failure. The signed 2026-12-20 verdict is not rewritte
 
 ### The release
 
-- Install from the **v2.2.19 canary** (published; see [RELEASE.md](RELEASE.md) for the current
+- Install from the **v2.2.20 canary** (published; see [RELEASE.md](RELEASE.md) for the current
   pointer). Do not pin a version from this document. If the machine's current canary is older,
   the one-task page, the AI hard contract, page rollback and the invite/DSH-connect flow are **not
-  in it** — wait for v2.2.19 or ask the Lead.
-- Verify `SHA256SUMS` before running the installer. Rollback target for v2.2.19: **2.2.18**
+  in it** — wait for v2.2.20 or ask the Lead.
+- Verify `SHA256SUMS` before running the installer. Rollback target for v2.2.20: **2.2.19**
   (confirm the rollback target, the previous version and the pre-upgrade backup in RELEASE.md and
   on the page's 设置 → 更新 panel).
 - The Setup upgrade probe (2.2.15 D4/F3) skips the live `chrome-profile` at the data root, so the
@@ -152,17 +152,17 @@ files. The clock is a guide; a stalled step is a stop condition.
 
 ### 2–6 min — Install or upgrade
 
-- Fresh install: `SummriseSetup-2.2.19-canary.exe /S /D=C:\SummriseInstall` (verify `SHA256SUMS`
+- Fresh install: `SummriseSetup-2.2.20-canary.exe /S /D=C:\SummriseInstall` (verify `SHA256SUMS`
   first).
-- Upgrade from 2.2.18: close the AI client, run Setup `/S`, relaunch the desktop; stopping the
+- Upgrade from 2.2.19: close the AI client, run Setup `/S`, relaunch the desktop; stopping the
   browser engine remains a safe fallback. If Setup exits non-zero on a locked `chrome-profile`,
   stop the browser engine and retry; record that it happened.
 - Record `timings.json`: `upgrade_start` / `upgrade_end` (or `install_start` / `install_end` for a
   fresh install).
-- Verify: `curl http://127.0.0.1:<port>/api/health` reports `version: 2.2.19` and `status: ok`; the
-  page loads; 设置 → 更新 shows 2.2.19 and `previous` = the old version; the data
+- Verify: `curl http://127.0.0.1:<port>/api/health` reports `version: 2.2.20` and `status: ok`; the
+  page loads; 设置 → 更新 shows 2.2.20 and `previous` = the old version; the data
   directory's file count/size is preserved (upgrade); the desktop/tray process is up.
-- **Pass:** health and page show 2.2.19, `previous` is the old version, data is still present.
+- **Pass:** health and page show 2.2.20, `previous` is the old version, data is still present.
 - **Record:** `checks.json`: `install_ok`, `data_preserved_ok`; the timings.
 
 ### 6–10 min — Local page and group
@@ -282,28 +282,28 @@ files. The clock is a guide; a stalled step is a stop condition.
 
 ### 28–30 min — Rollback readiness and data preservation
 
-- Read (do **not** execute on a production-like machine): the rollback target `2.2.18`, the
+- Read (do **not** execute on a production-like machine): the rollback target `2.2.19`, the
   pre-upgrade backup path and `previous` version; confirm `<install>\data` is intact (file
-  count/size against the pre-upgrade record), ACL/settings preserved, health and page still 2.2.19,
+  count/size against the pre-upgrade record), ACL/settings preserved, health and page still 2.2.20,
   and that the update source can roll back. Take a screenshot of 设置 → 更新.
 - Rollback path: `GET /api/local/update` and `POST /api/local/update/rollback` (page
   **恢复到上一版**) were added in 2.2.16; 2.2.17 fixes the page action (`--install-version ...
-  --restart`); 2.2.18 refreshes the page markers and generalizes `release-cleanup`; 2.2.19 quiets the task thread, follows the browser language on first visit, adds `清除测试任务 (N)` and makes `release-cleanup` clear ended test records. It verifies the previous pointer/version/sidecar/artifact, audits
+  --restart`); 2.2.18 refreshes the page markers and generalizes `release-cleanup`; 2.2.19 quiets the task thread, follows the browser language on first visit, adds `清除测试任务 (N)` and makes `release-cleanup` clear ended test records; 2.2.20 is a task-list ghost fix with no rollback-path change. It verifies the previous pointer/version/sidecar/artifact, audits
   `update.rollback_requested` and hands off to the existing restart/swap; the page shows
   "正在切换，随后刷新" and re-reads the version. Workspace data, tokens and group state are kept;
   AI tasks are not replayed. Refusals are explicit (`no_previous_version`, sidecar/artifact
   mismatch). A browser retry of the POST while the restart drops the response is deduplicated
   server-side (one page action causes at most one handoff and one audit row).
 - Full rollback drill — **only on a rehearsal machine in an OWNER window**: use the page or the
-  prepared drill to go 2.2.19 → 2.2.18, verify `/health` reports 2.2.18, group 3/3 and the page is
-  reachable, then roll forward to 2.2.19 and verify again. Record timings and `rollback_drill:
+  prepared drill to go 2.2.20 → 2.2.19, verify `/health` reports 2.2.19, group 3/3 and the page is
+  reachable, then roll forward to 2.2.20 and verify again. Record timings and `rollback_drill:
   true` (or `false` on failure). On any machine with real data, record `rollback_drill: null`
   ("not attempted") and do the readiness check only.
 - **Pass:** rollback target, backup and previous version are present and match RELEASE.md; data is
   preserved.
 - **Record:** `checks.json`: `rollback_ready_ok`, `rollback_drill`, `data_preserved_ok`.
 - The hub rollback drill is a separate Lead-run item (recorded in the acceptance addendum at the
-  release closeout); a pilot readiness check does not replace it. The v2.2.19 release also runs
+  release closeout); a pilot readiness check does not replace it. The v2.2.20 release also runs
   its own device rollback drill and R-3 with a real DSH client; the pilot does not replace them.
 
 ### 30 min — Feedback and upload
@@ -313,7 +313,7 @@ files. The clock is a guide; a stalled step is a stop condition.
   Read the generated `PILOT-REPORT.md` and fix whatever it flags.
 - Review the evidence for secrets and private data ([Privacy](#privacy)), then give the directory
   to the Lead. The Lead stores it outside the repo under
-  `/mnt/build/lanes24/lf-evidence/2.2.19-release/pilot-<alias>-<date>/` (host alias
+  `/mnt/build/lanes24/lf-evidence/2.2.20-release/pilot-<alias>-<date>/` (host alias
   `/home/zss/lf-evidence/...`). Do not commit it.
 
 ## Success metrics
@@ -408,7 +408,7 @@ of these happens:
 - Break-glass **Stop AI Work** does not cancel the in-flight call or does not stop new AI calls;
   resume does not restore service; or a call keeps running after Stop.
 - The page or overlay renders a pause/approve/takeover/end/cancel/retry control or
-  screen/mouse/keyboard input, or shows fabricated chat bubbles (v2.2.19 must not).
+  screen/mouse/keyboard input, or shows fabricated chat bubbles (v2.2.20 must not).
 - An AI call without `X-Summrise-Client-Id` / `X-Summrise-Client-Name` is accepted, or a non-ambient
   call without a running task is accepted (`client_identity_required` / `task_required` expected).
 - The page cannot generate or copy a connection code, cannot disconnect a connection or rotate

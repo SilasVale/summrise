@@ -23,38 +23,51 @@ tree; git history only). The build/run map is
 the rules that are not reliably discoverable from the tree, plus one-line pointers to the files that
 now own the rest.
 
-**CURRENT STATE (2026-12-29, after the v2.2.19 page-fix patch release).** `v2.2.19` is the
-published release and live canary pointer: source `main` `82a0b3d2a7a949cdd0d205c0776fc2f4d1f58bd0`, tag `v2.2.19`, release
-`501955463`, source CI `52456320811`, installer `52458952982`, 22 assets,
-E2a internal-trust signed; pointer `00e50c9fe11d849a101a8428b5d3c729a8733a5f8889f5fe2d98893cd2214272` (previous `bb0ffa5b05556801d657f420693db4336ba7d2cde1cc5ae6d5bf354c6c767dd6`), rollback
-**`2.2.18`**, with 2.2.17/2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
-retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS. **Page-fix patch on 2.2.18**, shipping the
-2026-12-29 operator-feedback pass: a quiet task thread (eyebrow `AI 任务`/`历史任务` without
-`· 只读`, footer `只读记录` removed, one read-only explanation kept; `task.begin`/`task.update`/
-`task.status`/`task.end`/`task.list` leave the activity rows and `runs.exec` no longer repeats
-`command=…`; clickable other-running indicator and topbar `1 个任务运行中` when only another task
-runs; `.dh-thread` max-width 1080 px), first-visit language following the browser (`zh` → 中文,
-else English; a stored manual 中/EN wins), `清除测试任务 (N)` / `Clear test tasks (N)` in Tasks
-calling `POST /api/local/operator/tasks/clear-tests {}` (ended test records only; audit
-`operator.tasks_cleared`; audit rows/transactions stay), and `summrise-ops release-cleanup`
-clearing ended test records and recording `cleared_tests` (requiring the clear for `ok`).
-Protocol, topology, group state, data layout and token format are unchanged. The 2.2.18
-page-fix, 2.2.17 and 2.2.16 rules stand: client headers and `task.begin` required before
-non-ambient AI work; audit rows carry client identity and `task_id`/`run_id`/`session_id`/`txn_id`;
-one-task/settings page (the 2.2.14 desktop view is only the Advanced debug entry); read-only
-`操作显示` card and `本机工具` drawer; page access invites; `approval_ui=0`; E2a internal trust
-only (E2b public trust OWNER/open); operator-only plugin mutations;
-`member_page_destructive=false` on `Local`. Rollout: hub `role: node`, oracle target
-`100.85.163.159:44810` -> `100.85.163.159:38732`, group `Local` 3/3; 9VH/84T on 2.2.19 (`previous=2.2.18`);
-backup `/var/backups/summrise-pre-2.2.19-20261229T062355Z`; cleanup `9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; clear-tests route cleared 9VH 9 / 84T 64 ended test records, kept_running=0, tasks_after total=0; hub loopback clear-tests cleared 6, kept_running=0, total=0; page 200 and panel 2.2.19; receiver stopped and probe token revoked; no MCP target call after cleanup`; live verify `LIVE_VERIFY PASS (hub 2.2.19 role node; hard contract; A1/A2/A3; 9VH/84T page+C2+CP936+A4+A1; D2 summary; group 3/3; policy member_page_destructive=false)`; D2 `D2 both PASS (9VH 19.23 s / 62 product-browser calls; 84T 30.0 s / 62 calls; screenshots, quiet thread, browser-default language, clear-test-tasks conditional, legacy overlay from 高级, no console errors)`;
-device rollback `9VH and 84T PASS: official page rollback 2.2.19 -> 2.2.18 then roll-forward with the verified 2.2.19 Setup (9VH 45.9 s, 84T 81.3 s); data/ACL/keys preserved, E2a verified; 84T rollback POST transport timeout recovered (wait_version confirmed 2.2.18), see EVIDENCE`; R-3 2.2.19 rerun `PASS (14/14 checks; target-authoritative merge of 84T local audit after partial 1.5 s /api/group/audit fanout: rows=19, r3=19, task_rows=19, target=19, probe=0, gaps=0; standard fanout audit.json kept FAIL)` (task `task-fe209fc2c119e368-fd4885-6`;
-evidence `/home/zss/lf-evidence/2.2.19-release/R-3-20261229`). Acceptance remains as signed on 2026-12-20: **accepted canary,
+**CURRENT STATE (2026-12-29, after the v2.2.20 task-list ghost-fix patch release).** `v2.2.20` is the
+published release and live canary pointer: source `main` `475c0616743e1a9309a28ef7f95868ab0f056c5a`, tag `v2.2.20`, release
+`502181504`, source CI `52484220214`, installer `52488078066`, 22 assets,
+E2a internal-trust signed; pointer `8e3d70913d79897602b8848217e5826ef33ec8feab459de4ca81c7799e058d03` (previous `00e50c9fe11d849a101a8428b5d3c729a8733a5f8889f5fe2d98893cd2214272`), rollback
+**`2.2.19`**, with 2.2.18/2.2.17/2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
+retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS. **Task-list ghost-fix patch on 2.2.19**: the
+local `/events` opening tail (newest 64 journal rows) is marked `replay: true` on the `device`
+frame and the page ignores replayed rows for AI task/call state (the activity rail still draws
+them as history); the page applies the live `operator.tasks_cleared` event and reconciles each
+authoritative `/api/local/tasks?limit=64` read (rows absent from the list are dropped unless a
+live event added them after the read began or they are the selected task; newer live rows win).
+This fixes cleared release/acceptance test tasks returning as ghost rows and disappearing one by
+one through the 404 detail path; no task is created by machine switching. The 2.2.19 page-fix
+features (quiet task thread, browser-language default, `清除测试任务 (N)` / `Clear test tasks (N)`
+and the clear-tests route, release-cleanup ended-test clearing), the 2.2.18 foolproof pages, the 2.2.17
+fixes and the 2.2.16 rules stand. Protocol, topology, group state, data layout, token format and
+page layout are unchanged; page markers are unchanged (44 keys / 41 required). Client headers and
+`task.begin` are required before non-ambient AI work; audit rows carry client identity and
+`task_id`/`run_id`/`session_id`/`txn_id`; one-task/settings page (the 2.2.14 desktop view is only
+the Advanced debug entry); read-only `操作显示` card and `本机工具` drawer; page access invites;
+`approval_ui=0`; E2a internal trust only (E2b public trust OWNER/open); operator-only plugin
+mutations; `member_page_destructive=false` on `Local`. Rollout: hub `role: node`, oracle target
+`100.85.163.159:38732` -> `100.85.163.159:48477`, group `Local` 3/3; 9VH/84T on 2.2.20 (`previous=2.2.19`);
+backup `/var/backups/summrise-pre-2.2.20-20261229T100232Z`; cleanup `9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; clear-tests route cleared 9VH 9 / 84T 9 ended test records, kept_running=0, tasks_after total=0; hub loopback clear-tests cleared 6, kept_running=0; page 200 and panel 2.2.20; receiver stopped and probe token revoked (API revoked=True, local file missing); no MCP target call after cleanup; the unrelated real work task (`work.saisi.online`) expired by the 30-minute idle rule before the drill and was not cleared (see EVIDENCE)`; live verify `LIVE_VERIFY PASS (hub 2.2.20 role node; hard contract; A1/A2/A3; 9VH/84T page+C2+CP936+A4+A1; D2 summary; group 3/3; policy member_page_destructive=false)`; D2 `D2 both PASS (9VH 19.18 s / 62 product-browser calls; 84T 30.36 s / 62 calls; screenshots, quiet thread, browser-default language, clear-test-tasks conditional, legacy overlay from 高级, no console errors)`;
+device rollback `9VH and 84T PASS: official page rollback 2.2.20 -> 2.2.19 then roll-forward with the verified 2.2.20 Setup (9VH 52.1 s, 84T 39.1 s); data/ACL/keys preserved, E2a verified; both rollback POSTs returned a transport error (WinHttpReceiveResponse 0x80072EFE on 9VH, 0x80072EE2 on 84T) while wait_version confirmed 2.2.19; 84T drill ran after the unrelated real work task expired by idle timeout; see EVIDENCE`; R-3 2.2.20 rerun `PASS (14/14 checks; standard /api/group/audit fanout complete this run: rows=24, r3=21, task_rows=20, target=20, probe=0, gaps=0)` (task `task-fe209fc2c119e368-0e9b52-31`;
+evidence `/home/zss/lf-evidence/2.2.20-release/R-3-20261229`). Acceptance remains as signed on 2026-12-20: **accepted canary,
 PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20); the
-[2026-12-29 v2.2.19 acceptance addendum](docs/design/2026-12-29-acceptance-addendum-v2.2.19.md)
-records the 2.2.19 rerun/rollback facts and is not a new sign-off. `R-1`, `R-5`, S5.2 and B4 remain
+[2026-12-29 v2.2.20 acceptance addendum](docs/design/2026-12-29-acceptance-addendum-v2.2.20.md)
+records the 2.2.20 rerun/rollback facts and is not a new sign-off. `R-1`, `R-5`, S5.2 and B4 remain
 waived/pending; E2b public trust, E1 landing, E3 macOS and E4 cadence remain OWNER items (not
-claimed done). Evidence: `/home/zss/lf-evidence/2.2.19-release/`; gates: 97 test binaries, 4337 passed / 0 failed / 1 ignored (`scripts/check.sh`; `summrise-device` 2444; `summrise-ops` 95); CI `device` job 100 binaries / 4551 passed / 0 failed / 1 ignored; Windows lifecycle 2509 passed / 0 failed / 5 ignored; page typecheck;
-217 files / 4982 passed, 2 expected fail, TZ=UTC; build; `build-web.sh --check`; `gate:local` 8/8 legs (local, home, states, layout, access, update, devices, en); xwin launch tests.
+claimed done). Evidence: `/home/zss/lf-evidence/2.2.20-release/`; gates: 97 test binaries, 4338 passed / 0 failed / 1 ignored (`scripts/check.sh`; `summrise-device` 2445; `summrise-ops` 95); CI `device` job 100 binaries / 4552 passed / 0 failed / 1 ignored; Windows lifecycle 2510 passed / 0 failed / 5 ignored; page typecheck;
+217 files / 4986 passed, 2 expected fail, TZ=UTC; build; `build-web.sh --check`; `gate:local` 8/8 legs (local, home, states, layout, access, update, devices, en); xwin launch tests.
+
+**2.2.20 TASK-LIST GHOST-FIX AMENDMENT (2026-12-29; on the 2.2.19 page-fix patch release).** The
+2.2.19 page rules stand; this patch adds no protocol, page layout, marker or token change. The
+local `/events` opening tail (newest 64 journal rows) is marked `replay: true` on the `device`
+frame; the page ignores replayed rows for AI task/call state (the activity rail still draws them
+as history). The page handles the live `operator.tasks_cleared` event and reconciles each
+authoritative `/api/local/tasks?limit=64` read: rows absent from the list are dropped unless a
+live event added them after the read began or they are the selected task; newer live rows win.
+This fixes cleared release/acceptance test tasks returning as ghost rows (and disappearing one
+by one on click through the 404 path). No task is created by machine switching. Refresh the
+release markers table only when the built page changes; `approval_ui=0` and the
+no-human-control/read-only page rules stand. E2a internal trust only; E2b public trust, B4
+external pilot, E1 landing deploy, E3 macOS and E4 cadence remain OWNER/open.
 
 **2.2.19 PAGE-FIX AMENDMENT (2026-12-29; on the 2.2.18 page-fix patch release).** The 2.2.18
 foolproof-page rules stand; this patch adds no protocol. The task thread is quieter (eyebrow
@@ -111,7 +124,7 @@ B4 external pilot, E1 landing deploy, E3 macOS, E4 cadence.
 
 **READ THE CURRENT STATUS FIRST.** [docs/design/2026-12-17-local-first-status.md](docs/design/2026-12-17-local-first-status.md)
 is the living handoff; [docs/RELEASE.md](docs/RELEASE.md) is release truth; [docs/README.md](docs/README.md)
-is the document index. Prior release and prior-state records (2.2.18 and earlier) are kept in
+is the document index. Prior release and prior-state records (2.2.19 and earlier) are kept in
 [docs/history/README.md](docs/history/README.md). The final design and contract home is
 [docs/design/2026-12-18-mcp-api.md](docs/design/2026-12-18-mcp-api.md) (rewritten 2026-12-19 under
 operator decision D11); its closeout acceptance checklist is
@@ -273,7 +286,7 @@ rejects the dark tile and the legacy sunrise/terracotta palette. It runs in CI's
   (390, 768, 1280); a page that scrolls sideways fails. The rendered device panel that used to be
   its second subject retired with Panel S4.
 
-**2026-12-28 FOOLPROOF-PAGES AMENDMENT (updated 2026-12-29; shipped in 2.2.18, quiet-thread/browser-language/clear-tests pass in 2.2.19; supersedes the page-shape statements below):** the rail is
+**2026-12-28 FOOLPROOF-PAGES AMENDMENT (updated 2026-12-29; shipped in 2.2.18, quiet-thread/browser-language/clear-tests pass in 2.2.19; 2.2.20 is a task-list fix with no page-shape change; supersedes the page-shape statements below):** the rail is
 **工作台** / **设置**; 设置 has tabs **AI 接入**, **更新**, **设备与群组** and **高级**. The AI 工作台 body
 is the task-thread record (no `展开实时画面` entry, no live-view overlay, no `复制任务 ID`); `本机工具`
 opens this machine's local tools drawer directly (in 中文: 终端/文件/运行/屏幕, Chinese chrome).

@@ -6,18 +6,18 @@ long forms are [`CONNECT-MCP.md`](CONNECT-MCP.md) (client contract, Task API, to
 [`PLUGINS.md`](PLUGINS.md) (plugin contract). The product statement is [`PRODUCT.md`](PRODUCT.md);
 the final design is [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md).
 
-> **2026-12-29 update (current canary `v2.2.19`).** `v2.2.19` is a page-fix patch release on
-> 2.2.18 — no protocol, topology, group-state or token-format change. It ships the 2026-12-29
-> operator-feedback pass: a quiet task thread (no `· 只读` suffix or `只读记录` footer, lifecycle
-> calls not shown as activity rows, `runs.exec` args not repeated, clickable other-running
-> indicator, wider thread), first-visit language following the browser (`zh` → 中文, else English;
-> a stored manual 中/EN wins), and `清除测试任务 (N)` calling
-> `POST /api/local/operator/tasks/clear-tests {}` for ended test records (`summrise-ops
-> release-cleanup` clears ended test records too). The 2.2.18 page-fix features, the 2.2.17 fixes,
-> the 2.2.16 AI client hard contract (headers + `task.begin`, enforced), page access invites and
-> E2a internal-trust signing stand (E2b public trust OWNER/open; SmartScreen may still warn).
-> Rollback target **`2.2.18`** (also retained: 2.2.17/2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4); see
-> [RELEASE.md](RELEASE.md) and the 2026-12-29 v2.2.19 acceptance addendum.
+> **2026-12-29 update (current canary `v2.2.20`).** `v2.2.20` is a task-list ghost-fix patch
+> release on 2.2.19 — no protocol, topology, group-state, data-layout, token-format or
+> page-layout change. The local `/events` opening tail is marked as replay and ignored by the
+> page's AI task state, the live `operator.tasks_cleared` event is applied, and authoritative
+> `/api/local/tasks` reads reconcile the list, so cleared release/acceptance test tasks no longer
+> come back as ghost rows. The 2.2.19 page-fix pass (quiet task thread, browser-following
+> first-visit language, `清除测试任务 (N)` + `POST /api/local/operator/tasks/clear-tests {}`,
+> `summrise-ops release-cleanup` ending and clearing test records) and the 2.2.18/2.2.17/2.2.16
+> rules stand (E2a internal-trust signing only; E2b public trust OWNER/open; SmartScreen may
+> still warn).
+> Rollback target **`2.2.19`** (also retained: 2.2.18/2.2.17/2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4); see
+> [RELEASE.md](RELEASE.md) and the 2026-12-29 v2.2.20 acceptance addendum.
 
 ## 1. Install
 
@@ -30,10 +30,10 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 
 The version to install is what the release pointer reports; do not treat a version pinned in these
 docs as current — read the configured release source and [`RELEASE.md`](RELEASE.md) first. The
-2.1.0 draft/tag is held and obsolete; the published release is the 2.2.19 page-fix patch canary.
+2.1.0 draft/tag is held and obsolete; the published release is the 2.2.20 task-list ghost-fix patch canary.
 The hostless cutover was executed on 2026-12-20, and the 2026-12-20 acceptance is **accepted
 canary, PARTIAL / WAIVED** (`R-3` NOT RUN); see [`RELEASE.md`](RELEASE.md) and the 2026-12-29
-v2.2.19 addendum.
+v2.2.20 addendum.
 
 The device's own page is loopback only and has no login — if you can read it, you are on the box.
 Published canary devices listen on `127.0.0.1:18090`; the compiled default **7737** and the old
@@ -134,7 +134,7 @@ navigation design record is
 current page records are
 [`design/2026-12-28-foolproof-pages.md`](design/2026-12-28-foolproof-pages.md) and
 [`design/2026-12-28-ai-access-connect.md`](design/2026-12-28-ai-access-connect.md), and the
-2.2.14 workbench record is
+2.2.14 workbench record (historical; retained only under 高级 → 旧版桌面视图（调试）) is
 [`design/2026-12-26-desktop-workbench.md`](design/2026-12-26-desktop-workbench.md). The
 local-origin real-browser gate is `npm run gate:local` in `device/console-page/web` (8 legs since
 2026-12-28: local, home, states, layout, access, update, devices, en; the 2.2.14 and 2.2.15
@@ -307,8 +307,9 @@ A device is usable by the machine it runs on with no group at all. The install t
 credential: reading that file (as an administrator) is what proves you own the box. It is standing
 authorization for this machine's AI tools, including destructive ones, but it does **not** bypass
 an explicit approval policy: a Call that hits the policy needs an approval-capable local page to
-decide `允许一次` or `拒绝` (the 2.2.14 workbench has no approval card, and the supported default
-keeps `ask_tools` empty). Treat the file as this machine's password; the page never prints it.
+decide `允许一次` or `拒绝`; the current page declares `approval_ui=0` (no approval card, so an
+explicit `ask_tools` policy fails fast `approval_unavailable`), and the supported default keeps
+`ask_tools` empty. Treat the file as this machine's password; the page never prints it.
 **设置 → AI 接入** shows the loopback endpoint via **连接 AI** (one connection code + QR) and the
 manual block under **高级选项** (`http://127.0.0.1:<port>/mcp`, the token file's path and read
 command, and a client configuration with the value left out). Send the 64 characters as the bearer, without the file's trailing newline.

@@ -1,41 +1,37 @@
 # Local-first page and self-hosted group: current status and handoff
 
-> **2026-12-29 v2.2.19 page-fix patch release (current).** `v2.2.19` is published and the live
-> canary pointer: source `main` `82a0b3d2a7a949cdd0d205c0776fc2f4d1f58bd0`, tag `v2.2.19`, release `501955463` (prerelease, 22 assets,
-> E2a internal-trust signed), source CI `52456320811` (attempt 1, all five jobs success (05:25:38–05:45:24Z)), installer `52458952982`
-> (attempt 1, both jobs success (Linux 05:45:55–05:52:50Z; Windows 05:52:52–06:20:42Z; E2a sign + verify 7/7)). Mirror `/installers/releases/v2.2.19/canary/`; pointer `00e50c9fe11d849a101a8428b5d3c729a8733a5f8889f5fe2d98893cd2214272`
-> (previous `bb0ffa5b05556801d657f420693db4336ba7d2cde1cc5ae6d5bf354c6c767dd6`; rollback **`2.2.18`**, with
-> 2.2.17/2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS). **What ships:** page-fix patch on 2.2.18 —
-> the 2026-12-29 operator-feedback pass: the quiet task thread (eyebrow `AI 任务`/`历史任务` without
-> `· 只读`, no `只读记录` footer, one read-only explanation kept, tasks foot `点一条任务回看记录。`;
-> `task.begin`/`task.update`/`task.status`/`task.end`/`task.list` not shown as activity rows;
-> `runs.exec` no longer repeats `command=…`; clickable other-running indicator and topbar
-> `1 个任务运行中` / `1 task running` when only another task runs; `.dh-thread` max-width 900→1080 px),
-> first-visit language following the browser (`zh` → 中文, else English; a stored manual 中/EN
-> wins), `清除测试任务 (N)` / `Clear test tasks (N)` calling
-> `POST /api/local/operator/tasks/clear-tests {}` (ended release/acceptance test records only;
-> running probes and real tasks, audit rows and transactions stay; audited `operator.tasks_cleared`),
-> and `summrise-ops release-cleanup` clearing ended test records (R-3 probes, probe clients,
-> `Release…` titles; records `cleared_tests`; requires the clear for `ok`), with the hub's ended
-> test tasks cleared through the vm2 loopback after verification. Protocol, topology, group state
-> and token format are unchanged; the 2.2.18 page-fix features (in-task read-only `操作显示` card
-> with `放大` dialog, Chinese `本机工具` drawer, plain-Chinese refusals, same-version rollback
-> state, 390 legacy debug-view overflow fix), the 2.2.17 fixes and the 2.2.16 AI hard contract
-> (client headers + running task; audit carries `task_id`/`run_id`/`session_id`/`txn_id`),
-> one-task/settings page, page access invites and E2a internal-trust signing (internal trust only,
-> E2b public trust OWNER/open) stand. The 2.2.14 read-only desktop workbench remains only under
+> **2026-12-29 v2.2.20 task-list ghost-fix patch release (current).** `v2.2.20` is published and the live
+> canary pointer: source `main` `475c0616743e1a9309a28ef7f95868ab0f056c5a`, tag `v2.2.20`, release `502181504` (prerelease, 22 assets,
+> E2a internal-trust signed), source CI `52484220214` (attempt 1, all five jobs success (08:44:01–09:08:14Z)), installer `52488078066`
+> (attempt 2, both jobs success (Linux 09:08:51–09:14:16Z from attempt 1; Windows 09:39:56–09:58:46Z after attempt 1 failed the uninstall-service timing check; E2a sign + verify 7/7)). Mirror `/installers/releases/v2.2.20/canary/`; pointer `8e3d70913d79897602b8848217e5826ef33ec8feab459de4ca81c7799e058d03`
+> (previous `00e50c9fe11d849a101a8428b5d3c729a8733a5f8889f5fe2d98893cd2214272`; rollback **`2.2.19`**, with
+> 2.2.18/2.2.17/2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS). **What ships:** task-list ghost-fix patch on 2.2.19 —
+> the local `/events` stream opens with a bounded replay of the newest 64 journal rows; opening-tail
+> `device` frames are marked `"replay": true` and the page ignores replayed rows for AI task/call
+> state (the activity rail still draws them as history). The page applies the live
+> `operator.tasks_cleared` event and reconciles each authoritative `/api/local/tasks?limit=64`
+> read: rows absent from the list are dropped unless a live event added them after the read began
+> or they are the selected task; newer event rows win. Cleared release/acceptance test tasks no
+> longer return as ghost rows or disappear one click at a time; no task is created by machine
+> switching. Protocol, topology, group state, data layout, token format and page layout are
+> unchanged; the 2.2.19 page-fix pass (quiet task thread, browser-following first-visit language,
+> `清除测试任务 (N)` / `Clear test tasks (N)` + clear-tests route, release-cleanup ended-test
+> clearing), the 2.2.18 foolproof pages, the 2.2.17 fixes and the 2.2.16 AI hard contract (client
+> headers + running task; audit carries `task_id`/`run_id`/`session_id`/`txn_id`), one-task/settings
+> page, page access invites and E2a internal-trust signing (internal trust only, E2b public trust
+> OWNER/open) stand. The 2.2.14 read-only desktop workbench remains only under
 > 高级 → 旧版桌面视图（调试）, with no human controls; the page declares `approval_ui=0`. Known
 > limits/next items stand: `R-1` visual/serial, `R-5` scale, S5.2 and B4 are waived/pending; E2b
 > public trust, E1 landing, E3 macOS and E4 cadence remain OWNER/open; Phase 3 is started, not
 > complete.
-> Rollout: hub on 2.2.19 `role: node`, oracle target `100.85.163.159:44810` -> `100.85.163.159:38732`, group
-> `Local` 3/3; 9VH: 2.2.18 -> 2.2.19, previous=2.2.18, Setup attempt 1 with live browser engine (F3; 5 procs), E2a root+payload 5/5, data 816/core 672/workspace 350 preserved, ACL/keys ok, desktop restarted; `ROLLOUT_OK`; 84T: 2.2.18 -> 2.2.19, previous=2.2.18, Setup attempt 1 with live browser engine (F3; 5 procs), E2a root+payload 5/5, data 2234/core 2085/workspace 2052 preserved, ACL/keys ok, desktop restarted; `ROLLOUT_OK` (pre-staged Setup reused over the vm2 Tailscale mirror; one transient mesh runs.exec retry during the restart); backup `/var/backups/summrise-pre-2.2.19-20261229T062355Z`. Cleanup:
-> 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; clear-tests route cleared 9VH 9 / 84T 64 ended test records, kept_running=0, tasks_after total=0; hub loopback clear-tests cleared 6, kept_running=0, total=0; page 200 and panel 2.2.19; receiver stopped and probe token revoked; no MCP target call after cleanup. Live verify: LIVE_VERIFY PASS (hub 2.2.19 role node; hard contract; A1/A2/A3; 9VH/84T page+C2+CP936+A4+A1; D2 summary; group 3/3; policy member_page_destructive=false). D2: D2 both PASS (9VH 19.23 s / 62 product-browser calls; 84T 30.0 s / 62 calls; screenshots, quiet thread, browser-default language, clear-test-tasks conditional, legacy overlay from 高级, no console errors). Device rollback: 9VH and 84T PASS: official page rollback 2.2.19 -> 2.2.18 then roll-forward with the verified 2.2.19 Setup (9VH 45.9 s, 84T 81.3 s); data/ACL/keys preserved, E2a verified; 84T rollback POST transport timeout recovered (wait_version confirmed 2.2.18), see EVIDENCE.
-> R-3 2.2.19 rerun: PASS (14/14 checks; target-authoritative merge of 84T local audit after partial 1.5 s /api/group/audit fanout: rows=19, r3=19, task_rows=19, target=19, probe=0, gaps=0; standard fanout audit.json kept FAIL) (task `task-fe209fc2c119e368-fd4885-6`; evidence `/home/zss/lf-evidence/2.2.19-release/R-3-20261229`). Gates:
-> 97 test binaries, 4337 passed / 0 failed / 1 ignored (`scripts/check.sh`; `summrise-device` 2444; `summrise-ops` 95); CI `device` job 100 binaries / 4551 passed / 0 failed / 1 ignored; Windows lifecycle 2509 passed / 0 failed / 5 ignored; page typecheck; 217 files / 4982 passed, 2 expected fail, TZ=UTC; build; `build-web.sh --check`; `gate:local`
-> 8/8 legs (local, home, states, layout, access, update, devices, en); xwin launch tests. Evidence: `/home/zss/lf-evidence/2.2.19-release/`. Acceptance remains
+> Rollout: hub on 2.2.20 `role: node`, oracle target `100.85.163.159:38732` -> `100.85.163.159:48477`, group
+> `Local` 3/3; 9VH: 2.2.19 -> 2.2.20, previous=2.2.19, Setup attempt 1 with live browser engine (F3; 5 procs), E2a root+payload 5/5, data 816/core 672/workspace 350 preserved, ACL/keys ok, desktop restarted; ROLLOUT_OK; 84T: already 2.2.20 at the rollout driver pre-state check (device update.applied 2.2.19 -> 2.2.20 at 10:06:43Z after Setup was pre-staged over the vm2 Tailscale mirror with matching SHA-256; driver refused the unexpected pre-state; no ROLLOUT_OK claimed); post-upgrade inspect data 2289/core 2086/workspace 2053 preserved, ACL/keys ok, page 200 all 44 markers, previous=2.2.19, desktop 5 procs, E2a payload 5/5 PASS, native repair ok; the later 2.2.20 rollback drill on 84T passed (2.2.20 -> 2.2.19 -> 2.2.20), see EVIDENCE; backup `/var/backups/summrise-pre-2.2.20-20261229T100232Z`. Cleanup:
+> 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; clear-tests route cleared 9VH 9 / 84T 9 ended test records, kept_running=0, tasks_after total=0; hub loopback clear-tests cleared 6, kept_running=0; page 200 and panel 2.2.20; receiver stopped and probe token revoked (API revoked=True, local file missing); no MCP target call after cleanup; the unrelated real work task (`work.saisi.online`) expired by the 30-minute idle rule before the drill and was not cleared (see EVIDENCE). Live verify: LIVE_VERIFY PASS (hub 2.2.20 role node; hard contract; A1/A2/A3; 9VH/84T page+C2+CP936+A4+A1; D2 summary; group 3/3; policy member_page_destructive=false). D2: D2 both PASS (9VH 19.18 s / 62 product-browser calls; 84T 30.36 s / 62 calls; screenshots, quiet thread, browser-default language, clear-test-tasks conditional, legacy overlay from 高级, no console errors). Device rollback: 9VH and 84T PASS: official page rollback 2.2.20 -> 2.2.19 then roll-forward with the verified 2.2.20 Setup (9VH 52.1 s, 84T 39.1 s); data/ACL/keys preserved, E2a verified; both rollback POSTs returned a transport error (WinHttpReceiveResponse 0x80072EFE on 9VH, 0x80072EE2 on 84T) while wait_version confirmed 2.2.19; 84T drill ran after the unrelated real work task expired by idle timeout; see EVIDENCE.
+> R-3 2.2.20 rerun: PASS (14/14 checks; standard /api/group/audit fanout complete this run: rows=24, r3=21, task_rows=20, target=20, probe=0, gaps=0) (task `task-fe209fc2c119e368-0e9b52-31`; evidence `/home/zss/lf-evidence/2.2.20-release/R-3-20261229`). Gates:
+> 97 test binaries, 4338 passed / 0 failed / 1 ignored (`scripts/check.sh`; `summrise-device` 2445; `summrise-ops` 95); CI `device` job 100 binaries / 4552 passed / 0 failed / 1 ignored; Windows lifecycle 2510 passed / 0 failed / 5 ignored; page typecheck; 217 files / 4986 passed, 2 expected fail, TZ=UTC; build; `build-web.sh --check`;
+> `gate:local` 8/8 legs (local, home, states, layout, access, update, devices, en); xwin launch tests. Evidence: `/home/zss/lf-evidence/2.2.20-release/`. Acceptance remains
 > **accepted canary, PARTIAL / WAIVED** (signed 2026-12-20; `R-3` NOT RUN on 2026-12-20); the
-> [2026-12-29 v2.2.19 addendum](2026-12-29-acceptance-addendum-v2.2.19.md) records the 2.2.19
+> [2026-12-29 v2.2.20 addendum](2026-12-29-acceptance-addendum-v2.2.20.md) records the 2.2.20
 > facts and is not a new sign-off.
 
 > **Prior state (2026-12-26, v2.2.14 read-only desktop workbench release; retained as history).** `v2.2.14` is published and the

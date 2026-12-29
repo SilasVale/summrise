@@ -2,7 +2,7 @@
 
 **Status:** active working plan — Phase 1 delivered in the `v2.2.15` hardening canary; Phase 2
 delivered in the `v2.2.16` single release, with its OWNER items (B4, E1–E4) still open; Phase 3
-started in the `v2.2.17` patch and carried through the `v2.2.18` and `v2.2.19` page-fix patches (not a design approval and not an acceptance record). It turns the 2026-12-27
+started in the `v2.2.17` patch and carried through the `v2.2.18` and `v2.2.19` page-fix patches and the `v2.2.20` task-list fix patch (not a design approval and not an acceptance record). It turns the 2026-12-27
 whole-project review into a phased, verifiable program after the shipped v2.2.14 read-only
 desktop workbench canary.
 
@@ -23,7 +23,7 @@ was delivered in v2.2.16 (`ea62f4e7`, release `499538954`) and Phase 3 started i
 (`7b79afe6`, release `500453603`); B4 and E1–E4 remain OPEN. A checked box means the item's evidence is in the 2.2.15 evidence root
 (`/mnt/build/lanes24/lf-evidence/2.2.15-hardening/`) or the closeout records; it is not an acceptance sign-off. The external pilot
 (B4) has **not** been run. The checkboxes below are the 2.2.15 closeout state; the later 2.2.16, 2.2.17/2.2.18
-and 2.2.19 closeouts are in [../RELEASE.md](../RELEASE.md), [2026-12-28-acceptance-addendum.md](2026-12-28-acceptance-addendum.md), [2026-12-29-acceptance-addendum.md](2026-12-29-acceptance-addendum.md) and [2026-12-29-acceptance-addendum-v2.2.19.md](2026-12-29-acceptance-addendum-v2.2.19.md).
+, 2.2.19 and 2.2.20 closeouts are in [../RELEASE.md](../RELEASE.md), [2026-12-28-acceptance-addendum.md](2026-12-28-acceptance-addendum.md), [2026-12-29-acceptance-addendum.md](2026-12-29-acceptance-addendum.md), [2026-12-29-acceptance-addendum-v2.2.19.md](2026-12-29-acceptance-addendum-v2.2.19.md) and [2026-12-29-acceptance-addendum-v2.2.20.md](2026-12-29-acceptance-addendum-v2.2.20.md).
 
 - [x] A1 — break-glass stop/resume outside the workbench (backend route + Electron tray/menu + `scripts/operator-stop`; live probe on the hub and a device)
 - [x] A2 — approval honesty: `approval_ui=0`, fast `approval_unavailable` / `no_approval_surface`, legacy viewer keeps the flow, Access warning

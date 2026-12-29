@@ -1,13 +1,13 @@
 # MCP doors and page channels
 
-**Status: current release `v2.2.19` (page-fix patch on 2.2.18);
+**Status: current release `v2.2.20` (task-list ghost-fix patch on 2.2.19);
 carried from the operator-directed `v2.2.1` canary (functional code `211a5973`, candidate HEAD
-`d4eef5d6`) through 2.2.19.** The design home is
+`d4eef5d6`) through 2.2.20.** The design home is
 [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (rewritten under D11); the client
 contract is [`CONNECT-MCP.md`](CONNECT-MCP.md); the runtime map is
 [`ARCHITECTURE.md`](ARCHITECTURE.md). The hostless group base merged at `5ef77ce9` is included,
 and the hostless migration/cutover (R-2/S5) was executed on 2026-12-20: vm2 runs the hostless hub
-(`role: node`, version `2.2.19`), group `Local` is 3/3 online; 84T's local broker is retired and
+(`role: node`, version `2.2.20`), group `Local` is 3/3 online; 84T's local broker is retired and
 the vm2 broker/relay + oracle STUN remain residual. F1 is fixed/verified (2.2.4), F4 in 2.2.5,
 and in 2.2.15 the D4 F3 fix makes the Setup upgrade probe skip the live `chrome-profile` so the
 rollout no longer pre-stops the browser engine. 2.2.15 A2 adds `approval_ui=0` fast-fail
@@ -18,11 +18,15 @@ the Chinese `本机工具` drawer, plain-Chinese refusals, the same-version roll
 debug-view overflow fix. 2.2.19 is a page-fix patch on 2.2.18: the quiet task thread, first-visit
 language following the browser, `清除测试任务 (N)` + `POST /api/local/operator/tasks/clear-tests {}`
 for ended test records, and `release-cleanup` ended-test clearing; no AI-door, protocol, topology,
-group-state or token-format change. Acceptance was executed on 2026-12-20 and operator-signed as **accepted canary,
+group-state or token-format change. 2.2.20 is a task-list ghost-fix patch on 2.2.19: the local
+`/events` opening tail is marked `replay: true` and ignored by the page's AI task state, the
+live `operator.tasks_cleared` event is applied, and authoritative `/api/local/tasks?limit=64` reads
+reconcile the list; no AI-door, protocol, topology, group-state, data-layout, token-format or
+page-layout change. Acceptance was executed on 2026-12-20 and operator-signed as **accepted canary,
 PARTIAL / WAIVED** (R-3 NOT RUN on 2026-12-20; waivers/known issues in
 `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); the 2026-12-27 addendum records
 the 2.2.15 closeout, the re-scoped R-3/B1 entry and the hub rollback drill, and the 2026-12-29
-2.2.18 and v2.2.19 addenda record the 2.2.18/2.2.19 reruns, rollback drills and cleanup; none is
+2.2.18, v2.2.19 and v2.2.20 addenda record the 2.2.18/2.2.19/2.2.20 reruns, rollback drills and cleanup; none is
 a new sign-off.
 Current state: [status doc](design/2026-12-17-local-first-status.md), [RELEASE.md](RELEASE.md).
 Shipped in the 2.2.1 canary: observation (`b92ee814`, `4f9ce13d`), task Sessions/run attribution
