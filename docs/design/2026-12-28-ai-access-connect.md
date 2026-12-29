@@ -1,6 +1,6 @@
 # One-button AI access (2026-12-28)
 
-Status: **operator-approved 2026-12-28; implemented on `main` (unreleased after v2.2.17); page and
+Status: **operator-approved 2026-12-28; shipped in v2.2.18; page and
 behavior evidence is recorded in §Verification.** This record supersedes the page-access interaction in
 [2026-12-28-one-task-one-thread.md](2026-12-28-one-task-one-thread.md) §5. The task, token,
 MCP, group and approval contracts are unchanged; only how the operators connect an AI and how the
@@ -177,7 +177,7 @@ a member who cannot read admin token metadata still sees the verified client row
 
 ## Verification (2026-12-28)
 
-Implemented and verified on `main` (unreleased after v2.2.17). Evidence root:
+Implemented and shipped in v2.2.18 (verified on `main` before the release). Evidence root:
 `/home/zss/lf-evidence/ai-access-connect-20261228/`.
 
 - **Backend:** `cargo test -p summrise-device --bin summrise-device http::connect::tests` →
@@ -209,5 +209,5 @@ Implemented and verified on `main` (unreleased after v2.2.17). Evidence root:
   `/home/zss/lf-evidence/work-saisi-online-fix-20261228.md`.
 
 Not verified here: a real DSH turn consuming `summrise://connect` (no consumer yet), the
-multi-device picker, or a release/pilot rollout of this page. The published v2.2.17 canary still
-shows the old AI access layout until a release includes this change.
+multi-device picker, or a release/pilot rollout of this page. The 2.2.17 and earlier canaries showed
+the old AI access layout; 2.2.18 ships this page.

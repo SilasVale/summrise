@@ -10,7 +10,7 @@
 > and hostless group rules remain. The navigation shape is amended by
 > [design/2026-12-21-navigation-redesign.md](design/2026-12-21-navigation-redesign.md).
 >
-> **Current page shape (2.2.16 one-task page; AI access and foolproof-pages amended 2026-12-28 on `main`, unreleased):** the rail is
+> **Current page shape (2.2.18 one-task page; one-button AI access and foolproof pages shipped in 2.2.18):** the rail is
 > **工作台** / **设置**; 设置 has tabs **AI 接入**, **更新**, **设备与群组** and **高级**
 > ([design/2026-12-28-one-task-one-thread.md](design/2026-12-28-one-task-one-thread.md),
 > [design/2026-12-28-foolproof-pages.md](design/2026-12-28-foolproof-pages.md)). The
@@ -23,31 +23,38 @@
 > its thread (what the AI is doing now, the current step, an honest live/paused/disconnected
 > badge, the newest real browser/terminal/run frame, and one `放大` view with
 > `画面/终端/命令` tabs); it adds no pause/approval/end control. The 2.2.14 desktop workbench
-> behind `展开实时画面` is no longer on the first level: that view remains only under 高级 →
-> 旧版桌面视图（调试）. Earlier paragraphs in this file that describe the 2.2.8
+> (formerly reached from the home live-view overlay) is no longer on the first level: that view
+> remains only under 高级 → 旧版桌面视图（调试）. Earlier paragraphs in this file that describe the 2.2.8
 > four-destination rail, 本机/群组/接入与策略 as inline pages, the old approval/policy cards or
 > the 2.2.14 workbench as the primary workbench describe earlier surfaces and are not the
 > current page.
 >
-> **2026-12-28 v2.2.17 patch update — rollback fixed, attribution gaps closed, Phase 3 started.**
-> On top of 2.2.16 (one-task/one-thread page with settings and the task-thread workbench; the
-> old desktop workbench is only the Advanced debug view; client headers + running task before AI work; audit attribution of
-> client/task/run/session; scoped, short-lived, revocable page access invites; E2a
-> **internal-trust signing only**, E2b public trust OWNER/open), 2.2.17 fixes the device
-> rollback page action (`POST /api/local/update/rollback` now restores the previous retained
-> version and answers; roll-forward re-runs the verified Setup), keeps the last character of
-> the `summrise-ops` account name, attributes terminal audit rows to their terminal
-> `session_id`, and makes a policy change's token revocation explicit (`tokens_revoked`,
-> `revokes_fleet_tokens`, `warning`; re-issue tokens after a policy change) while keeping the
-> 2.2.15 A1/A2/A3/D1-D4 rules. Phase 3 starts: the lifecycle browser probe is native and the
-> legacy console kit is retired. The 2026-12-20 sign-off is unchanged (accepted canary,
-> PARTIAL / WAIVED); R-3 2.2.17 rerun: **PASS (direct target-authoritative audit merge; 14/14 checks; standard /api/group/audit fanout was partial for 84T: audit.read timed out at 1.5 s on its slow link, target rows read from 84T local audit)**; see [docs/RELEASE.md](RELEASE.md) and the
-> 2026-12-28 addendum.
+> **2026-12-29 v2.2.18 page-fix patch update — the foolproof page and its in-task live card ship.**
+> `v2.2.18` is a patch release on 2.2.17 with **no protocol, topology, group-state, data-layout or
+> token-format change**. It ships the 2026-12-28 foolproof-pages pass and the 2026-12-29
+> operator-feedback pass: one task-thread workbench; a read-only `操作显示` card inside a running
+> task (what the AI is doing now, the current plan step, an honest `实时`/`已暂停`/`已断开`/
+> `正在重连`/`正在连接`/`暂不可用`/`已结束`/`等待中` badge, the newest real browser or
+> terminal/run frame, and one `放大` dialog with `画面/终端/命令` tabs that closes on Esc/backdrop
+> and returns focus) with no pause/approval/takeover/end control; a Chinese `本机工具` drawer
+> (`终端/文件/运行/屏幕`) with the English default unchanged; plain-Chinese activity refusals
+> with no raw codes; the same-version rollback state (no restore); group member/info copy and the
+> 390 legacy debug-view overflow fix. The 2.2.14 desktop workbench stays only under 高级 →
+> 旧版桌面视图（调试）; `approval_ui=0` stays, and the page renders no human controls.
+> **Release:** `v2.2.18` — source `main` `54f73663a28a1c3c5153c234792cd850761c76bf`, release `501711942`, 22 assets, E2a
+> internal-trust signed only (E2b public trust, B4 external pilot, E1 landing deploy, E3 macOS
+> and E4 cadence remain OWNER/open); rollback **`2.2.17`**; hub + 9VH/84T on 2.2.18,
+> group `Local` 3/3 (oracle target `100.85.163.159:51698` -> `100.85.163.159:44810`); backup `/var/backups/summrise-pre-2.2.18-20261229T012950Z`;
+> cleanup `9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; page 200 and panel 2.2.18; receiver stopped and probe token revoked; no MCP target call after cleanup`; live verify `LIVE_VERIFY PASS (hub 2.2.18 role node; hard contract; A1/A2/A3; 9VH/84T page+C2+CP936+A4+A1; D2 summary; group 3/3; policy member_page_destructive=false)`; D2 `D2 both PASS (9VH 19.4 s / 59 product-browser calls; 84T 26.6 s / 59 calls; screenshots, in-task live card, legacy overlay from 高级, no console errors)`; device rollback
+> `9VH and 84T PASS: official page rollback 2.2.18 -> 2.2.17 then roll-forward with the verified 2.2.18 Setup (9VH 40.7 s, 84T 81.3 s); data/ACL/keys preserved, E2a verified; 84T re-run once after the startup auto-update race (see EVIDENCE)`; R-3 2.2.18 rerun `PASS (14/14 checks; standard /api/group/audit fanout complete this run: rows=37, r3=20, task_rows=19, target=19, probe=16, gaps=0)`; evidence `/home/zss/lf-evidence/2.2.18-release/`; release truth
+> [RELEASE.md](RELEASE.md). Acceptance remains as signed on 2026-12-20: **accepted canary,
+> PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20; the signed 2026-12-20 R-3 row stays NOT RUN);
+> the [2026-12-29 addendum](design/2026-12-29-acceptance-addendum.md) records the 2.2.18 facts
+> and is not a new sign-off. See [docs/RELEASE.md](RELEASE.md) and the 2026-12-29 addendum.
 
-
-Prior release updates and prior-state records (2.2.13 and earlier) are kept in
-[docs/history/README.md](history/README.md); the 2026-12-21 navigation redesign and the
-2026-12-26 read-only desktop workbench remain the current design notes.
+Prior release updates and prior-state records (2.2.17 and earlier) are kept in
+[docs/history/README.md](history/README.md); the 2026-12-21 navigation redesign, the 2026-12-28 foolproof-pages
+record and the 2026-12-26 read-only desktop workbench remain the design notes.
 
 ## One sentence
 

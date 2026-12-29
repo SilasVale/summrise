@@ -1,21 +1,24 @@
 # Connecting an AI client
 
-> **2026-12-28 update (current canary `v2.2.17`; rollback `2.2.16`, with 2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
-> also retained).** `v2.2.17` is a patch release on 2.2.16: AI doors still require
-> `X-Summrise-Client-Id` + `X-Summrise-Client-Name` (optional `-Version`) and a running task
-> (`task.begin`, title required) before non-ambient work; audit rows carry client identity and
-> `task_id`/`run_id`/`session_id`/`txn_id`; terminal rows now carry their terminal
-> `session_id`. The hard contract stays **enforced**. E2a signing is **internal trust only**
-> (E2b public trust OWNER/open; the internal root is installed on 9VH/84T). The operator page
-> remains the one-task/settings/overlay page; page access generates scoped, short-lived,
-> revocable invites (text primary, QR optional; manual MCP fallback). A page-policy change
-> still revokes existing fleet tokens; policy responses now say so (`tokens_revoked`,
-> `revokes_fleet_tokens`, `warning`) — re-issue tokens after a policy change. Hub and 9VH/84T
-> on 2.2.17 (`previous=2.2.16`); rollback `2.2.16`; evidence `/home/zss/lf-evidence/2.2.17-release/`; acceptance unchanged
-> (accepted canary, PARTIAL / WAIVED; `R-3` 2026-12-20 NOT RUN; 2.2.17 rerun PASS (direct target-authoritative audit merge; 14/14 checks; standard /api/group/audit fanout was partial for 84T: audit.read timed out at 1.5 s on its slow link, target rows read from 84T local audit)).
+> **2026-12-29 update (current canary `v2.2.18`; rollback `2.2.17`, with 2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
+> also retained).** `v2.2.18` is a page-fix patch release on 2.2.17: no change to the AI door,
+> client contract, Task API, token format or protocol. The one-button **连接 AI** access page
+> (one connection code + QR, one merged `已连接的 AI` list, `高级选项`) and the read-only
+> `操作显示` card in a running task (with its `放大` dialog) ship on the page; AI doors still
+> require `X-Summrise-Client-Id` + `X-Summrise-Client-Name` (optional `-Version`) and a running
+> task (`task.begin`, title required) before non-ambient work, and audit rows carry client
+> identity and `task_id`/`run_id`/`session_id`/`txn_id`. The hard contract stays **enforced**.
+> E2a signing is **internal trust only** (E2b public trust OWNER/open; the internal root is
+> installed on 9VH/84T). The page renders no pause/approval/takeover/end control; page access
+> generates scoped, short-lived, revocable invites (text primary, QR optional; manual MCP
+> fallback). A page-policy change still revokes existing fleet tokens; policy responses say so
+> (`tokens_revoked`, `revokes_fleet_tokens`, `warning`) — re-issue tokens after a policy change.
+> Hub and 9VH/84T on 2.2.18 (`previous=2.2.17`); rollback `2.2.17`; evidence `/home/zss/lf-evidence/2.2.18-release/`;
+> acceptance unchanged (accepted canary, PARTIAL / WAIVED; `R-3` 2026-12-20 NOT RUN; 2.2.18 rerun
+> PASS (14/14 checks; standard /api/group/audit fanout complete this run: rows=37, r3=20, task_rows=19, target=19, probe=16, gaps=0)).
 
-
-> **Prior updates (2026-12-27 and earlier; historical):** the 2.2.16 single-release record is in
+> **Prior updates (2026-12-28 and earlier; historical):** the 2.2.17 patch record is in
+> [docs/history/2026-12-28-v2.2.17-release.md](history/2026-12-28-v2.2.17-release.md); the 2.2.16 single-release record is in
 > [docs/history/2026-12-27-v2.2.16-release.md](history/2026-12-27-v2.2.16-release.md); the 2.2.15
 > hardening record is in [docs/history/2026-12-27-v2.2.15-release.md](history/2026-12-27-v2.2.15-release.md); the 2.2.14 release record is in
 > [docs/history/2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md); 2.2.13 and
@@ -678,29 +681,29 @@ hostless store is `<data>/group-audit.jsonl` with one rotated generation (`group
 
 Replace `<port>` with `<data>\device.port` and the bearer with the install token (on a Windows
 install, `<install>\data\token`; earlier releases used `C:\ProgramData\Summrise\token`). Keep the header out of the repository or have
-the deployment inject it from a secret. On `main` after v2.2.17 (unreleased), **设置 → AI 接入
+the deployment inject it from a secret. In 2.2.18, **设置 → AI 接入
 → 连接 AI** calls `POST /api/local/connect` and produces one connection code: it copies the
 `summrise://connect?…` URI and the same facts in plain language (endpoint `/mcp`, install token,
 client id `dsh-local`, client name `DeepSeek Harness`, permission, expiry), and shows the same
 payload as a QR code. No token is rendered inline. Send the code to the AI; DSH does not yet
 consume the URI or QR directly, so the AI configures its MCP client from the endpoint, bearer and
 identity headers above. The manual block under **高级选项** shows the endpoint and token
-file/command. Tools appear under `mcp__summrise-device__<tool>`. (The published v2.2.17 canary
-still shows the previous **复制 DSH 接入配置** button, which copies the complete DSH config block;
-both paths call the same `POST /api/local/connect`.)
+file/command. Tools appear under `mcp__summrise-device__<tool>`. (2.2.17 and earlier showed the previous
+**复制 DSH 接入配置** button, which copied the complete DSH config block; both paths call the same
+`POST /api/local/connect`.)
 
 For a joined group, the same client points at `http://127.0.0.1:<port>/mcp/all` with a fleet token
 (`srm_…`), minted in **设置 → AI 接入 → 连接 AI** (or the group panel); every tool call names its
 target in `device` unless the token names exactly one machine. The target verifies the caller,
 token, epoch and scope directly. The same two identity headers apply to `/mcp/all`. A token's own
-`allow_destructive` and the group policy gate destructive tools. On `main` after v2.2.17 the
+`allow_destructive` and the group policy gate destructive tools. In 2.2.18 the
 default **连接 AI** in a joined group mints one long-lived, this-machine-only, operating token
 (`allow_destructive: true`, no expiry); **高级选项 → 临时只读连接** mints one this-machine,
 core-tools, `allow_destructive: false` token with a 30-minute TTL. The page lists and
 revokes/rotates both the fleet connections and the local install credential in **已连接的 AI**;
-the published v2.2.17 canary instead offers the required-name `接入别人` card with a fixed
+2.2.17 and earlier offered the required-name `接入别人` card with a fixed
 30-minute, this-machine, core-tools, non-destructive invite.
-The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.15;
+The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.18;
 the hostless cutover was executed on 2026-12-20 and the 2026-12-20 acceptance is signed **accepted
 canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
 

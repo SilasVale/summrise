@@ -6,6 +6,12 @@ release, not separate releases. One source CI, one installer CI, one rollout, on
 verification, one docs closeout. This file is the approved plan record; the UI/MCP design is
 [2026-12-28-one-task-one-thread.md](2026-12-28-one-task-one-thread.md).
 
+**Follow-up (2026-12-29):** v2.2.18 shipped the 2026-12-28 foolproof-pages pass and the
+2026-12-29 operator-feedback pass (in-task `操作显示` live card, Chinese `本机工具` drawer,
+plain-Chinese refusals, same-version rollback state, refreshed markers); protocol, topology,
+group state and token format unchanged. The signed 2026-12-20 acceptance remains accepted canary,
+PARTIAL / WAIVED.
+
 **Follow-up (2026-12-28):** v2.2.16 shipped as planned. A patch release, **v2.2.17**, then fixed
 the four defects recorded against 2.2.16 (device rollback page action, `summrise-ops` account-name
 truncation, R-3 terminal `session_id`, policy-fence token notice) and started the optional Phase 3

@@ -93,37 +93,41 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 ::    A group's /mcp/all takes a fleet token and an explicit machine list.
 ```
 
-**Where it stands (2026-12-28).** The **hostless cutover was executed** on 2026-12-20: vm2
-(`100.85.163.159`) is a hostless `role: node`, group `Local` 3/3; evidence in
-`/home/zss/lf-evidence/2.2.17-release/`. **2.2.17 is the published canary** (`v2.2.17`, source `main` `7b79afe6`, release
-`500453603`): a patch release on 2.2.16 fixing the device rollback page action, the
-`summrise-ops` account-name truncation, the R-3 terminal `session_id` attribution and the
-policy-fence token notice, and starting Phase 3 (native lifecycle probe; legacy console-kit
-retirement). Hub oracle target `100.85.163.159:40589` -> `100.85.163.159:51698`, group 3/3;
-9VH/84T on 2.2.17 with `<install>\data` preserved and `previous=2.2.16`; rollback **2.2.16**
-with 2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 retained.
-E2a is **internal trust only** (E2b public trust is OWNER/open; SmartScreen may still warn).
-R-3 2.2.17 rerun: **PASS (direct target-authoritative audit merge; 14/14 checks; standard /api/group/audit fanout was partial for 84T: audit.read timed out at 1.5 s on its slow link, target rows read from 84T local audit)**; the signed 2026-12-20 acceptance stays **accepted canary,
-PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20); the
-[2026-12-28 acceptance addendum](docs/design/2026-12-28-acceptance-addendum.md) records the
-rerun and rollback facts and is not a new sign-off.
-
+**Where it stands (2026-12-29).** The **hostless cutover was executed** on 2026-12-20: vm2
+(`100.85.163.159`) is a hostless `role: node`, group `Local` 3/3. **2.2.18 is the published
+canary** (`v2.2.18`, source `main` `54f73663`, release `501711942`): a page-fix patch on 2.2.17
+shipping the 2026-12-28 foolproof-pages pass and the 2026-12-29 operator-feedback pass — a
+read-only `操作显示` live card inside a running task (`放大` dialog with `画面/终端/命令` tabs, no
+human control), a Chinese `本机工具` drawer, plain-Chinese activity refusals, a same-version
+rollback state and the 390 legacy debug-view overflow fix — plus refreshed page markers and a
+version-agnostic release-cleanup probe rule. Protocol, topology, group state and token format
+are unchanged; the 2.2.17 fixes and the 2.2.16 Attribution & Trust / one-task page / page
+access rules stand. Hub oracle target `100.85.163.159:51698` -> `100.85.163.159:44810`, group 3/3;
+9VH/84T on 2.2.18 with `<install>\data` preserved and `previous=2.2.17`; rollback **2.2.17**
+with 2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
+retained. E2a is **internal trust only** (E2b public trust is OWNER/open; SmartScreen may still
+warn). R-3 2.2.18 rerun: PASS (14/14 checks; standard /api/group/audit fanout complete this run: rows=37, r3=20, task_rows=19, target=19, probe=16, gaps=0); cleanup: 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; page 200 and panel 2.2.18; receiver stopped and probe token revoked; no MCP target call after cleanup; live verify LIVE_VERIFY PASS (hub 2.2.18 role node; hard contract; A1/A2/A3; 9VH/84T page+C2+CP936+A4+A1; D2 summary; group 3/3; policy member_page_destructive=false); D2
+D2 both PASS (9VH 19.4 s / 59 product-browser calls; 84T 26.6 s / 59 calls; screenshots, in-task live card, legacy overlay from 高级, no console errors); device rollback 9VH and 84T PASS: official page rollback 2.2.18 -> 2.2.17 then roll-forward with the verified 2.2.18 Setup (9VH 40.7 s, 84T 81.3 s); data/ACL/keys preserved, E2a verified; 84T re-run once after the startup auto-update race (see EVIDENCE); evidence in `/home/zss/lf-evidence/2.2.18-release/`. Acceptance
+remains **accepted canary, PARTIAL / WAIVED** (signed 2026-12-20; `R-3` NOT RUN on 2026-12-20);
+the [2026-12-29 acceptance addendum](docs/design/2026-12-29-acceptance-addendum.md) records the
+2.2.18 rerun and rollback facts without changing that verdict.
 
 ## Docs
 
 - **[Quick start](docs/QUICKSTART.md)** — install, use alone or join a group, first call, first plugin.
 - **[Product](docs/PRODUCT.md)** — what it is, the Task/Call model, the AI-operations page and the design rules.
-- **[Hardening plan](docs/design/2026-12-27-hardening-plan.md)** — the 2026-12-27 hardening program (Phase 1 delivered in 2.2.15: break-glass, approval honesty, operator-only plugin mutations, F3 fix, rollback drill, docs split; Phase 2 items open).
+- **[Hardening plan](docs/design/2026-12-27-hardening-plan.md)** — the 2026-12-27 hardening program (Phase 1 delivered in 2.2.15: break-glass, approval honesty, operator-only plugin mutations, F3 fix, rollback drill, docs split; Phase 2 delivered in 2.2.16; Phase 3 started in 2.2.17).
+- **[Acceptance addendum (2026-12-29)](docs/design/2026-12-29-acceptance-addendum.md)** — the 2.2.18 page-fix closeout: the in-task 操作显示 live card, Chinese 本机工具 drawer, same-version rollback state, refreshed page markers, R-3 rerun and device rollback drill; it does not rewrite the 2026-12-20 operator sign-off.
 - **[Acceptance addendum (2026-12-28)](docs/design/2026-12-28-acceptance-addendum.md)** — the 2.2.17 patch closeout: four fixes, Phase 3 start, R-3 rerun and device rollback drill; it does not rewrite the 2026-12-20 operator sign-off.
 - **[Acceptance addendum (2026-12-27)](docs/design/2026-12-27-acceptance-addendum.md)** — the 2.2.15 closeout facts, the re-scoped `R-3`/B1 entry and the hub rollback drill; it does not rewrite the 2026-12-20 operator sign-off.
 - **[Pilot kit](docs/PILOT.md)** — the 30-minute external-operator pilot (OWNER B4) and the metrics it feeds.
 - **[Release tools](tools/release/README.md)** — reusable current-state renderer and evidence-retention helper.
 - **[Final MCP/UI design](docs/design/2026-12-18-mcp-api.md)** — Task API, events/connections, lean tools, approvals, observation, pause/takeover/handover, page direction.
 - **[Acceptance records](docs/design/2026-12-19-final-ui-mcp-acceptance.md)** — the historical 2.2.1 closeout checklist (PARTIAL / NOT RELEASABLE); the 2026-12-20 acceptance is **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN).
-- **[History archive](docs/history/README.md)** — prior release records and prior-state blocks (2.2.14 and earlier) moved out of the living docs, including the 2.2.14 release record; historical, not current instructions.
+- **[History archive](docs/history/README.md)** — prior release records and prior-state blocks (2.2.17 and earlier) moved out of the living docs, including the 2.2.17, 2.2.16, 2.2.15 and 2.2.14 release records; historical, not current instructions.
 - **[Architecture](docs/ARCHITECTURE.md)** — the runtime's parts, the local page and the repository layout.
 - **[Operations](docs/OPERATIONS.md)** — build, test, install, update, onboard, release.
-- **[Release](docs/RELEASE.md)** — release truth: 2.2.15 current block, rollback assets, acceptance boundary and tooling/signing notes; prior release blocks (2.2.14 and earlier) in [docs/history](docs/history/README.md).
+- **[Release](docs/RELEASE.md)** — release truth: 2.2.18 current block, rollback assets, acceptance boundary and tooling/signing notes; prior release blocks (2.2.17 and earlier) in [docs/history](docs/history/README.md).
 - **[All documentation](docs/README.md)** — every living document, and the records kept as written.
 - **Public site:** <https://summrise.saisi.online>
 

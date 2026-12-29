@@ -1,7 +1,7 @@
 # Design records
 
 This directory holds the current local-first design pair, the living status/handoff and the
-approved hostless group and final UI/MCP design. Current release truth is `v2.2.17` (see
+approved hostless group and final UI/MCP design. Current release truth is `v2.2.18` (see
 [../RELEASE.md](../RELEASE.md)); the hostless cutover was executed on 2026-12-20 (vm2 hostless hub
 `role: node`, group `Local` 3/3) and the 2026-12-20 acceptance is signed **accepted canary,
 PARTIAL / WAIVED** (`R-3` NOT RUN). The 2.2.1 canary shipped the hostless base (`5ef77ce9`) and the
@@ -9,7 +9,7 @@ final UI/MCP implementation (`211a5973`; candidate HEAD `d4eef5d6`, clippy-clean
 that direction is carried through 2.2.14 into 2.2.15 (hardening: break-glass stop/resume,
 approval honesty, operator-only plugin mutations, F3 fix, rollback drill, docs split), into 2.2.16
 (attribution/trust, mandatory AI-client contract, one-task page, page access, device rollback) and
-into 2.2.17 (the four 2.2.16 fixes and the start of Phase 3 cleanup). The earlier dated design records (capability hub,
+into 2.2.17 (the four 2.2.16 fixes and the start of Phase 3 cleanup) and into 2.2.18 (the foolproof pages and the 2026-12-29 operator-feedback pass: in-task `操作显示` card, Chinese `本机工具` drawer, plain-Chinese refusals, same-version rollback state). The earlier dated design records (capability hub,
 architecture-of-record, console reviews, v1 notes, landing explorations, forward/rules notes,
 program ledger) were removed from the working tree in the 2026-12-17 docs cleanup; they remain in
 git history only and are not current instructions. Prior release and prior-state records are in
@@ -57,7 +57,11 @@ git history only and are not current instructions. Prior release and prior-state
   results and the known defects fixed in 2.2.17.
 - [2026-12-28-acceptance-addendum.md](2026-12-28-acceptance-addendum.md) — the 2.2.17 patch
   closeout addendum: the four fixes, Phase 3 start, R-3 2.2.17 rerun, device rollback drill and
-  what remains PARTIAL / WAIVED / OWNER-pending. Neither addendum rewrites the 2026-12-20 sign-off.
+  what remains PARTIAL / WAIVED / OWNER-pending.
+- [2026-12-29-acceptance-addendum.md](2026-12-29-acceptance-addendum.md) — the 2.2.18 page-fix
+  closeout addendum: the in-task `操作显示` live card, Chinese `本机工具` drawer, same-version
+  rollback state, refreshed page markers, R-3 2.2.18 rerun, device rollback drill and cleanup.
+  None of the addenda rewrites the 2026-12-20 sign-off.
 - [2026-12-21-navigation-redesign.md](2026-12-21-navigation-redesign.md) — the approved
   navigation redesign (feature `95336984`; page design completed in v2.2.8): four labelled rail
   destinations, inline pages, local-tools drawer, route table and implementation deviations.

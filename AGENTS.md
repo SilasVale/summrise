@@ -21,32 +21,37 @@ tree; git history only). The build/run map is
 the rules that are not reliably discoverable from the tree, plus one-line pointers to the files that
 now own the rest.
 
-**CURRENT STATE (2026-12-28, after the v2.2.17 patch release).** `v2.2.17` is the
-published release and live canary pointer (source `main` `7b79afe64322b1986e9927a899e11f7b119a61ba`, tag `v2.2.17`, release
-`500453603`, source CI `52233650900`, installer `52237036402`, 22 assets,
-E2a internal-trust signed; pointer `548c149121ea7d90072dd998b60012b75ae8d43d8743db35cf5a1d1ac8097b4f`, previous `a4bcd60005148b670412f901983bbb5fcfa3dc4b4e9893a150096d99cf56fd1c`, rollback
-**`2.2.16`**, with 2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
-retained; verify-release 67 PASS / 0 FAIL, VERDICT=PASS). **Patch release on 2.2.16**, fixing four
-recorded defects — device rollback page action (`--install-version ... --restart`),
-`summrise-ops` account-name truncation, R-3 terminal rows carrying `session_id`, and the
-policy-fence token notice (`tokens_revoked`/`revokes_fleet_tokens`/`warning`; revocation
-semantics kept, tokens must be re-issued after a policy change) — and starting Phase 3
-(native lifecycle browser probe; legacy 9VH console kit retired). The 2.2.16 rules stand:
-client headers (`X-Summrise-Client-Id/Name/Version`) and `task.begin` required before
-non-ambient AI work; audit rows carry client identity, `task_id`/`run_id`/`session_id`/`txn_id`;
-one-task/settings page (the desktop workbench is only the Advanced debug view); scoped short-lived page access invites; E2a internal trust
-only (E2b public trust OWNER/open); operator-only plugin mutations; `member_page_destructive=false`
-on `Local`. Hub on 2.2.17 `role: node`, oracle target `100.85.163.159:40589` -> `100.85.163.159:51698`,
-group `Local` 3/3; 9VH/84T on 2.2.17, `previous=2.2.16`; backup `/var/backups/summrise-pre-2.2.17-20261228T064105Z`; cleanup: 9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; page 200 and panel 2.2.17; receiver stopped and probe token revoked; no MCP target call after
-cleanup; live verify LIVE_VERIFY PASS (exit 0); D2: D2 both PASS; 9VH PASS (56 product-browser calls, 18.01 s, 3 screenshots); 84T PASS (56 product-browser calls, 123.2 s, 3 screenshots); device rollback drill:
-9VH and 84T PASS: official page rollback 2.2.17 -> 2.2.16 then roll-forward with the verified 2.2.17 Setup (9VH 45.6 s, 84T 95.0 s); data/ACL/keys preserved, E2a verified; R-3 2.2.17 rerun PASS (direct target-authoritative audit merge; 14/14 checks; standard /api/group/audit fanout was partial for 84T: audit.read timed out at 1.5 s on its slow link, target rows read from 84T local audit) (task `task-fe209fc2c119e368-80bd86-6`; evidence
-`/home/zss/lf-evidence/2.2.17-release/R-3-20261228`); docs closeout `the docs closeout commit on main after the release (commit id recorded in EVIDENCE.md §13)` (CI `recorded in the evidence root (docs-ci-run.json, docs-ci-jobs.json, EVIDENCE.md §13)`). Acceptance
-remains as signed on 2026-12-20: **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on
-2026-12-20); the [2026-12-28 acceptance addendum](docs/design/2026-12-28-acceptance-addendum.md)
-records the 2.2.17 rerun/rollback facts and is not a new sign-off. `R-1`, `R-5`, S5.2 and B4
-remain waived/pending; E2b public trust, E1 landing, E3 macOS and E4 cadence remain OWNER
-items (not claimed done). Evidence: `/home/zss/lf-evidence/2.2.17-release/`; gates: 97 test binaries, 4331 passed / 0 failed / 1 ignored (summrise-device 2438; summrise-ops 95); page typecheck;
-213 files / 4929 passed, 2 expected fail; build; build-web.sh --check; gate:local 8/8 legs passed (local, home, states, layout, access, update, devices, en).
+**CURRENT STATE (2026-12-29, after the v2.2.18 page-fix patch release).** `v2.2.18` is the
+published release and live canary pointer: source `main` `54f73663a28a1c3c5153c234792cd850761c76bf`, tag `v2.2.18`, release
+`501711942`, source CI `52418789040`, installer `52421568009`, 22 assets,
+E2a internal-trust signed; pointer `bb0ffa5b05556801d657f420693db4336ba7d2cde1cc5ae6d5bf354c6c767dd6` (previous `548c149121ea7d90072dd998b60012b75ae8d43d8743db35cf5a1d1ac8097b4f`), rollback
+**`2.2.17`**, with 2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
+retained; `verify-release` 67 PASS / 0 FAIL, VERDICT=PASS. **Page-fix patch on 2.2.17**, shipping the
+2026-12-28 foolproof-pages pass and the 2026-12-29 operator-feedback pass: a read-only `操作显示`
+live card inside a running task (with its `放大` dialog), the Chinese `本机工具` drawer,
+plain-Chinese activity refusals, the same-version rollback state and the 390 legacy debug-view
+overflow fix; protocol, topology, group state and token format are unchanged. The 2.2.17/2.2.16
+rules stand: client headers and `task.begin` required before non-ambient AI work; audit rows
+carry client identity and `task_id`/`run_id`/`session_id`/`txn_id`; one-task/settings page (the
+2.2.14 desktop view is only the Advanced debug entry); page access invites; `approval_ui=0`; E2a
+internal trust only (E2b public trust OWNER/open); operator-only plugin mutations;
+`member_page_destructive=false` on `Local`. Rollout: hub `role: node`, oracle target
+`100.85.163.159:51698` -> `100.85.163.159:44810`, group `Local` 3/3; 9VH/84T on 2.2.18 (`previous=2.2.17`);
+backup `/var/backups/summrise-pre-2.2.18-20261229T012950Z`; cleanup `9VH and 84T: running_before=[], ended=[], running_after=[], leaked=[], preexisting=[]; page 200 and panel 2.2.18; receiver stopped and probe token revoked; no MCP target call after cleanup`; live verify `LIVE_VERIFY PASS (hub 2.2.18 role node; hard contract; A1/A2/A3; 9VH/84T page+C2+CP936+A4+A1; D2 summary; group 3/3; policy member_page_destructive=false)`; D2 `D2 both PASS (9VH 19.4 s / 59 product-browser calls; 84T 26.6 s / 59 calls; screenshots, in-task live card, legacy overlay from 高级, no console errors)`;
+device rollback `9VH and 84T PASS: official page rollback 2.2.18 -> 2.2.17 then roll-forward with the verified 2.2.18 Setup (9VH 40.7 s, 84T 81.3 s); data/ACL/keys preserved, E2a verified; 84T re-run once after the startup auto-update race (see EVIDENCE)`; R-3 2.2.18 rerun `PASS (14/14 checks; standard /api/group/audit fanout complete this run: rows=37, r3=20, task_rows=19, target=19, probe=16, gaps=0)` (task `task-fe209fc2c119e368-1abfd4-12`;
+evidence `/home/zss/lf-evidence/2.2.18-release/R-3-20261229`). Acceptance remains as signed on 2026-12-20: **accepted canary,
+PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20); the
+[2026-12-29 acceptance addendum](docs/design/2026-12-29-acceptance-addendum.md) records the
+2.2.18 rerun/rollback facts and is not a new sign-off. `R-1`, `R-5`, S5.2 and B4 remain
+waived/pending; E2b public trust, E1 landing, E3 macOS and E4 cadence remain OWNER items (not
+claimed done). Evidence: `/home/zss/lf-evidence/2.2.18-release/`; gates: 97 test binaries, 4335 passed / 0 failed / 1 ignored (`scripts/check.sh`; `summrise-device` 2442; `summrise-ops` 95); CI `device` job 100 binaries / 4549 passed; Windows lifecycle 2507 passed; page typecheck;
+215 files / 4965 passed, 2 expected fail, TZ=UTC; build; `build-web.sh --check`; `gate:local` 8/8 legs (local, home, states, layout, access, update, devices, en); xwin launch tests.
+
+**2.2.18 PAGE-FIX AMENDMENT (2026-12-29; on the 2.2.17 patch release).** The foolproof-pages
+paragraphs below now describe the shipped page; this patch adds no new protocol. Refresh the
+release markers table when the built page changes and keep `summrise-ops release-cleanup`
+matching any `Release…` probe title. E2a internal trust only; E2b public trust, B4 external
+pilot, E1 landing deploy, E3 macOS and E4 cadence remain OWNER/open.
 
 **2.2.17 PATCH AMENDMENT (2026-12-28; on the 2.2.16 single release).** The 2.2.16
 rules stand; this patch changes four behaviours: (1) the device rollback page action
@@ -80,7 +85,7 @@ B4 external pilot, E1 landing deploy, E3 macOS, E4 cadence.
 
 **READ THE CURRENT STATUS FIRST.** [docs/design/2026-12-17-local-first-status.md](docs/design/2026-12-17-local-first-status.md)
 is the living handoff; [docs/RELEASE.md](docs/RELEASE.md) is release truth; [docs/README.md](docs/README.md)
-is the document index. Prior release and prior-state records (2.2.14 and earlier) are kept in
+is the document index. Prior release and prior-state records (2.2.17 and earlier) are kept in
 [docs/history/README.md](docs/history/README.md). The final design and contract home is
 [docs/design/2026-12-18-mcp-api.md](docs/design/2026-12-18-mcp-api.md) (rewritten 2026-12-19 under
 operator decision D11); its closeout acceptance checklist is
@@ -242,7 +247,7 @@ rejects the dark tile and the legacy sunrise/terracotta palette. It runs in CI's
   (390, 768, 1280); a page that scrolls sideways fails. The rendered device panel that used to be
   its second subject retired with Panel S4.
 
-**2026-12-28 FOOLPROOF-PAGES AMENDMENT (updated 2026-12-29; supersedes the page-shape statements below):** the rail is
+**2026-12-28 FOOLPROOF-PAGES AMENDMENT (updated 2026-12-29; shipped in 2.2.18; supersedes the page-shape statements below):** the rail is
 **工作台** / **设置**; 设置 has tabs **AI 接入**, **更新**, **设备与群组** and **高级**. The AI 工作台 body
 is the task-thread record (no `展开实时画面` entry, no live-view overlay, no `复制任务 ID`); `本机工具`
 opens this machine's local tools drawer directly (in 中文: 终端/文件/运行/屏幕, Chinese chrome).

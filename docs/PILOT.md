@@ -1,33 +1,12 @@
 # External pilot kit (B2)
 
-> **2026-12-28 update — v2.2.17 is the current canary.** Patch on 2.2.16: device rollback
-> page action fixed, `summrise-ops` account name fixed, terminal `session_id` attribution
-> fixed, policy-fence token notice; Phase 3 started. E2a is **internal trust only** (E2b
-> public trust OWNER/open; SmartScreen may still warn without the root); rollback target
-> 2.2.16; R-3 2.2.17 rerun **PASS (direct target-authoritative audit merge; 14/14 checks; standard /api/group/audit fanout was partial for 84T: audit.read timed out at 1.5 s on its slow link, target rows read from 84T local audit)** (the signed 2026-12-20 R-3 row stays NOT RUN). See
-> [RELEASE.md](RELEASE.md), the 2026-12-28 addendum and `/home/zss/lf-evidence/2.2.17-release/`.
-
-
-**Status:** prepared for the OWNER item **B4 (external pilot and operator sign-off)** and refreshed
-for the **v2.2.16** single release and its **v2.2.17** patch ([iteration plan](design/2026-12-28-phase2-iteration-plan.md)).
-**The external pilot has not been run**: it needs a non-owner operator and a spare machine, which
-cannot be self-supplied. This kit is the runbook and the record format for that run; it changes
-no acceptance verdict.
-
-- Acceptance addenda (what 2.2.14/2.2.15 prove; the 2.2.16 and 2.2.17 closeout facts, R-3
-  reruns and rollback drills):
-  [design/2026-12-28-acceptance-addendum.md](design/2026-12-28-acceptance-addendum.md),
-  [design/2026-12-27-v2.2.16-acceptance-addendum.md](design/2026-12-27-v2.2.16-acceptance-addendum.md),
-  [design/2026-12-27-acceptance-addendum.md](design/2026-12-27-acceptance-addendum.md)
-- v2.2.16 design records: [one task, one thread + AI hard contract](design/2026-12-28-one-task-one-thread.md),
-  [isolation/trust + group transport](design/2026-12-28-isolation-and-trust.md),
-  [legacy retirement](design/2026-12-28-legacy-retirement.md)
-- Signed 2026-12-20 record: `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`
-- 2026-12-19 checklist: [design/2026-12-19-final-ui-mcp-acceptance.md](design/2026-12-19-final-ui-mcp-acceptance.md)
-- Product docs: [CONNECT-MCP.md](CONNECT-MCP.md), [QUICKSTART.md](QUICKSTART.md),
-  [OPERATIONS.md](OPERATIONS.md), [RELEASE.md](RELEASE.md)
-- Evidence reader / report filler: [`scripts/pilot-report`](../scripts/pilot-report) (tests:
-  [`scripts/test-pilot-report.py`](../scripts/test-pilot-report.py))
+> **2026-12-29 update — v2.2.18 is the current canary.** Page-fix patch on 2.2.17: the
+> read-only `操作显示` card inside a running task (`放大` dialog), the Chinese `本机工具` drawer,
+> plain-Chinese activity refusals, the same-version rollback state and the 390 legacy debug-view
+> overflow fix; protocol, topology, group state and token format unchanged. E2a is **internal
+> trust only** (E2b public trust OWNER/open; SmartScreen may still warn without the root);
+> rollback target 2.2.17; R-3 2.2.18 rerun PASS (14/14 checks; standard /api/group/audit fanout complete this run: rows=37, r3=20, task_rows=19, target=19, probe=16, gaps=0) (the signed 2026-12-20 R-3 row stays NOT RUN).
+> See [RELEASE.md](RELEASE.md), the 2026-12-29 addendum and `/home/zss/lf-evidence/2.2.18-release/`.
 
 ## What this pilot is — and what it is not
 
@@ -170,7 +149,7 @@ files. The clock is a guide; a stalled step is a stop condition.
 
 ### 10–14 min — Connect the AI client
 
-- Open 设置 → AI 接入. On `main` after v2.2.17 (unreleased) the first level is one **连接 AI**
+- Open 设置 → AI 接入. In 2.2.18 the first level is one **连接 AI**
   button with no fields. On a standalone machine it calls `POST /api/local/connect` and turns
   the install-token connection into one connection code; in a joined group it mints a
   this-machine, long-lived, operating fleet token. The code is auto-copied (and can be re-copied
@@ -182,9 +161,8 @@ files. The clock is a guide; a stalled step is a stop condition.
   long-lived, `可操作`; **高级选项 → 临时只读连接** mints a 30-minute, core-tools, read-only one.
   **已连接的 AI** is the one list: use **断开** to revoke a fleet connection or, for the
   **本机 AI** row, rotate the install token. No token is shown inline as a long secret outside
-  the copy action. *(The published v2.2.17 canary still shows the previous layout: **复制 DSH
-  接入配置**, required-name **接入别人** with a fixed 30-minute read-only invite, and no install
-  disconnect.)*
+  the copy action. *(2.2.17 and earlier showed the previous layout: **复制 DSH 接入配置**, required-name
+  **接入别人** with a fixed 30-minute read-only invite, and no install disconnect.)*
 - Local door: `url: http://127.0.0.1:<port>/mcp`, `Authorization: Bearer <install token from
   <data>\token>` plus the identity headers above. Group door: `url:
   http://127.0.0.1:<port>/mcp/all` with a fleet token (`srm_…`) minted/revoked in 设置 → AI 接入

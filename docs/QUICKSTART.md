@@ -6,15 +6,15 @@ long forms are [`CONNECT-MCP.md`](CONNECT-MCP.md) (client contract, Task API, to
 [`PLUGINS.md`](PLUGINS.md) (plugin contract). The product statement is [`PRODUCT.md`](PRODUCT.md);
 the final design is [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md).
 
-> **2026-12-28 update (current canary `v2.2.17`).** `v2.2.17` is a patch release on 2.2.16
-> (client headers + `task.begin` before non-ambient work, hard contract **enforced**; E2a
-> internal-trust signing only, E2b public trust OWNER/open; one-task/settings/overlay page;
-> page access invite code/QR; device rollback) fixing the device rollback page action, the
-> `summrise-ops` account name, terminal `session_id` attribution and the policy-fence token
-> notice. Rollback target **2.2.16** (also retained: 2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4);
-> see [RELEASE.md](RELEASE.md) and the 2026-12-28 acceptance addendum. E2a is not
-> public trust; SmartScreen may still warn on machines without the root.
-
+> **2026-12-29 update (current canary `v2.2.18`).** `v2.2.18` is a page-fix patch release on 2.2.17
+> — no protocol, topology, group-state or token-format change. It ships the foolproof page and
+> the 2026-12-29 operator-feedback pass: one task-thread workbench, a read-only `操作显示` card
+> inside a running task (with its `放大` dialog), a Chinese `本机工具` drawer, plain-Chinese
+> activity refusals, a same-version rollback state and the 390 legacy debug-view overflow fix.
+> The 2.2.17 fixes, the 2.2.16 AI client hard contract (headers + `task.begin`, enforced), page
+> access invites and E2a internal-trust signing stand (E2b public trust OWNER/open; SmartScreen
+> may still warn). Rollback target **2.2.17** (also retained: 2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4);
+> see [RELEASE.md](RELEASE.md) and the 2026-12-29 acceptance addendum.
 
 ## 1. Install
 
@@ -27,10 +27,10 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 
 The version to install is what the release pointer reports; do not treat a version pinned in these
 docs as current — read the configured release source and [`RELEASE.md`](RELEASE.md) first. The
-2.1.0 draft/tag is held and obsolete; the published release is the 2.2.15 hardening canary
-(read-only desktop workbench plus break-glass, approval honesty and operator-only plugin
-mutations). The hostless cutover was executed on 2026-12-20, and the 2026-12-20 acceptance
-is **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN); see [`RELEASE.md`](RELEASE.md).
+2.1.0 draft/tag is held and obsolete; the published release is the 2.2.18 page-fix patch canary.
+The hostless cutover was executed on 2026-12-20, and the 2026-12-20 acceptance is **accepted
+canary, PARTIAL / WAIVED** (`R-3` NOT RUN); see [`RELEASE.md`](RELEASE.md) and the 2026-12-29
+addendum.
 
 The device's own page is loopback only and has no login — if you can read it, you are on the box.
 Published canary devices listen on `127.0.0.1:18090`; the compiled default **7737** and the old
