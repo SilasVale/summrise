@@ -63,7 +63,7 @@ detail is historical (git history); [Legacy and retired](#legacy-and-retired) na
 | Mesh broker / relay | `summrise-broker`, `summrise-relay` (`device/mesh`) | rendezvous and relay for the data plane; transport only, no trust root |
 | Desktop shell | `SummriseDesktop.exe` (`device/desktop-electron`) | the local-page window, native Windows titlebar, tray, helper host, browser sessions |
 | Native helper | `summrise-helper.exe` (`device/helper`) | the Electron-owned child: Chrome launch and screen capture |
-| Local page | `device/console-page/web` (React 19), embedded by `summrise-console-page` | the operator UI: the one-task/settings page (rail 工作台 / 设置; 设置 tabs AI 接入 / 更新 / 设备与群组 / 高级; task-thread record + `本机工具` drawer; read-only `操作显示` card with `放大` dialog on a running task; no pause/approval/takeover/end control and no CUA; the 2.2.14 read-only desktop workbench only under 高级 → 旧版桌面视图（调试）; English default with a 中/EN switch) |
+| Local page | `device/console-page/web` (React 19), embedded by `summrise-console-page` | the operator UI: the one-task/settings page (rail 工作台 / 设置; 设置 tabs AI 接入 / 更新 / 设备与群组 / 高级; task-thread record + `本机工具` drawer; read-only `操作显示` card with `放大` dialog on a running task; no pause/approval/takeover/end control and no CUA; the 2.2.14 read-only desktop workbench only under 高级 → 旧版桌面视图（调试）; language follows the browser on first visit since 2.2.19 — Chinese for `zh` browsers, English otherwise — with a persisted 中/EN switch) |
 | Plugins | `device/plugin-host`, `device/plugin-sdk` | one MCP child process per plugin; its tools appear behind the device's own MCP surface |
 
 The one-writer rules still hold: only the serving `device` app writes the state document; only

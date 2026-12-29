@@ -135,7 +135,9 @@ end cover that documented limit. Tasks bind per holder (token + caller). The hos
 - **Operator controls:** `GET /api/local/operator`; `POST /api/local/operator/pause`; `POST
   /api/local/operator/calls/:trace/cancel`; `POST /api/local/operator/tasks/:task_id/takeover`;
   `POST /api/local/operator/tasks/:task_id/handback`; `POST
-  /api/local/operator/tasks/:task_id/end`. Local page only; no remote/group route.
+  /api/local/operator/tasks/:task_id/end`; `POST /api/local/operator/tasks/clear-tests {}` (2.2.19:
+  clears only ended release/acceptance probe records from the retained task list; running probes
+  and real tasks stay). Local page only; no remote/group route.
 - **Observation (shipped in the 2.2.1 canary: `b92ee814` local, `4f9ce13d` group):**
   `GET /api/local/observe?task=<task_id>[&session=<session_id>]` SSE pushed by source events
   (terminal output notifier, existing-browser screencast frames, live-run watch, process

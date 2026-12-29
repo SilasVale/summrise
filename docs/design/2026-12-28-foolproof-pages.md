@@ -133,6 +133,42 @@ before they could act:
   and details); the group-info tag reads `令牌世代 N`; pending proposals are summarised as
   `有 N 项变更需要其他管理员确认` with a `查看这些变更` action.
 
+### 6. Operator feedback (2026-12-29, v2.2.19): quiet task thread, browser language, clear test tasks
+
+- **First-visit language follows the browser.** When no manual choice is stored
+  (`summrise.locale`), a browser whose preferred language starts with `zh` opens the page in
+  中文; any other browser keeps English. A manual `中/EN` switch still persists and wins on
+  reload. (The 2.2.18 page shipped English-first regardless of the browser.)
+- **The task thread stops repeating read-only/completed copy.** The eyebrow is `AI 任务` /
+  `历史任务` (`AI task` / `Past task`) without the `· 只读` suffix; the footer `只读记录` note is
+  removed; the single read-only explanation stays (a remote machine keeps its stronger remote
+  note); the tasks-column footer says only `点一条任务回看记录。` / `Pick a task to review its
+  record.`
+- **Bookkeeping calls leave the activity list.** `task.begin`, `task.update`, `task.status`,
+  `task.end` and `task.list` no longer render as activity rows (their observation frames stay
+  matched so no duplicate frame-only row appears). A `runs.exec` row shows its command once in
+  the title (`Run <command>`) and no longer repeats `command=…` as a second arg line. Other
+  calls keep their args and output.
+- **The other-running indicator names and opens the running task.** It is a button that selects
+  another running task. When exactly one task is running and it is not the selected one, the
+  topbar says `1 个任务运行中` / `1 task running` instead of `AI 正在操作` / `AI is working`;
+  when the selected task is the running one, the wording stays `AI 正在操作` / `AI is working`.
+- **The thread uses the width.** `.dh-thread` max-width moves from 900 px to 1080 px so a
+  1878 px window no longer leaves large empty margins; narrow layouts keep their existing
+  breakpoints and no horizontal scroll.
+- **Clear test tasks.** The Tasks column offers `清除测试任务 (N)` / `Clear test tasks (N)` when
+  `N` ended release/acceptance test records exist (local machine only). It calls
+  `POST /api/local/operator/tasks/clear-tests {}`, removes the returned ids from the list (a
+  surviving selection stays selected), and shows a failure inline. It never clears running tasks
+  or real records; it is not a confirmation dialog.
+- **`release-cleanup` clears ended probes too.** After ending its matching running probes,
+  `summrise-ops release-cleanup` calls the same route, matches `R-3 … probe` titles and the
+  `Summrise Release Probe…` client as well as `Release…` titles, records `cleared_tests` in its
+  result document, and does not report `ok` when the clear fails. Ended test records are removed
+  from the page's retained task list; their audit rows and transaction records remain.
+- **Unchanged:** no pause/approval/takeover/end control is added; `approval_ui=0` and the
+  read-only page rules stand; protocol, topology, group state and token format are unchanged.
+
 ## Unchanged
 
 - No login, operator token, cookie, public origin or `fleet` route is introduced.

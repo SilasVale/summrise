@@ -214,7 +214,7 @@ Six promises, in the order an operator feels them. Each names the code that keep
 
 There is one operator surface: the **local page**, served by this machine's device runtime at
 `http://127.0.0.1:<device-port>/` and loaded by the Electron shell in one window. It is the **Option
-D AI-operations workbench** (English default with a 中/EN switch since 2.2.3; the Chinese chrome is
+D AI-operations workbench** (language follows the browser on first visit since 2.2.19 — Chinese for `zh` browsers, English otherwise — with a persisted 中/EN switch since 2.2.3; the Chinese chrome is
 coherent with technical nouns preserved — `Browser`, `Terminal`, `Files`, `Runs`, `Local`, `Group`,
 tool names). Mockups: `/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/d-monochrome/board-{1,2}.png`
 and the 2026-12-21 navigation redesign under
