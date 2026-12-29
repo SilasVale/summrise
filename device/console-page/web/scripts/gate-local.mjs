@@ -1585,6 +1585,9 @@ async function runLocalLeg(browser, html, evidenceDir) {
     assertEqual(await page.locator('[data-lf-rail] [aria-current="page"]').getAttribute('data-lf-rail-btn'), 'settings', 'settings rail active');
     assertEqual(await page.locator('[data-lf-settings-tab="access"]').getAttribute('aria-selected'), 'true', 'AI 接入 tab selected');
     assertEqual(await page.locator('[data-lf-access-page], [data-lf-access-mode="page"]').count(), 0, 'old Access page not mounted');
+    // The merged connected list reads /api/local/clients after the panel paints: wait for the
+    // 本机 AI install row before asserting the panel copy (a fast machine used to read too early).
+    await waitFor(async () => (await page.locator('[data-lf-settings-panel="access"]').innerText()).includes('本机 AI'), { label: 'access 本机 AI row' });
     const accessText = await page.locator('[data-lf-settings-panel="access"]').innerText();
     for (const needle of ['连接 AI', '已连接的 AI', '本机 AI', '高级选项']) assert(accessText.includes(needle), `access copy ${needle}`);
     assert(!/允许一次|拒绝/.test(accessText), 'no approval controls on the access page');
