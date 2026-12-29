@@ -76,6 +76,12 @@ Evidence root: `/home/zss/lf-evidence/2.2.18-release/`.
   `running_after=[]`, `leaked=[]`, `preexisting=[]`; the page answered 200 and the panel reported
   2.2.18; the receiver was stopped and the probe token revoked; no MCP target call was made after
   revocation.
+- **Live-verify helper fix.** The first live-verify attempt failed only in the evidence helper:
+  `live_page_check_218.mjs` (not product code) still asserted the old idle markers and did not
+  know the 2.2.18 home CTA `data-lf-home-connect`, so its idle check reported `连接 AI entry
+  missing` although the page rendered the CTA. The helper was corrected to include the new marker,
+  its idle check passed, and the full rerun passed (`LIVE_VERIFY PASS`; `live-verify.log`, first
+  attempt kept as `live-verify-attempt1.log`).
 - **Device rollback drill.** 9VH and 84T rolled 2.2.18 -> 2.2.17 through the official page
   action and rolled forward to 2.2.18 with the verified Setup; data/ACL/keys were preserved and
   E2a was re-verified (9VH roll-forward 40.7 s; 84T 81.3 s). 84T's first drill attempt raced with
