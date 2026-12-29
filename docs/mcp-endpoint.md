@@ -1,22 +1,25 @@
 # MCP doors and page channels
 
-**Status: current release `v2.2.15` (hardening on the 2.2.14 read-only desktop workbench);
+**Status: current release `v2.2.18` (page-fix patch on 2.2.17);
 carried from the operator-directed `v2.2.1` canary (functional code `211a5973`, candidate HEAD
-`d4eef5d6`) through 2.2.14.** The design home is
+`d4eef5d6`) through 2.2.18.** The design home is
 [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (rewritten under D11); the client
 contract is [`CONNECT-MCP.md`](CONNECT-MCP.md); the runtime map is
 [`ARCHITECTURE.md`](ARCHITECTURE.md). The hostless group base merged at `5ef77ce9` is included,
 and the hostless migration/cutover (R-2/S5) was executed on 2026-12-20: vm2 runs the hostless hub
-(`role: node`, version `2.2.15`), group `Local` is 3/3 online; 84T's local broker is retired and
+(`role: node`, version `2.2.18`), group `Local` is 3/3 online; 84T's local broker is retired and
 the vm2 broker/relay + oracle STUN remain residual. F1 is fixed/verified (2.2.4), F4 in 2.2.5,
 and in 2.2.15 the D4 F3 fix makes the Setup upgrade probe skip the live `chrome-profile` so the
 rollout no longer pre-stops the browser engine. 2.2.15 A2 adds `approval_ui=0` fast-fail
 (`approval_unavailable`) and A3 moves `plugins.add`/`remove`/`restart` to operator/page-only; the
 AI profile is 38 core + 19 full = 57 advertised + 7 operator-only/internal in the 64-tool
-registry. Acceptance was executed on 2026-12-20 and operator-signed as **accepted canary,
+registry. 2.2.18 is a page-fix patch: the in-task read-only `操作显示` card with its `放大` dialog,
+the Chinese `本机工具` drawer, plain-Chinese refusals, the same-version rollback state and the 390
+debug-view overflow fix; no AI-door, protocol, topology, group-state or token-format change. Acceptance was executed on 2026-12-20 and operator-signed as **accepted canary,
 PARTIAL / WAIVED** (R-3 NOT RUN on 2026-12-20; waivers/known issues in
 `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); the 2026-12-27 addendum records
-the 2.2.15 closeout, the re-scoped R-3/B1 entry and the hub rollback drill, not a new sign-off.
+the 2.2.15 closeout, the re-scoped R-3/B1 entry and the hub rollback drill, and the 2026-12-29
+addendum records the 2.2.18 reruns, rollback drill and cleanup; none is a new sign-off.
 Current state: [status doc](design/2026-12-17-local-first-status.md), [RELEASE.md](RELEASE.md).
 Shipped in the 2.2.1 canary: observation (`b92ee814`, `4f9ce13d`), task Sessions/run attribution
 (`31573057`, `4d7f3639`), profiles (`aa38e2de`, `0f3b2dec`), media/caps and AI-door shaping,
@@ -181,9 +184,11 @@ curl -sS -X POST http://127.0.0.1:<port>/mcp \
 
 The local page must load on `http://127.0.0.1:<port>/` with no retired public origin request, no
 sign-in and no public console; the page bridge and the AI-operations states are exercised by
-`npm run gate:local` in `device/console-page/web` (7 legs: local, ai, states, layout, access,
-remote, en; the 2.2.14/2.2.15 workbench legs and screenshots are in the 2.2.15 evidence; the earlier
-baseline legs and the real-device leg are supporting evidence only). Acceptance rows for Task API, approvals, observation, pause/takeover/handover and
+`npm run gate:local` in `device/console-page/web` (8 legs since 2026-12-28: local, home, states, layout,
+access, update, devices, en; the 2.2.18 gate evidence is
+`/home/zss/lf-evidence/foolproof-pages-20261228/gate-local/`; the 2.2.14/2.2.15 workbench legs and
+screenshots are historical evidence; the earlier baseline legs and the real-device leg are
+supporting evidence only). Acceptance rows for Task API, approvals, observation, pause/takeover/handover and
 the page are in [`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md)
 and are a closeout record (local `PASS`/`PARTIAL`, `[R]` rows NOT RUN; overall **PARTIAL / NOT RELEASABLE**; the 2.2.1 canary did not re-verify any row). Hostless M1–M8/S5, the real test-group pilot and the
 `Local` cutover were separate release gates; the cutover was executed on 2026-12-20 and the

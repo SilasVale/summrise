@@ -65,16 +65,23 @@ no login: the loopback listener and the same-origin gate are the local proof, an
 account is the operator boundary. `GET /session` on the local device returns the local scope plus
 `name` and `version`, with no cookie; the old hub-entry session shape is retired.
 
-**Local-first page state (2026-12-27, v2.2.15).** The local page is the one-page React app
+**Local-first page state (2026-12-29, v2.2.18).** The local page is the one-page React app
 (`src/local/` plus `localApi.ts` / `localDoor.ts` / `localRoutes.ts`) embedded in `dist/index.html`.
-The **AI 工作台** body is the 2.2.14 read-only desktop workbench (320px operations sidebar, main
-Run/Browser/Terminal window, live strip, execution film, Dock, 窗口总览, follow/pin,
-failure/disconnect/idle); it renders no pause/approval/takeover/end control and no CUA. In 2.2.15 the page declares `approval_ui=0` on its `/events` viewer (an `ask_tools`/`browser_actions=ask` policy fails fast with `approval_unavailable`; the Access page warns; a legacy approval-capable viewer keeps the pending/allow/deny flow); break-glass stop/resume is outside the workbench (tray/menu and `scripts/operator-stop`); `plugins.add`/`remove`/`restart` are page-only and the AI full profile keeps `plugins.list`/`inspect`/`logs` (38 core + 19 full = 57 advertised + 7 operator-only/internal; page catalogue 64). The four
-rail destinations are AI 工作台, 本机, 群组 (only while joined) and 接入与策略, with 本机/群组/
-接入与策略 as inline pages; the page defaults to English with a 中/EN switch. The page's route
-table and labels live in the page source and `ARCHITECTURE.md`; `docs/PRODUCT.md` owns the page
-shape, and `docs/design/2026-12-21-navigation-redesign.md` / `2026-12-26-desktop-workbench.md` own
-the design records. The 2.2.1 baseline and closeout gate records are historical
+The rail is **工作台** / **设置**; 设置 has tabs **AI 接入**, **更新**, **设备与群组** and **高级**.
+The AI 工作台 body is the task-thread record plus the `本机工具` drawer (终端/文件/运行/屏幕 in
+中文); a running task carries the read-only `操作显示` card (honest live/paused badge, newest real
+frame, one `放大` dialog with 画面/终端/命令 tabs) and renders no pause/approval/takeover/end
+control and no CUA; the 2.2.14 read-only desktop workbench is retained only as 高级 → 旧版桌面视图
+（调试）. The page declares `approval_ui=0` on its `/events` viewer (an `ask_tools`/
+`browser_actions=ask` policy fails fast with `approval_unavailable`; a legacy approval-capable
+viewer keeps the pending/allow/deny flow); break-glass stop/resume is outside the page (tray/menu
+and `scripts/operator-stop`); `plugins.add`/`remove`/`restart` are page-only and the AI full
+profile keeps `plugins.list`/`inspect`/`logs` (38 core + 19 full = 57 advertised + 7
+operator-only/internal; page catalogue 64). The page defaults to English with a 中/EN switch. The
+page's route table and labels live in the page source and `ARCHITECTURE.md`; `docs/PRODUCT.md`
+owns the page shape, and `docs/design/2026-12-28-foolproof-pages.md` /
+`2026-12-28-ai-access-connect.md` own the current page records; the 2.2.14 workbench and 2026-12-21
+navigation designs are earlier records. The 2.2.1 baseline and closeout gate records are historical
 ([history archive](history/2026-12-26-prior-state.md)).
 
 
@@ -92,12 +99,14 @@ install what CI installs first
 (`cd tools/playwright && npm ci && npx playwright install --with-deps chromium`). The Rust suite
 covers logic and the token contract.
 
-**Current local-origin gate:** `npm run gate:local` in `device/console-page/web` (7 legs in the
-2.2.14 and 2.2.15 releases; CI's `console-web` job runs it after the page build). It drives the committed
+**Current local-origin gate:** `npm run gate:local` in `device/console-page/web` (8 legs since
+2026-12-28: local, home, states, layout, access, update, devices, en; the 2.2.14/2.2.15 releases had
+7 legs; CI's `console-web` job runs it after the page build). It drives the committed
 `dist/index.html` in real Chromium behind a gate-owned loopback fixture (or a real local-role
 device with `--device-bin`), records every request and raw MCP body, and writes screenshots plus
-`evidence.json` to `LOCAL_GATE_ROOT`. The current evidence paths are in `AGENTS.md`; the 2.2.15 hardening evidence is
-`/mnt/build/lanes24/lf-evidence/2.2.15-hardening/`, the 2.2.14 release evidence is
+`evidence.json` to `LOCAL_GATE_ROOT`. The current evidence paths are in `AGENTS.md`; the 2.2.18
+gate evidence is `/home/zss/lf-evidence/foolproof-pages-20261228/gate-local/`; the 2.2.15 hardening
+evidence is `/mnt/build/lanes24/lf-evidence/2.2.15-hardening/` and the 2.2.14 release evidence is
 `/mnt/build/lanes24/lf-evidence/2.2.14-release/`. The old page gates
 (`gate:browser`, `gate:device`, `gate:destructive`, `gate:flow`, `gate:motion`) and the old
 five-surface screenshot tooling were removed in the 2026-12-17 cleanup (git history only; not
@@ -124,7 +133,7 @@ It refuses a translation that exists on only one side, a broken anchor, a missin
 pair under WCAG AA, and a social card that is not 1200×630. CI's `landing` job runs the same check
 and its negative suite (`node --test landing/check.test.mjs`) and `scripts/layout-gate.mjs` on the page.
 
-**Landing state (2026-12-27, v2.2.15).** The landing hero/copy and preview capture are refreshed to the
+**Landing state (2026-12-27, last refreshed in v2.2.15; unchanged by 2.2.16–2.2.18).** The landing hero/copy and preview capture were refreshed to the
 2.2.14 read-only workbench in the tree; E1 landing state: not deployed (OWNER; landing deploy is a separate manual dispatch; tree copy and landing gate are current; OG card is the earlier render). The live site and
 the OG social card can lag the tree (the OG card is the earlier render). `node landing/check.mjs`, its negative suite and the layout gate are the landing
 gates; the 2026-12-17 light-mark deployment (`0d46451d…`) and its verification are prior history
@@ -264,9 +273,9 @@ A release carries the installer, the app binary and the signed release document:
 
 Since 2.0.0 the installer name includes the channel; older releases used the unqualified
 `SummriseSetup-<version>.exe`. The 2.1.0 draft/tag is held and obsolete; the published release is
-the 2.2.15 hardening canary (`515e8bfa`, 22 assets; **2.2.14**
-mirror/assets are the rollback target, with 2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained) and the example
-asset is `SummriseSetup-2.2.15-canary.exe`. Do not treat a version pinned here as current: release
+the 2.2.18 page-fix patch canary (`54f73663`, release `501711942`, 22 assets; **2.2.17**
+mirror/assets are the rollback target, with 2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4 also retained) and the example
+asset is `SummriseSetup-2.2.18-canary.exe`. Do not treat a version pinned here as current: release
 truth is in `RELEASE.md`. (`console.saisi.online` is only the static installers host; the public console is
 retired.)
 

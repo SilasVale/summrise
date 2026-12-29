@@ -27,7 +27,7 @@
 
 **Status: final client contract, shipped in the operator-directed `v2.2.1` canary; final code
 `211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de` with tag `v2.2.1` (release
-`489217009`), and carried through 2.2.15.** The design home is
+`489217009`), and carried through 2.2.18.** The design home is
 [`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (rewritten under operator decision
 D11; earlier annotations are superseded background). Decisions D1–D11 are in
 `/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/DECISIONS.md`; the historical closeout
@@ -38,8 +38,9 @@ acceptance rows are in
 shipped in the 2.2.1 canary, and the hostless migration/cutover (R-2/S5) was executed on
 2026-12-20: vm2 is a hostless hub (`role: node`) and group `Local` has 3/3 machines online. The
 2026-12-20 acceptance is signed **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on
-2026-12-20); 2.2.15 is the current release (the 2026-12-27 addendum records the re-scoped `R-3`/B1
-entry and the hub rollback drill, not a new sign-off). Current state:
+2026-12-20); 2.2.18 is the current release (the 2026-12-29 addendum records the 2.2.18 reruns,
+rollback drill and cleanup; the 2026-12-27 addendum records the re-scoped `R-3`/B1 entry and the
+hub rollback drill — none is a new sign-off). Current state:
 [status document](design/2026-12-17-local-first-status.md), [RELEASE.md](RELEASE.md).
 
 There is no public MCP origin and no operator sign-in. An AI client on a Summrise machine talks to
@@ -726,7 +727,7 @@ canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
   per task; observation 8 connections / 4 per task / 16 sessions, ≤2 fps, browser frame ≤512 KiB,
   terminal/run ≤16 KiB; task slots 20 (8 per holder), ended retention 64; internal
   `txn.*`/`browser.cast`/`plugins.add`/`remove`/`restart` hidden and refused at call time on AI doors.
-- **Implementation shipped in the 2.2.1 canary and carried through 2.2.15.** The final Task
+- **Implementation shipped in the 2.2.1 canary and carried through 2.2.18.** The final Task
   API, profiles, approvals, observation and page shipped in the 2.2.1 canary; the 2.2.1 closeout
   checklist is historical (local rows `PASS`/`PARTIAL`, `[R]` rows NOT RUN, overall PARTIAL / NOT
   RELEASABLE; the canary did not re-verify any row), and the 2026-12-20 acceptance is signed

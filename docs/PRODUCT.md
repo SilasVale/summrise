@@ -488,8 +488,8 @@ one is a constraint on a change, not a mood.
     (0 contrast failures across its 18 states); the operator visual/a11y sign-off remains R-6
     (NOT RUN — separate gate). Landing is `scripts/layout-gate.mjs`. The
     local page's real-browser proof is `device/console-page/web/scripts/gate-local.mjs`, run by
-    `npm run gate:local` in CI's `console-web` job (7 legs in the 2.2.14 and 2.2.15 releases;
-    8 legs since 2026-12-28; evidence paths are in `AGENTS.md`). The real-process `device/device/tests/group_e2e.rs` covers the group path; the
+    `npm run gate:local` in CI's `console-web` job (8 legs since 2026-12-28; the 2.2.14/2.2.15
+    releases had 7; evidence paths are in `AGENTS.md`). The real-process `device/device/tests/group_e2e.rs` covers the group path; the
     hostless cutover was executed on 2026-12-20 (vm2 `role: node`, group `Local` 3/3). The old
     five-surface screenshot and legacy gate scripts are retired with the hub page and are not
     current proof; the fixture capture and earlier audit are baseline evidence only. A change that
@@ -617,19 +617,21 @@ public listener.
 - `docs/design/2026-12-17-local-first-group-architecture.md` — the local-first principles; its
   fixed-host parts are superseded by the 2026-12-18 design and its page/visual shape is amended by
   the final design.
-- `docs/design/2026-12-17-local-first-status.md` — the living handoff: the 2.2.15 release
-  block, what is landed, open defects and known limits; its 2.2.14-and-earlier prior blocks are
+- `docs/design/2026-12-17-local-first-status.md` — the living handoff: the 2.2.18 release
+  block, what is landed, open defects and known limits; its 2.2.17-and-earlier prior blocks are
   retained history.
 - `docs/CONNECT-MCP.md`, `docs/ARCHITECTURE.md`, `docs/mcp-endpoint.md`, `docs/QUICKSTART.md` —
   client contract, engineering map, door map and first-run guide.
-- `docs/RELEASE.md` — release truth: the 2.2.15 hardening canary (current), the rollback assets
-  and the acceptance boundary. Prior release records (2.2.14 and earlier) are in
-  [docs/history/README.md](history/README.md), with the 2.2.14 record in
-  [docs/history/2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md).
+- `docs/RELEASE.md` — release truth: the 2.2.18 page-fix patch canary (current), the rollback assets
+  and the acceptance boundary. Prior release records (2.2.17 and earlier) are in
+  [docs/history/README.md](history/README.md), with the 2.2.17 record in
+  [docs/history/2026-12-28-v2.2.17-release.md](history/2026-12-28-v2.2.17-release.md).
 - `docs/design/2026-12-27-hardening-plan.md` — the 2026-12-27 hardening plan (Phase 1 delivered
-  in 2.2.15; Phase 2 open; not an acceptance record), and
-  [design/2026-12-27-acceptance-addendum.md](design/2026-12-27-acceptance-addendum.md) —
-  the 2026-12-27 acceptance addendum filled at the 2.2.15 closeout.
+  in 2.2.15; Phase 2 open; not an acceptance record), and the acceptance addenda filled at the
+  2.2.15, 2.2.17 and 2.2.18 closeouts:
+  [design/2026-12-27-acceptance-addendum.md](design/2026-12-27-acceptance-addendum.md),
+  [design/2026-12-28-acceptance-addendum.md](design/2026-12-28-acceptance-addendum.md),
+  [design/2026-12-29-acceptance-addendum.md](design/2026-12-29-acceptance-addendum.md).
 - `docs/PILOT.md` — the external pilot kit (OWNER B4) and its metrics; `tools/release/README.md`
   — the reusable release/current-state and evidence-retention helpers.
 - `device/console-page/web/src/local/localRoutes.test.ts`, `device/console-page/web/src/local/LocalApp.test.tsx`
