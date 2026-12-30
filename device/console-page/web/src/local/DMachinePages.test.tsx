@@ -510,6 +510,7 @@ describe("DMachineToolsPage", () => {
     await waitFor(() =>
       expect(byAttr('[data-lf-plugin-row-error="true"]')?.textContent).toContain("插件没有响应")
     );
+    expect(byAttr('[data-lf-plugin-row-action="true"]')).toBeNull();
 
     click('[data-lf-plugin-add="true"]');
     const input = byAttr('[data-lf-plugin-add-input="true"]') as HTMLInputElement;
@@ -518,6 +519,7 @@ describe("DMachineToolsPage", () => {
     await waitFor(() =>
       expect(byAttr('[data-lf-plugin-add-error="true"]')?.textContent).toContain("不是插件目录")
     );
+    expect(byAttr('[data-lf-plugin-add-action="true"]')?.textContent).toContain("下一步：检查路径");
     expect(byAttr('[data-lf-plugin-add-form="true"]')).not.toBeNull();
     expect(byAttr('[data-lf-plugin-add-preview="true"]')).toBeNull();
     expect(mocks.addPlugin).not.toHaveBeenCalled();
@@ -535,8 +537,53 @@ describe("DMachineToolsPage", () => {
     await waitFor(() =>
       expect(byAttr('[data-lf-plugin-add-error="true"]')?.textContent).toContain("插件启动失败")
     );
+    expect(byAttr('[data-lf-plugin-add-action="true"]')?.textContent).toContain("下一步：查看日志");
     expect(byAttr('[data-lf-plugin-add-preview="true"]')).not.toBeNull();
     expect(byAttr('[data-lf-plugin-add-form="true"]')).not.toBeNull();
+  });
+
+  it("renders the plugin next action from a canonical backend refusal and localizes known actions", async () => {
+    mocks.listPlugins.mockResolvedValue([plugin]);
+    mocks.inspectPlugin.mockRejectedValue(
+      new Error(
+        JSON.stringify({
+          code: "PLUGIN_NO_MANIFEST",
+          message: "no plugin.json in /tmp/empty",
+          action: "add a plugin.json, then plugins.add"
+        })
+      )
+    );
+    render(toolsPage());
+    await screen.findByText("git-tools");
+    click('[data-lf-plugin-add="true"]');
+    const input = byAttr('[data-lf-plugin-add-input="true"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "/tmp/empty" } });
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() =>
+      expect(byAttr('[data-lf-plugin-add-error="true"]')?.textContent).toContain("no plugin.json in /tmp/empty")
+    );
+    expect(byAttr('[data-lf-plugin-add-action="true"]')?.textContent).toBe(
+      "在目录中添加 plugin.json，然后重新添加。"
+    );
+  });
+
+  it("shows the next action for a plugin list failure too", async () => {
+    mocks.listPlugins.mockRejectedValue(
+      new Error(JSON.stringify({ code: "PLUGIN_NOT_FOUND", message: "plugin list failed", action: "plugins.list" }))
+    );
+    render(toolsPage());
+    await waitFor(() => expect(byAttr("[data-lf-plugins-error]")).not.toBeNull());
+    expect(byAttr('[data-lf-plugins-error-action="true"]')?.textContent).toBe("刷新插件列表。");
+  });
+
+  it("localizes plugin client fallbacks and folds the original English into details", async () => {
+    mocks.listPlugins.mockRejectedValue(new Error("the machine answered plugins.list without a list"));
+    render(toolsPage());
+    await waitFor(() => expect(byAttr("[data-lf-plugins-error]")).not.toBeNull());
+    expect(byAttr("[data-lf-plugins-error] span")?.textContent).toContain("机器返回的内容里没有插件列表");
+    const raw = byAttr('[data-lf-raw="plugin-load"]');
+    expect(raw).not.toBeNull();
+    expect(raw?.textContent).toContain("the machine answered plugins.list without a list");
   });
 
   it("inspects and reads plugin logs inline with loading, error, retry and empty states", async () => {
@@ -735,6 +782,34 @@ describe("DMachineToolsPage", () => {
     expect(byAttr('[data-lf-memory-retry="true"]')).not.toBeNull();
     click('[data-lf-memory-retry="true"]');
     await screen.findByText("还没有保存的长期记忆");
+  });
+
+  it("translates the page's own fixed memory failure sentences and keeps device messages verbatim", async () => {
+    mocks.readMemory.mockResolvedValueOnce({
+      entries: [],
+      ok: false,
+      error: "the machine answered with text, not a list"
+    });
+    render(toolsPage());
+    await waitFor(() =>
+      expect(byAttr('[data-lf-memory-error="true"] span')?.textContent).toContain("机器返回的是文本，不是记忆列表")
+    );
+    expect(byAttr('[data-lf-memory-error="true"] span')?.textContent).not.toContain("the machine answered with text");
+    const raw = byAttr('[data-lf-raw="memory-load"]');
+    expect(raw).not.toBeNull();
+    expect(raw?.textContent).toContain("the machine answered with text, not a list");
+    cleanup();
+
+    mocks.readMemory.mockResolvedValueOnce({ entries: [memory], ok: true, error: null });
+    mocks.callTool.mockRejectedValueOnce(new Error("the machine refused the read"));
+    render(toolsPage());
+    await screen.findByText("构建命令");
+    click('[data-lf-memory-delete="mem-1"]');
+    click('[data-lf-memory-delete-confirm="mem-1"]');
+    await waitFor(() =>
+      expect(byAttr('[data-lf-memory-row-error="mem-1"]')?.textContent).toContain("机器拒绝了这次读取")
+    );
+    expect(byAttr('[data-lf-memory-row-error="mem-1"]')?.textContent).not.toContain("the machine refused the read");
   });
 
   it("adds the 回工作台 hint card and removes the duplicate body back button", async () => {

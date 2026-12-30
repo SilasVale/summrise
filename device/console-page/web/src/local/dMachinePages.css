@@ -275,6 +275,29 @@
   min-width: 0;
 }
 
+.d-machine-error > .d-machine-raw {
+  flex: 1 1 100%;
+}
+
+.d-machine-raw {
+  margin: 3px 0 0;
+  color: inherit;
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.d-machine-raw > summary {
+  cursor: pointer;
+  width: fit-content;
+  opacity: 0.78;
+}
+
+.d-machine-raw > span {
+  display: block;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
 .d-machine-inline-error {
   margin: 4px 0 0;
   color: #8f320e;

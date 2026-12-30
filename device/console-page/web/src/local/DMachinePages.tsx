@@ -35,6 +35,7 @@ import {
   pluginLogs,
   removePlugin,
   restartPlugin,
+  type PluginFailure,
   type PluginRecord,
   type PluginSummary
 } from "../pluginApi";
@@ -225,19 +226,108 @@ function formatUptime(startedAtMs: number, nowMs: number, tr: Tr): string | null
   return tr(`${seconds} 秒`, `${seconds}s`);
 }
 
+/** The visible failure sentence plus the original English when the page localized it. */
+type FailureCopy = { text: string; raw: string | null };
+
 /** The device's own refusal text when a tool call failed; the JSON `{message}` shape is unwrapped. */
-function toolFailureText(cause: unknown, tr: Tr): string {
+function toolFailureCopy(cause: unknown, tr: Tr): FailureCopy {
   const raw = errorText(cause);
   try {
     const parsed: unknown = JSON.parse(raw);
     if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
       const message = (parsed as { message?: unknown }).message;
-      if (typeof message === "string" && message.trim() !== "") return message.trim();
+      if (typeof message === "string" && message.trim() !== "") {
+        const original = message.trim();
+        const text = localizeClientSentence(original, tr);
+        return { text, raw: text === original ? null : original };
+      }
     }
   } catch {
     // Plain text is the usual refusal; keep it as it is.
   }
-  return raw !== "" ? raw : tr("机器没有说明原因。", "The machine gave no reason.");
+  if (raw === "") return { text: tr("机器没有说明原因。", "The machine gave no reason."), raw: null };
+  const text = localizeClientSentence(raw, tr);
+  return { text, raw: text === raw ? null : raw };
+}
+
+function pluginFailureCopy(failure: PluginFailure, tr: Tr): FailureCopy {
+  const text = localizeClientSentence(failure.message, tr);
+  return { text, raw: text === failure.message ? null : failure.message };
+}
+
+/**
+ * The page's own fixed English fallbacks are client copy, not device prose; translate only exact
+ * known sentences so arbitrary machine messages keep their original words for diagnosis.
+ */
+function localizeClientSentence(text: string, tr: Tr): string {
+  switch (text) {
+    case "the machine answered with text, not a list":
+      return tr("机器返回的是文本，不是记忆列表", "the machine answered with text, not a list");
+    case "the machine answered without a list":
+      return tr("机器返回的内容里没有记忆列表", "the machine answered without a list");
+    case "the machine refused the read":
+      return tr("机器拒绝了这次读取", "the machine refused the read");
+    case "the machine answered plugins.list without a list":
+      return tr("机器返回的内容里没有插件列表", "the machine answered plugins.list without a list");
+    case "the machine answered plugins.inspect without a manifest":
+      return tr("机器返回的内容里没有插件清单", "the machine answered plugins.inspect without a manifest");
+    case "the machine answered plugins.logs without lines":
+      return tr("机器返回的内容里没有插件日志", "the machine answered plugins.logs without lines");
+    case "the machine added the plugin without returning its record":
+      return tr("机器安装了插件，但没有返回插件记录", "the machine added the plugin without returning its record");
+    case "the machine restarted the plugin without returning its record":
+      return tr("机器重启了插件，但没有返回插件记录", "the machine restarted the plugin without returning its record");
+    case "the machine answered with text, not a list of services":
+      return tr("机器返回的是文本，不是服务列表", "the machine answered with text, not a list of services");
+    case "the machine answered monitor.list without a list":
+      return tr("机器返回的内容里没有服务列表", "the machine answered monitor.list without a list");
+    case "the machine answered with text, not its state":
+      return tr("机器返回的是文本，不是状态", "the machine answered with text, not its state");
+    case "the machine answered state.get without an object":
+      return tr("机器返回的内容里没有状态对象", "the machine answered state.get without an object");
+    case "the machine answered with text, not its facts":
+      return tr("机器返回的是文本，不是主机信息", "the machine answered with text, not its facts");
+    case "the machine answered host.facts without an object":
+      return tr("机器返回的内容里没有主机信息", "the machine answered host.facts without an object");
+    case "the machine answered forward.list without a list":
+      return tr("机器返回的内容里没有转发列表", "the machine answered forward.list without a list");
+    default:
+      return text;
+  }
+}
+
+/** The original English sentence behind a localized client fallback, folded so it stays out of the way. */
+function RawEnglish({ raw, tr, kind }: { raw: string; tr: Tr; kind: string }) {
+  return (
+    <details className="d-machine-raw" data-lf-raw={kind}>
+      <summary>{tr("原始英文", "Original English")}</summary>
+      <span lang="en">{raw}</span>
+    </details>
+  );
+}
+
+/** Say what to do next from a plugin refusal's `{action}`; known backend actions get operator words. */
+function pluginActionText(action: string, tr: Tr): string {
+  switch (action.trim()) {
+    case "fix the plugin directory or its plugin.json, then plugins.add":
+      return tr("修正插件目录或 plugin.json，然后重新添加。", "Fix the plugin directory or its plugin.json, then add it again.");
+    case "check the directory path, then inspect it again":
+      return tr("检查目录路径，然后重新点「检查」。", "Check the directory path, then inspect it again.");
+    case "add a plugin.json, then plugins.add":
+      return tr("在目录中添加 plugin.json，然后重新添加。", "Add a plugin.json to the directory, then add the plugin again.");
+    case "fix plugin.json, then plugins.add":
+      return tr("修正 plugin.json，然后重新添加。", "Fix plugin.json, then add the plugin again.");
+    case "plugins.list":
+      return tr("刷新插件列表。", "Refresh the plugin list.");
+    case "plugins.restart":
+      return tr("重启这个插件。", "Restart this plugin.");
+    case "plugins.restart, then plugins.logs":
+      return tr("先重启这个插件，再查看它的日志。", "Restart this plugin, then read its logs.");
+    case "plugins.logs":
+      return tr("查看这个插件的日志。", "Read this plugin's logs.");
+    default:
+      return tr(`下一步：${action}`, `Next: ${action}`);
+  }
 }
 
 /** Comma-separated tags from the edit fields: commas (ASCII or full-width) and newlines separate. */
@@ -709,14 +799,14 @@ type PluginDetail =
       namespace: string;
       kind: "inspect";
       loading: boolean;
-      error: string | null;
+      error: PluginFailure | null;
       summary: PluginSummary | null;
     }
   | {
       namespace: string;
       kind: "logs";
       loading: boolean;
-      error: string | null;
+      error: PluginFailure | null;
       lines: string[] | null;
     };
 
@@ -724,18 +814,18 @@ function PluginsCard({ device }: { device: Device }) {
   const tr = useTr();
   const [rows, setRows] = useState<PluginRecord[] | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<PluginFailure | null>(null);
 
   const [addOpen, setAddOpen] = useState(false);
   const [addPath, setAddPath] = useState("");
-  const [addError, setAddError] = useState<string | null>(null);
+  const [addError, setAddError] = useState<PluginFailure | null>(null);
   const [addPreview, setAddPreview] = useState<PluginSummary | null>(null);
   const [checkingAdd, setCheckingAdd] = useState(false);
   const [adding, setAdding] = useState(false);
 
   const [busy, setBusy] = useState<{ namespace: string; action: "restart" | "remove" } | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<{ namespace: string; message: string } | null>(null);
+  const [actionError, setActionError] = useState<{ namespace: string; failure: PluginFailure } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [detail, setDetail] = useState<PluginDetail | null>(null);
 
@@ -755,7 +845,7 @@ function PluginsCard({ device }: { device: Device }) {
       setRows(next);
     } catch (cause) {
       if (ticket !== loadTicket.current) return;
-      setLoadError(pluginFailure(cause).message);
+      setLoadError(pluginFailure(cause));
     } finally {
       if (ticket === loadTicket.current) setLoading(false);
     }
@@ -810,7 +900,11 @@ function PluginsCard({ device }: { device: Device }) {
           namespace: ns,
           kind,
           loading: false,
-          error: tr("插件记录里没有目录路径，无法检查清单。", "The plugin record has no directory path to inspect."),
+          error: {
+            code: null,
+            message: tr("插件记录里没有目录路径，无法检查清单。", "The plugin record has no directory path to inspect."),
+            action: null
+          },
           summary: null
         });
         return;
@@ -822,7 +916,7 @@ function PluginsCard({ device }: { device: Device }) {
         setDetail({ namespace: ns, kind, loading: false, error: null, summary });
       } catch (cause) {
         if (ticket !== detailTicket.current || mine !== life.current) return;
-        setDetail({ namespace: ns, kind, loading: false, error: pluginFailure(cause).message, summary: null });
+        setDetail({ namespace: ns, kind, loading: false, error: pluginFailure(cause), summary: null });
       }
       return;
     }
@@ -833,7 +927,7 @@ function PluginsCard({ device }: { device: Device }) {
       setDetail({ namespace: ns, kind, loading: false, error: null, lines });
     } catch (cause) {
       if (ticket !== detailTicket.current || mine !== life.current) return;
-      setDetail({ namespace: ns, kind, loading: false, error: pluginFailure(cause).message, lines: null });
+        setDetail({ namespace: ns, kind, loading: false, error: pluginFailure(cause), lines: null });
     }
   };
 
@@ -886,7 +980,7 @@ function PluginsCard({ device }: { device: Device }) {
       } catch (cause) {
         if (mine !== life.current) return;
         setCheckingAdd(false);
-        setAddError(pluginFailure(cause).message);
+        setAddError(pluginFailure(cause));
       }
       return;
     }
@@ -910,7 +1004,7 @@ function PluginsCard({ device }: { device: Device }) {
     } catch (cause) {
       if (mine !== life.current) return;
       setAdding(false);
-      setAddError(pluginFailure(cause).message);
+      setAddError(pluginFailure(cause));
     }
   };
 
@@ -933,7 +1027,7 @@ function PluginsCard({ device }: { device: Device }) {
     } catch (cause) {
       if (mine !== life.current) return;
       setBusy(null);
-      setActionError({ namespace: ns, message: pluginFailure(cause).message });
+      setActionError({ namespace: ns, failure: pluginFailure(cause) });
     }
   };
 
@@ -957,9 +1051,12 @@ function PluginsCard({ device }: { device: Device }) {
     } catch (cause) {
       if (mine !== life.current) return;
       setBusy(null);
-      setActionError({ namespace: ns, message: pluginFailure(cause).message });
+      setActionError({ namespace: ns, failure: pluginFailure(cause) });
     }
   };
+
+  const addFailure = addError === null ? null : pluginFailureCopy(addError, tr);
+  const loadFailure = loadError === null ? null : pluginFailureCopy(loadError, tr);
 
   return (
     <section className="d-machine-card d-machine-plugins-card" data-lf-plugins-card="true" aria-labelledby="d-machine-plugins-title">
@@ -1040,11 +1137,20 @@ function PluginsCard({ device }: { device: Device }) {
               </p>
             </div>
           )}
-          {addError !== null && (
-            <p className="d-machine-inline-error" role="alert" data-lf-plugin-add-error="true">
-              {tr("添加失败：", "Add failed: ")}
-              {addError}
-            </p>
+          {addError !== null && addFailure !== null && (
+            <>
+              <p className="d-machine-inline-error" role="alert" data-lf-plugin-add-error="true">
+                {tr("添加失败：", "Add failed: ")}
+                {addFailure.text}
+                {addError.action !== null && addError.action.trim() !== "" && (
+                  <>
+                    {" "}
+                    <span data-lf-plugin-add-action="true">{pluginActionText(addError.action, tr)}</span>
+                  </>
+                )}
+              </p>
+              {addFailure.raw !== null && <RawEnglish raw={addFailure.raw} tr={tr} kind="plugin-add" />}
+            </>
           )}
           <div className="d-machine-actions">
             <button
@@ -1074,16 +1180,25 @@ function PluginsCard({ device }: { device: Device }) {
         </form>
       )}
 
-      {loadError !== null && (
-        <div className="d-machine-error" role="alert" data-lf-plugins-error="true">
-          <span>
-            {tr("插件列表读取失败：", "Could not read the plugin list: ")}
-            {loadError}
-          </span>
-          <button type="button" className="d-machine-btn" data-lf-plugins-retry="true" onClick={refresh}>
-            {tr("重试", "Retry")}
-          </button>
-        </div>
+      {loadError !== null && loadFailure !== null && (
+        <>
+          <div className="d-machine-error" role="alert" data-lf-plugins-error="true">
+            <span>
+              {tr("插件列表读取失败：", "Could not read the plugin list: ")}
+              {loadFailure.text}
+              {loadError.action !== null && loadError.action.trim() !== "" && (
+                <>
+                  {" "}
+                  <span data-lf-plugins-error-action="true">{pluginActionText(loadError.action, tr)}</span>
+                </>
+              )}
+            </span>
+            <button type="button" className="d-machine-btn" data-lf-plugins-retry="true" onClick={refresh}>
+              {tr("重试", "Retry")}
+            </button>
+          </div>
+          {loadFailure.raw !== null && <RawEnglish raw={loadFailure.raw} tr={tr} kind="plugin-load" />}
+        </>
       )}
 
       {rows !== null && loading && (
@@ -1116,6 +1231,10 @@ function PluginsCard({ device }: { device: Device }) {
             const stateLabel = pluginStateWord(plugin.state, tr);
             const tone = pluginStateTone(plugin.state);
             const rowDetail = detail !== null && detail.namespace === ns ? detail : null;
+            const detailFailure =
+              rowDetail !== null && rowDetail.error !== null ? pluginFailureCopy(rowDetail.error, tr) : null;
+            const rowFailure =
+              actionError !== null && actionError.namespace === ns ? pluginFailureCopy(actionError.failure, tr) : null;
             const detailId = `d-machine-plugin-detail-${ns}`;
             return (
               <div
@@ -1145,11 +1264,22 @@ function PluginsCard({ device }: { device: Device }) {
                       {plugin.last_error}
                     </p>
                   )}
-                  {actionError?.namespace === ns && (
-                    <p className="d-machine-inline-error" role="alert" data-lf-plugin-row-error="true">
-                      {tr("操作失败：", "Action failed: ")}
-                      {actionError.message}
-                    </p>
+                  {actionError !== null && actionError.namespace === ns && rowFailure !== null && (
+                    <>
+                      <p className="d-machine-inline-error" role="alert" data-lf-plugin-row-error="true">
+                        {tr("操作失败：", "Action failed: ")}
+                        {rowFailure.text}
+                        {actionError.failure.action !== null && actionError.failure.action.trim() !== "" && (
+                          <>
+                            {" "}
+                            <span data-lf-plugin-row-action="true">
+                              {pluginActionText(actionError.failure.action, tr)}
+                            </span>
+                          </>
+                        )}
+                      </p>
+                      {rowFailure.raw !== null && <RawEnglish raw={rowFailure.raw} tr={tr} kind="plugin-row" />}
+                    </>
                   )}
                 </div>
                 <div className="d-machine-row-actions">
@@ -1247,21 +1377,34 @@ function PluginsCard({ device }: { device: Device }) {
                         <p className="d-machine-state" role="status" data-lf-plugin-inspect-loading={ns}>
                           {tr("正在读取插件清单…", "Reading the plugin manifest…")}
                         </p>
-                      ) : rowDetail.error !== null ? (
-                        <div className="d-machine-error" role="alert" data-lf-plugin-inspect-error={ns}>
-                          <span>
-                            {tr("检查失败：", "Inspect failed: ")}
-                            {rowDetail.error}
-                          </span>
-                          <button
-                            type="button"
-                            className="d-machine-btn"
-                            data-lf-plugin-inspect-retry={ns}
-                            onClick={() => void loadDetail(plugin, "inspect")}
-                          >
-                            {tr("重试", "Retry")}
-                          </button>
-                        </div>
+                      ) : rowDetail.error !== null && detailFailure !== null ? (
+                        <>
+                          <div className="d-machine-error" role="alert" data-lf-plugin-inspect-error={ns}>
+                            <span>
+                              {tr("检查失败：", "Inspect failed: ")}
+                              {detailFailure.text}
+                              {rowDetail.error.action !== null && rowDetail.error.action.trim() !== "" && (
+                                <>
+                                  {" "}
+                                  <span data-lf-plugin-inspect-action={ns}>
+                                    {pluginActionText(rowDetail.error.action, tr)}
+                                  </span>
+                                </>
+                              )}
+                            </span>
+                            <button
+                              type="button"
+                              className="d-machine-btn"
+                              data-lf-plugin-inspect-retry={ns}
+                              onClick={() => void loadDetail(plugin, "inspect")}
+                            >
+                              {tr("重试", "Retry")}
+                            </button>
+                          </div>
+                          {detailFailure.raw !== null && (
+                            <RawEnglish raw={detailFailure.raw} tr={tr} kind="plugin-inspect" />
+                          )}
+                        </>
                       ) : rowDetail.summary !== null ? (
                         <dl className="d-machine-plugin-manifest" data-lf-plugin-inspect-result={ns}>
                           <div>
@@ -1286,21 +1429,34 @@ function PluginsCard({ device }: { device: Device }) {
                       <p className="d-machine-state" role="status" data-lf-plugin-logs-loading={ns}>
                         {tr("正在读取插件日志…", "Reading plugin logs…")}
                       </p>
-                    ) : rowDetail.error !== null ? (
-                      <div className="d-machine-error" role="alert" data-lf-plugin-logs-error={ns}>
-                        <span>
-                          {tr("日志读取失败：", "Could not read the logs: ")}
-                          {rowDetail.error}
-                        </span>
-                        <button
-                          type="button"
-                          className="d-machine-btn"
-                          data-lf-plugin-logs-retry={ns}
-                          onClick={() => void loadDetail(plugin, "logs")}
-                        >
-                          {tr("重试", "Retry")}
-                        </button>
-                      </div>
+                    ) : rowDetail.error !== null && detailFailure !== null ? (
+                      <>
+                        <div className="d-machine-error" role="alert" data-lf-plugin-logs-error={ns}>
+                          <span>
+                            {tr("日志读取失败：", "Could not read the logs: ")}
+                            {detailFailure.text}
+                            {rowDetail.error.action !== null && rowDetail.error.action.trim() !== "" && (
+                              <>
+                                {" "}
+                                <span data-lf-plugin-logs-action={ns}>
+                                  {pluginActionText(rowDetail.error.action, tr)}
+                                </span>
+                              </>
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            className="d-machine-btn"
+                            data-lf-plugin-logs-retry={ns}
+                            onClick={() => void loadDetail(plugin, "logs")}
+                          >
+                            {tr("重试", "Retry")}
+                          </button>
+                        </div>
+                        {detailFailure.raw !== null && (
+                          <RawEnglish raw={detailFailure.raw} tr={tr} kind="plugin-logs" />
+                        )}
+                      </>
                     ) : rowDetail.lines !== null ? (
                       rowDetail.lines.length === 0 ? (
                         <div className="d-machine-empty" data-lf-plugin-logs-empty={ns}>
@@ -1376,7 +1532,7 @@ function MemoryCard({
   const [applied, setApplied] = useState("");
 
   const [notice, setNotice] = useState<string | null>(null);
-  const [rowError, setRowError] = useState<{ id: string; message: string } | null>(null);
+  const [rowError, setRowError] = useState<{ id: string; message: string; raw: string | null } | null>(null);
   const [editId, setEditId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [editTags, setEditTags] = useState("");
@@ -1387,7 +1543,7 @@ function MemoryCard({
   const [addText, setAddText] = useState("");
   const [addTags, setAddTags] = useState("");
   const [adding, setAdding] = useState(false);
-  const [addError, setAddError] = useState<string | null>(null);
+  const [addError, setAddError] = useState<FailureCopy | null>(null);
 
   const loadTicket = useRef(0);
   const life = useRef(0);
@@ -1493,7 +1649,8 @@ function MemoryCard({
         setBusy(null);
         setRowError({
           id: entry.id,
-          message: tr("机器没有返回更新后的记忆，无法确认已保存。", "The machine returned no updated memory, so the save is not confirmed.")
+          message: tr("机器没有返回更新后的记忆，无法确认已保存。", "The machine returned no updated memory, so the save is not confirmed."),
+          raw: null
         });
         return;
       }
@@ -1504,7 +1661,8 @@ function MemoryCard({
     } catch (cause) {
       if (mine !== life.current) return;
       setBusy(null);
-      setRowError({ id: entry.id, message: toolFailureText(cause, tr) });
+      const copy = toolFailureCopy(cause, tr);
+      setRowError({ id: entry.id, message: copy.text, raw: copy.raw });
     }
   };
 
@@ -1522,7 +1680,8 @@ function MemoryCard({
         setBusy(null);
         setRowError({
           id: entry.id,
-          message: tr("机器没有确认删除这条记忆。", "The machine did not confirm the memory was deleted.")
+          message: tr("机器没有确认删除这条记忆。", "The machine did not confirm the memory was deleted."),
+          raw: null
         });
         return;
       }
@@ -1534,7 +1693,8 @@ function MemoryCard({
     } catch (cause) {
       if (mine !== life.current) return;
       setBusy(null);
-      setRowError({ id: entry.id, message: toolFailureText(cause, tr) });
+      const copy = toolFailureCopy(cause, tr);
+      setRowError({ id: entry.id, message: copy.text, raw: copy.raw });
     }
   };
 
@@ -1552,7 +1712,10 @@ function MemoryCard({
       const parsed = parseToolResult(answer);
       if (parsed === null || parsed.appended !== true) {
         setAdding(false);
-        setAddError(tr("机器没有确认已添加这条记忆。", "The machine did not confirm the new memory was added."));
+        setAddError({
+          text: tr("机器没有确认已添加这条记忆。", "The machine did not confirm the new memory was added."),
+          raw: null
+        });
         return;
       }
       setAdding(false);
@@ -1565,7 +1728,7 @@ function MemoryCard({
     } catch (cause) {
       if (mine !== life.current) return;
       setAdding(false);
-      setAddError(toolFailureText(cause, tr));
+      setAddError(toolFailureCopy(cause, tr));
     }
   };
 
@@ -1577,6 +1740,15 @@ function MemoryCard({
     setAddError(null);
   };
 
+  const loadErrorCopy: FailureCopy | null =
+    error === null
+      ? null
+      : (() => {
+          if (error === "") return { text: tr("机器没有说明原因。", "The machine gave no reason."), raw: null };
+          const text = localizeClientSentence(error, tr);
+          return { text, raw: text === error ? null : error };
+        })();
+
   let body: ReactNode;
   if (loading) {
     body = (
@@ -1584,16 +1756,17 @@ function MemoryCard({
         {tr("正在读取长期记忆…", "Reading long-term memory…")}
       </p>
     );
-  } else if (error !== null) {
+  } else if (error !== null && loadErrorCopy !== null) {
     body = (
       <div className="d-machine-error" role="alert" data-lf-memory-error="true">
         <span>
           {tr("记忆读取失败：", "Could not read memory: ")}
-          {error !== "" ? error : tr("机器没有说明原因。", "The machine gave no reason.")}
+          {loadErrorCopy.text}
         </span>
         <button type="button" className="d-machine-btn" data-lf-memory-retry="true" onClick={() => void load(applied)}>
           {tr("重试", "Retry")}
         </button>
+        {loadErrorCopy.raw !== null && <RawEnglish raw={loadErrorCopy.raw} tr={tr} kind="memory-load" />}
       </div>
     );
   } else if (entries === null) {
@@ -1709,10 +1882,13 @@ function MemoryCard({
                     data-lf-memory-edit-tags={entry.id}
                   />
                   {rowError !== null && rowError.id === entry.id && (
-                    <p className="d-machine-inline-error" role="alert" data-lf-memory-row-error={entry.id}>
-                      {tr("保存失败：", "Save failed: ")}
-                      {rowError.message}
-                    </p>
+                    <>
+                      <p className="d-machine-inline-error" role="alert" data-lf-memory-row-error={entry.id}>
+                        {tr("保存失败：", "Save failed: ")}
+                        {rowError.message}
+                      </p>
+                      {rowError.raw !== null && <RawEnglish raw={rowError.raw} tr={tr} kind="memory-row" />}
+                    </>
                   )}
                   <div className="d-machine-actions">
                     <button
@@ -1767,10 +1943,13 @@ function MemoryCard({
                     )}
                   </p>
                   {rowError !== null && rowError.id === entry.id && (
-                    <p className="d-machine-inline-error" role="alert" data-lf-memory-row-error={entry.id}>
-                      {tr("删除失败：", "Delete failed: ")}
-                      {rowError.message}
-                    </p>
+                    <>
+                      <p className="d-machine-inline-error" role="alert" data-lf-memory-row-error={entry.id}>
+                        {tr("删除失败：", "Delete failed: ")}
+                        {rowError.message}
+                      </p>
+                      {rowError.raw !== null && <RawEnglish raw={rowError.raw} tr={tr} kind="memory-row" />}
+                    </>
                   )}
                   <div className="d-machine-actions">
                     <button
@@ -1879,10 +2058,13 @@ function MemoryCard({
             data-lf-memory-add-tags="true"
           />
           {addError !== null && (
-            <p className="d-machine-inline-error" role="alert" data-lf-memory-add-error="true">
-              {tr("添加失败：", "Add failed: ")}
-              {addError}
-            </p>
+            <>
+              <p className="d-machine-inline-error" role="alert" data-lf-memory-add-error="true">
+                {tr("添加失败：", "Add failed: ")}
+                {addError.text}
+              </p>
+              {addError.raw !== null && <RawEnglish raw={addError.raw} tr={tr} kind="memory-add" />}
+            </>
           )}
           <div className="d-machine-actions">
             <button
