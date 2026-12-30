@@ -6,6 +6,7 @@ import { clockTime, exactMoment, isoDate, message } from "./format";
 import { useRequestGate } from "./requests";
 import { age } from "./age";
 import { callTool, ToolError, type Grant } from "./terminal";
+import { jsonRpcFailureSentence } from "./jsonRpcFailure";
 import { Skeleton } from "./ui/Skeleton";
 import "./styles/records.css";
 import {
@@ -150,9 +151,11 @@ export function RunsPage({
       // a transport outage: show its sentence and a next step instead of blaming the connection.
       const refused = cause instanceof ToolError && (cause.fromDevice || cause.status === 200);
       const sentence = message(cause);
+      const rpc = jsonRpcFailureSentence(cause, tr);
       setHistoryError({
         text: refused
-          ? tr(
+          ? rpc ??
+            tr(
               `机器无法读取运行历史：${sentence}。请检查这台电脑的数据目录是否可读，然后重试。`,
               `The machine could not read the run history: ${sentence}. Check that this computer's data folder is readable, then try again.`
             )
@@ -239,9 +242,11 @@ export function RunsPage({
         setDetail(null);
         const refused = cause instanceof ToolError && (cause.fromDevice || cause.status === 200);
         const sentence = message(cause);
+        const rpc = jsonRpcFailureSentence(cause, tr);
         setDetailError({
           text: refused
-            ? tr(
+            ? rpc ??
+              tr(
                 `机器无法读取运行 ${row.id}：${sentence}。请重新选择它，或刷新历史。`,
                 `The machine could not read run ${row.id}: ${sentence}. Choose it again, or refresh the history.`
               )

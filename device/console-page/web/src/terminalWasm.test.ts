@@ -104,7 +104,7 @@ function oracleCallTool(status: number, statusText: string, text: string): Oracl
     }
     const code = typeof body.error.code === "number" ? body.error.code : null;
     const message = typeof body.error.message === "string" ? body.error.message : JSON.stringify(body.error);
-    return { ok: false, message, status, code, fromDevice: false, delivery: status < 500 ? "answered" : "outcome_unknown" };
+    return { ok: false, message, status, code, fromDevice: status < 500, delivery: status < 500 ? "answered" : "outcome_unknown" };
   }
   if (!ok) {
     return {

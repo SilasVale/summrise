@@ -27,7 +27,11 @@ export class ToolError extends Error {
     readonly status: number,
     /** The JSON-RPC code, when the console or the device answered with one. */
     readonly code: number | null = null,
-    /** True when the sentence is the device's own tool refusal. */
+    /**
+     * True when the sentence is the machine's own answer: a tool refusal (`result.isError`) or a
+     * JSON-RPC error object answered by a non-5xx HTTP response. A lost link, a 5xx, or a
+     * non-JSON proxy answer stays false.
+     */
     readonly fromDevice = false,
     readonly delivery: ToolDelivery = terminalDefaultDelivery(fromDevice, status),
     /** Only a domain reader may validate and consume these structured device facts. */
@@ -174,12 +178,15 @@ export async function sendToolCall(
     case "string_error":
       throw new ToolError(decision.message ?? "", response.status, null, false, decision.delivery);
     case "object_error":
+      // A JSON-RPC error over HTTP below 500 is the machine (or its door) answering, not a
+      // transport outage; a 5xx object error keeps the unknown-outcome path.
+      const answered = decision.delivery === "answered";
       throw new ToolError(
         // A non-string message is the shell's fallback: the whole error, spelled by JSON.stringify.
         decision.message ?? JSON.stringify(body?.error),
         response.status,
         decision.code,
-        false,
+        answered,
         decision.delivery
       );
     case "http_error":

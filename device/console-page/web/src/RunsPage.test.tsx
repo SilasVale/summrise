@@ -198,9 +198,9 @@ describe("RunsPage", () => {
     render(<RunsPage grant={GRANT} />);
 
     const refusal = await screen.findByRole("alert");
-    expect(refusal).toHaveTextContent(
-      "The machine could not read the run history: the machine refused the arguments: unknown field offset."
-    );
+    expect(refusal).toHaveTextContent(/arguments did not fit \(-32602\)/i);
+    expect(refusal).toHaveTextContent(/page and the machine may be different versions/i);
+    expect(refusal).toHaveTextContent("the machine refused the arguments: unknown field offset");
     expect(refusal).not.toHaveTextContent(/check that the machine is online/i);
   });
 

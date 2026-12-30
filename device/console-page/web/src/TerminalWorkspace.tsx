@@ -4,6 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import "@xterm/xterm/css/xterm.css";
 import { callTool, ToolError, type Grant } from "./terminal";
+import { jsonRpcFailureSentence } from "./jsonRpcFailure";
 import { createTerminalWriteBatcher, type TerminalWriteBatcher } from "./terminalWriteBatcher";
 import { openTerminalStream, type TerminalStream } from "./terminalStream";
 import { fetchWithTimeout, STREAM_RECONNECT_FIRST_MS, STREAM_RECONNECT_MS } from "./net/timeouts";
@@ -377,7 +378,11 @@ function SessionScreen({ grant, session, visible }: { grant: Grant; session: str
       }
     } catch (cause) {
       if (generation.current !== mine) return;
-      const refusal = sessionRefusal(cause, t) ?? sessionAccessRefusal(cause, t)?.sentence ?? null;
+      const refusal =
+        sessionRefusal(cause, t) ??
+        sessionAccessRefusal(cause, t)?.sentence ??
+        jsonRpcFailureSentence(cause, t) ??
+        null;
       const refused = cause instanceof ToolError && (cause.fromDevice || cause.status === 200);
       const answered = cause instanceof ToolError && (cause.fromDevice || cause.status > 0);
       setFailure({
@@ -1125,9 +1130,10 @@ export function TerminalWorkspace({
             setFault(tab.key, { kind: "refused", sentence: probeRefused + note });
             grantRefusedRef.current?.();
           } else {
+            const probeRpc = jsonRpcFailureSentence(probeCause, tr);
             setFault(tab.key, {
-              kind: "unreachable",
-              sentence: unreachableSentence(probeCause, tr) + note
+              kind: probeRpc === null ? "unreachable" : "refused",
+              sentence: (probeRpc ?? unreachableSentence(probeCause, tr)) + note
             });
           }
         }
@@ -1179,6 +1185,15 @@ export function TerminalWorkspace({
             : "";
         setFault(tab.key, { kind: "refused", sentence: refused + note });
         grantRefusedRef.current?.();
+        return;
+      }
+      const rpc = jsonRpcFailureSentence(cause, tr);
+      if (rpc !== null) {
+        const note =
+          source === "write"
+            ? tr(" 你的按键未发送。", " Your keystrokes were not sent.")
+            : "";
+        setFault(tab.key, { kind: "refused", sentence: rpc + note });
         return;
       }
       const detail = message(cause);

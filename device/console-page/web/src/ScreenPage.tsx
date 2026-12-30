@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { HostFacts } from "./api";
 import { useRequestGate } from "./requests";
 import { callTool, ToolError, toolFailure, type Grant } from "./terminal";
+import { jsonRpcFailureSentence } from "./jsonRpcFailure";
 import { BrowserPane } from "./BrowserPane";
 import { PageHeading } from "./PageHeading";
 import { ErrorLine } from "./ui/ErrorLine";
@@ -131,6 +132,7 @@ export function ScreenPage({
       // read as the screen the device just failed to take.
       setShot(null);
       const sentence = toolFailure(cause);
+      const rpc = jsonRpcFailureSentence(cause, t);
       const transport =
         cause instanceof ToolError &&
         !cause.fromDevice &&
@@ -142,15 +144,16 @@ export function ScreenPage({
       setError({
         text: transport
           ? sentence
-          : helperIssue
-            ? t(
-                "无法截取屏幕：机器没有可用的桌面画面。请在“设置 → 高级 → 机器事实”查看启动助手与会话状态，或按下面的下一步处理后重试。",
-                "The screen could not be captured. The machine has no usable desktop picture. Check the launch helper and its session under Settings → Advanced → Machine facts, or follow the next step below, then try again."
-              )
-            : t(
-                "无法截取屏幕。请查看下面的机器答复；如与启动助手有关，可到“设置 → 高级 → 机器事实”查看状态后重试。",
-                "The screen could not be captured. Read the machine's answer below; if it concerns the launch helper, check its state under Settings → Advanced → Machine facts, then try again."
-              ),
+          : rpc ??
+            (helperIssue
+              ? t(
+                  "无法截取屏幕：机器没有可用的桌面画面。请在“设置 → 高级 → 机器事实”查看启动助手与会话状态，或按下面的下一步处理后重试。",
+                  "The screen could not be captured. The machine has no usable desktop picture. Check the launch helper and its session under Settings → Advanced → Machine facts, or follow the next step below, then try again."
+                )
+              : t(
+                  "无法截取屏幕。请查看下面的机器答复；如与启动助手有关，可到“设置 → 高级 → 机器事实”查看状态后重试。",
+                  "The screen could not be captured. Read the machine's answer below; if it concerns the launch helper, check its state under Settings → Advanced → Machine facts, then try again."
+                )),
         detail: transport ? undefined : sentence
       });
     } finally {

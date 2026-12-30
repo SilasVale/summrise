@@ -22,6 +22,7 @@ import {
   searchDecorations,
   sessionAccessRefusal,
   sessionRefusal,
+  terminalFault,
   terminalTheme,
   type SessionAccessCode
 } from "./terminalWorkspaceHelpers";
@@ -195,5 +196,27 @@ describe("sessionAccessRefusal", () => {
     expect(sessionRefusal(new ToolError("grant_expired", 403))).toBe(
       "The session expired before the call reached the machine. Reload the page."
     );
+  });
+});
+
+describe("terminalFault for JSON-RPC answers", () => {
+  it("explains argument and authorization answers instead of calling the machine unreachable", () => {
+    const args = terminalFault(
+      new ToolError("terminal.read: unknown field limit", 200, -32602, true)
+    );
+    expect(args).toMatch(/arguments did not fit \(-32602\)/i);
+    expect(args).toMatch(/different versions/i);
+    expect(args).not.toMatch(/unreachable/i);
+
+    const denied = terminalFault(new ToolError("terminal.read: not permitted", 200, -32001, true));
+    expect(denied).toMatch(/not authorized for it \(-32001\)/i);
+    expect(denied).toMatch(/permissions/i);
+    expect(denied).not.toMatch(/unreachable/i);
+  });
+
+  it("keeps the transport sentence for a lost connection", () => {
+    const lost = terminalFault(new ToolError("Failed to fetch", 0));
+    expect(lost).toMatch(/machine is unreachable/i);
+    expect(lost).not.toMatch(/-32602/);
   });
 });

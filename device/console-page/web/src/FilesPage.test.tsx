@@ -339,6 +339,20 @@ describe("FilesPage paging and listing refusals", () => {
     expect(alert).toHaveAttribute("title", refusal);
   });
 
+  it("names a JSON-RPC argument answer as a machine answer with a version next step", async () => {
+    mocked.mockRejectedValue(
+      new ToolError("files.list: unknown field offset", 200, -32602, true)
+    );
+
+    render(<FilesPage grant={GRANT} />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("(-32602)");
+    expect(alert).toHaveTextContent(/page and the machine may be different versions/i);
+    expect(alert).toHaveTextContent("files.list: unknown field offset");
+    expect(alert).not.toHaveTextContent(/check that the machine is online/i);
+  });
+
   it("still suggests checking the machine when no answer arrived", async () => {
     mocked.mockRejectedValue(new ToolError("Failed to fetch", 0));
 

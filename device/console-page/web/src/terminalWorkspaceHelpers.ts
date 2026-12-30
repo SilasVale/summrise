@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { callTool, ToolError, type Grant } from "./terminal";
+import { jsonRpcFailureSentence } from "./jsonRpcFailure";
 import { releasePageTxn } from "./terminalTxn";
 import { message } from "./format";
 import type { SessionListEntry } from "./sessionActivity";
@@ -321,15 +322,21 @@ export function sessionRefusal(cause: unknown, tr: Tr = EN): string | null {
     }
   }
   if (cause.code === -32001) {
-    return tr(
-      `机器拒绝了此调用：${cause.message}。`,
-      `The machine refused this call: ${cause.message}.`
+    return (
+      jsonRpcFailureSentence(cause, tr) ??
+      tr(
+        `机器拒绝了此调用：${cause.message}。请检查权限后重试。`,
+        `The machine refused this call: ${cause.message}. Check the permissions, then try again.`
+      )
     );
   }
   if (cause.code === -32002) {
-    return tr(
-      `此会话不允许破坏性调用：${cause.message}。没有执行任何操作。`,
-      `This session does not consent to destructive calls: ${cause.message}. Nothing ran.`
+    return (
+      jsonRpcFailureSentence(cause, tr) ??
+      tr(
+        `此会话不允许破坏性调用：${cause.message}。没有执行任何操作。`,
+        `This session does not consent to destructive calls: ${cause.message}. Nothing ran.`
+      )
     );
   }
   return null;
@@ -451,6 +458,8 @@ export function terminalFault(cause: unknown, tr: Tr = EN): string {
   if (refused !== null) return refused;
   const access = sessionAccessRefusal(cause, tr);
   if (access !== null) return access.sentence;
+  const rpc = jsonRpcFailureSentence(cause, tr);
+  if (rpc !== null) return rpc;
   // A device tool refusal is an answer, not a dead link: callers that classify the failure as a
   // machine refusal label it as such, and this sentence must agree with them instead of saying
   // the machine is unreachable.

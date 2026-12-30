@@ -240,6 +240,21 @@ describe("ScreenPage", () => {
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
   });
 
+  it("maps a JSON-RPC argument answer instead of blaming the desktop helper", async () => {
+    mocks.callTool.mockRejectedValue(
+      new ToolError("screen.capture: unknown field view", 200, -32602, true)
+    );
+    render(<ScreenPage grant={grant} view="desktop" onViewChange={() => undefined} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Capture screen" }));
+
+    const failure = await screen.findByRole("alert");
+    expect(failure).toHaveTextContent(/arguments did not fit \(-32602\)/i);
+    expect(failure).toHaveTextContent(/page and the machine may be different versions/i);
+    expect(failure).toHaveTextContent("screen.capture: unknown field view");
+    expect(failure).not.toHaveTextContent(/desktop helper|launch helper/i);
+  });
+
   it("captures the machine's screen on demand and offers the picture for download", async () => {
     mocks.callTool.mockResolvedValue(
       JSON.stringify({ format: "png", data: "iVBORw0KGgo=", width: 1280, height: 720 })

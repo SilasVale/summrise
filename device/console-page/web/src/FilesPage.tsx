@@ -14,6 +14,7 @@ import { useRequestGate } from "./requests";
 import { downloadFile } from "./download";
 import { FileDiffPane } from "./FileDiffPane";
 import { callTool, ToolError, type Grant } from "./terminal";
+import { jsonRpcFailureSentence } from "./jsonRpcFailure";
 import { ErrorLine } from "./ui/ErrorLine";
 import { Skeleton } from "./ui/Skeleton";
 import { tr, useTr } from "./local/locale";
@@ -253,13 +254,15 @@ export function FilesPage({
           setNote(tr("无法读取这台电脑上的文件。", "The machine's files could not be read."));
           setRootUnreadable(true);
         }
+        const rpc = jsonRpcFailureSentence(cause, t);
         const text = sharedMissing
           ? tr(
               "这台机器没有启用共享文件夹。请把“根目录”切回“工作区”；如需共享目录，请在设备启动参数中配置 --files-shared-root。",
               "No shared folder is configured on this machine. Switch Root back to Workspace; to enable one, configure --files-shared-root in the device's launch arguments."
             )
           : refused
-            ? wanted === ""
+            ? rpc ??
+              (wanted === ""
               ? tr(
                   "机器无法读取文件根目录。请刷新列表后重试。",
                   "The machine could not read the files root. Refresh the list to try again."
@@ -267,7 +270,7 @@ export function FilesPage({
               : tr(
                   `机器无法读取文件夹 ${displayFile(wanted)}。请刷新列表后重试。`,
                   `The machine could not read the folder ${displayFile(wanted)}. Refresh the list to try again.`
-                )
+                ))
             : wanted === ""
               ? tr(
                   "无法读取文件根目录。请刷新列表，或检查机器是否在线。",
@@ -491,12 +494,15 @@ export function FilesPage({
       // response cannot prove the write did not happen. Say which one it was and what to do next,
       // and keep the draft in the editor either way.
       const refused = cause instanceof ToolError && (cause.fromDevice || cause.status === 200);
+      const rpc = jsonRpcFailureSentence(cause, t);
       const text = !refused
         ? tr(
             `没有收到保存 ${displayFile(path)} 的确认：连接中断或本机服务可能正在重启。草稿仍在编辑器里；请刷新文件列表查看大小，确认是否已保存，再决定是否重试。`,
             `Saving ${displayFile(path)} was not confirmed: the connection dropped or the local service may be restarting. Your draft is still here; refresh the file list to see whether it was saved before deciding to try again.`
           )
-        : isTooLargeRefusal(sentence)
+        : rpc !== null
+          ? rpc
+          : isTooLargeRefusal(sentence)
           ? tr(
               `无法保存 ${displayFile(path)}：内容超过这台机器的 1 MiB 上限，因此没有写入。草稿仍在编辑器里；请删减内容，或把大文件保存到这台电脑上的其他位置。`,
               `The file ${displayFile(path)} could not be saved: its content is over this machine's 1 MiB cap, so nothing was written. Your draft is still here; shorten the content, or save a large file elsewhere on this computer.`

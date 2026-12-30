@@ -142,6 +142,24 @@ describe("the device's own sentences still pass through", () => {
     const failure = await failureOf(callTool(grant, "terminal.list", {}));
     expect(failure.message).toBe("the device is busy");
     expect(failure.code).toBe(-32003);
+    // A 200 JSON-RPC error is the machine answering, not a lost link.
+    expect(failure.fromDevice).toBe(true);
+    expect(failure.delivery).toBe("answered");
+  });
+
+  it("keeps a 5xx JSON-RPC error on the unknown-outcome path", async () => {
+    fetchMock.mockResolvedValue(
+      answer({
+        status: 500,
+        statusText: "Internal Server Error",
+        text: JSON.stringify({ error: { code: -32603, message: "the machine failed" } })
+      })
+    );
+    const failure = await failureOf(callTool(grant, "terminal.list", {}));
+    expect(failure.message).toBe("the machine failed");
+    expect(failure.code).toBe(-32603);
+    expect(failure.fromDevice).toBe(false);
+    expect(failure.delivery).toBe("outcome_unknown");
   });
 });
 
