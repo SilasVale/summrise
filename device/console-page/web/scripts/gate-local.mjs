@@ -1199,6 +1199,19 @@ function handle(state, req, res) {
       if (name === 'runs.list') return text(allRunRecords(state));
       if (name === 'terminal.list') return text([]);
       if (name === 'files.list') {
+        // A subfolder over the page's 5000-entry display bound: the page must keep its first page
+        // (so `nested` stays reachable) and name the real total instead of throwing it away.
+        if (args.path === 'docs') {
+          return text({
+            entries: [
+              { name: 'nested', kind: 'directory', len: 0 },
+              { name: 'huge.txt', kind: 'file', len: 12 }
+            ],
+            offset: 0,
+            total: 6000,
+            next_offset: 2
+          });
+        }
         // The page pages a folder larger than one page; split the fixture root over two pages so
         // the real-browser run exercises next_offset rather than only the happy path.
         const entries = args.root === 'shared'
@@ -2025,6 +2038,21 @@ async function runHomeLeg(browser, html, evidenceDir) {
     assertEqual(await page.locator('[data-lf-local-tools-body="files"] [role="alert"]').count(), 0, 'local tools Files tab has no listing error');
     await settle(page);
     await shot(page, evidenceDir, 'home-local-tools-files.png');
+    // An oversized folder: the first page is kept (so its subfolder is still reachable), the real
+    // total is named, and writes are not disabled by a read failure that never happened.
+    await page.locator('[data-lf-local-tools-body="files"] button', { hasText: 'docs' }).first().click();
+    await waitFor(async () => (await page.locator('[data-lf-files-truncated="true"]').count()) === 1, { label: 'oversized folder banner' });
+    const truncatedText = await page.locator('[data-lf-files-truncated="true"]').innerText();
+    for (const needle of ['已显示前 2 个条目', '共 6000 个', '终端']) assert(truncatedText.includes(needle), `oversized banner ${needle}: ${truncatedText}`);
+    assertEqual(await page.locator('[data-lf-local-tools-body="files"] [role="alert"]').count(), 0, 'an oversized folder is a note, not a read error');
+    assertEqual(await page.locator('[data-lf-local-tools-body="files"] button', { hasText: 'nested' }).count(), 1, 'subfolder in the oversized folder stays reachable');
+    await page.locator('#files-new-folder').fill('drafts');
+    assertEqual(await page.locator('.files-new button[type="submit"]').isEnabled(), true, 'Create stays available in an oversized folder');
+    assertEqual(await page.locator('#files-upload').isEnabled(), true, 'Upload stays available in an oversized folder');
+    await shot(page, evidenceDir, 'home-local-tools-files-oversized.png');
+    await page.locator('[data-lf-local-tools-body="files"] nav button', { hasText: 'root' }).first().click();
+    await waitFor(async () => (await page.locator('[data-lf-local-tools-body="files"]').innerText()).includes('notes.txt'), { label: 'root listing after oversized folder' });
+    assertEqual(await page.locator('[data-lf-files-truncated="true"]').count(), 0, 'the root has no truncation banner');
     // Draft protection: an unsaved edit must survive a tab switch and a drawer close, or the
     // operator must explicitly confirm the discard. Escape on the question cancels the question,
     // never the whole drawer.

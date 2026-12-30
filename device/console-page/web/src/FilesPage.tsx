@@ -64,14 +64,6 @@ const MAX_LISTED_ENTRIES = 5000;
 /** One page of `files.list`; see the capability's paged answer. */
 type Listing = { entries: Entry[]; total: number; nextOffset: number | null };
 
-/** The folder is larger than the page will load; the catch names the count and the page's bound. */
-class ListingTooLarge extends Error {
-  constructor(readonly total: number) {
-    super(`the folder has ${total} entries`);
-    this.name = "ListingTooLarge";
-  }
-}
-
 /** Parse one paged `files.list` answer; an unexpected shape is an error, never an empty folder. */
 function parseListing(raw: string): Listing {
   const parsed: unknown = JSON.parse(raw);
@@ -154,6 +146,13 @@ export function FilesPage({
   // first read sets this — a failed refresh leaves the previous readable listing (and its write
   // controls) where they are. A successful listing, a new root, or a new grant clears it.
   const [rootUnreadable, setRootUnreadable] = useState(false);
+  /**
+   * The folder is larger than the display bound. The first `MAX_LISTED_ENTRIES` entries are still
+   * shown (so subfolders stay reachable and writes remain available); only the rest are omitted.
+   */
+  const [listingTruncated, setListingTruncated] = useState<{ total: number } | null>(null);
+  /** `shared` was asked for on a device that has no shared root configured; the fix is Workspace. */
+  const [sharedUnavailable, setSharedUnavailable] = useState(false);
 
   const [open, setOpen] = useState<Open | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
@@ -198,6 +197,7 @@ export function FilesPage({
       try {
         const rows: Entry[] = [];
         let offset = 0;
+        let truncatedTotal: number | null = null;
         for (;;) {
           if (viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
           const raw = await callTool(
@@ -207,7 +207,14 @@ export function FilesPage({
           );
           if (listGate.stale(ticket)) return;
           const page = parseListing(raw);
-          if (page.total > MAX_LISTED_ENTRIES) throw new ListingTooLarge(page.total);
+          if (page.total > MAX_LISTED_ENTRIES) {
+            // Keep what fits of the page instead of throwing the listing away; the banner names the
+            // real total and the folder/subfolders stay browsable.
+            const room = Math.max(0, MAX_LISTED_ENTRIES - rows.length);
+            rows.push(...page.entries.slice(0, room));
+            truncatedTotal = page.total;
+            break;
+          }
           rows.push(...page.entries);
           if (page.nextOffset === null) break;
           if (page.nextOffset <= offset) {
@@ -217,6 +224,8 @@ export function FilesPage({
         }
         listed.current = true;
         setRootUnreadable(false);
+        setSharedUnavailable(false);
+        setListingTruncated(truncatedTotal !== null ? { total: truncatedTotal } : null);
         // The device sorts by name; the page's order is the file manager's: folders, files, then
         // the entries it cannot open.
         rows.sort(entryOrder);
@@ -229,16 +238,18 @@ export function FilesPage({
         if (listGate.stale(ticket)) return;
         // The previous listing stays, and its breadcrumb still says where it is. Only a first read
         // has no note to keep, and only a first read leaves no folder a write could target.
+        const refused = cause instanceof ToolError && cause.fromDevice;
+        const sharedMissing =
+          root === "shared" && refused && /no shared root is configured/i.test(message(cause));
+        setSharedUnavailable(sharedMissing);
         if (!listed.current) {
           setNote(tr("无法读取这台电脑上的文件。", "The machine's files could not be read."));
           setRootUnreadable(true);
         }
-        const tooLarge = cause instanceof ListingTooLarge;
-        const refused = cause instanceof ToolError && cause.fromDevice;
-        const text = tooLarge
+        const text = sharedMissing
           ? tr(
-              `此文件夹有 ${cause.total} 个条目，超过页面可显示的 ${MAX_LISTED_ENTRIES} 个。请使用终端浏览，或打开子文件夹。`,
-              `This folder has ${cause.total} entries, more than the page lists (${MAX_LISTED_ENTRIES}). Use the terminal to browse it, or open a subfolder.`
+              "这台机器没有启用共享文件夹。请把“根目录”切回“工作区”；如需共享目录，请在设备启动参数中配置 --files-shared-root。",
+              "No shared folder is configured on this machine. Switch Root back to Workspace; to enable one, configure --files-shared-root in the device's launch arguments."
             )
           : refused
             ? wanted === ""
@@ -261,7 +272,7 @@ export function FilesPage({
                 );
         setListError({
           text,
-          detail: tooLarge ? undefined : message(cause)
+          detail: sharedMissing ? undefined : message(cause)
         });
       } finally {
         if (!listGate.stale(ticket)) setLoadingDir(false);
@@ -286,6 +297,8 @@ export function FilesPage({
     setClosing(false);
     setListError(null);
     setRootUnreadable(false);
+    setListingTruncated(null);
+    setSharedUnavailable(false);
     setNote(readingRoot());
   };
 
@@ -301,6 +314,8 @@ export function FilesPage({
     setNote(readingRoot());
     setListError(null);
     setRootUnreadable(false);
+    setListingTruncated(null);
+    setSharedUnavailable(false);
     setOpen(null);
     setOpening(null);
     setFileError(null);
@@ -716,6 +731,26 @@ export function FilesPage({
       <div className="files-workarea">
         <section className="files-browser" aria-label={t("文件夹内容", "Folder contents")} aria-busy={loadingDir}>
           {listError && <ErrorLine title={listError.detail}>{listError.text}</ErrorLine>}
+          {sharedUnavailable && (
+            <div className="files-shared-missing" data-lf-files-shared-missing="true">
+              <button
+                type="button"
+                className="btn"
+                data-lf-files-use-workspace="true"
+                onClick={() => switchRoot("workspace")}
+              >
+                {t("切回工作区", "Switch to Workspace")}
+              </button>
+            </div>
+          )}
+          {listingTruncated !== null && (
+            <p className="hint" role="status" data-lf-files-truncated="true">
+              {t(
+                `已显示前 ${entries.length} 个条目（共 ${listingTruncated.total} 个）；其余请用终端或打开子文件夹查看。`,
+                `Showing the first ${entries.length} ${entries.length === 1 ? "entry" : "entries"} of ${listingTruncated.total}; use the terminal or open a subfolder for the rest.`
+              )}
+            </p>
+          )}
           {listError && listed.current && (
             <p className="hint">
               {t(
@@ -726,10 +761,15 @@ export function FilesPage({
           )}
           {rootUnreadable && (
             <p className="hint">
-              {t(
-                "在根目录可以列出之前，无法使用“新建文件夹”和“上传文件”；请点“刷新”重试。",
-                "New folder and Upload a file are unavailable until this root can be listed; Refresh tries again."
-              )}
+              {sharedUnavailable
+                ? t(
+                    "共享根目录未配置；切回“工作区”后可以新建文件夹和上传文件。",
+                    "No shared root is configured; switch to Workspace to create folders and upload files."
+                  )
+                : t(
+                    "在根目录可以列出之前，无法使用“新建文件夹”和“上传文件”；请点“刷新”重试。",
+                    "New folder and Upload a file are unavailable until this root can be listed; Refresh tries again."
+                  )}
             </p>
           )}
 
@@ -872,10 +912,15 @@ export function FilesPage({
                             "The machine is offline; a folder can be made when it reconnects"
                           )
                         : rootUnreadable
-                          ? t(
-                              "无法列出根目录；请点“刷新”重试",
-                              "The root could not be listed; Refresh tries again"
-                            )
+                          ? sharedUnavailable
+                            ? t(
+                                "共享根目录未配置；切回“工作区”后可以创建文件夹",
+                                "No shared root is configured; switch to Workspace to create folders"
+                              )
+                            : t(
+                                "无法列出根目录；请点“刷新”重试",
+                                "The root could not be listed; Refresh tries again"
+                              )
                           : undefined
                     }
                   >
@@ -898,10 +943,15 @@ export function FilesPage({
                             "The machine is offline; an upload can be sent when it reconnects"
                           )
                         : rootUnreadable
-                          ? t(
-                              "无法列出根目录；请点“刷新”重试",
-                              "The root could not be listed; Refresh tries again"
-                            )
+                          ? sharedUnavailable
+                            ? t(
+                                "共享根目录未配置；切回“工作区”后可以上传",
+                                "No shared root is configured; switch to Workspace to upload"
+                              )
+                            : t(
+                                "无法列出根目录；请点“刷新”重试",
+                                "The root could not be listed; Refresh tries again"
+                              )
                           : undefined
                     }
                     onChange={(event) => void upload(event)}

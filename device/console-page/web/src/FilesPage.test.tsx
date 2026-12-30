@@ -118,8 +118,9 @@ describe("FilesPage listing", () => {
   });
 
   it("keeps an unconfigured shared root refusal separate from workspace files", async () => {
+    const deviceSentence = 'files: no shared root is configured on this device; use root "workspace"';
     mocked.mockImplementation(async (_grant, name, args) => {
-      if (name === "files.list" && args.root === "shared") throw new ToolError("the shared files root is not configured", 200, null, true);
+      if (name === "files.list" && args.root === "shared") throw new ToolError(deviceSentence, 200, null, true);
       if (name === "files.list") return listing(ROOT);
       throw new Error(`unexpected ${name}`);
     });
@@ -128,15 +129,22 @@ describe("FilesPage listing", () => {
     fireEvent.change(screen.getByLabelText("Root"), { target: { value: "shared" } });
     const refusal = await screen.findByRole("alert");
     expect(refusal).toHaveTextContent(
-      "The machine could not read the files root. Refresh the list to try again."
+      "No shared folder is configured on this machine. Switch Root back to Workspace; to enable one, configure --files-shared-root in the device's launch arguments."
     );
-    // The device's own words are the line's title, not its sentence.
-    expect(refusal).toHaveAttribute("title", "the shared files root is not configured");
     expect(refusal).not.toHaveTextContent(/check that the machine is online/i);
+    expect(refusal).not.toHaveTextContent(/Refresh the list/i);
     expect(screen.queryByRole("button", { name: "notes.txt" })).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("New folder"), { target: { value: "drafts" } });
     expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
     expect(screen.getByLabelText("Upload a file")).toBeDisabled();
+    // The next step is a working control, not a dead-end "Refresh": one click restores Workspace.
+    const back = screen.getByRole("button", { name: "Switch to Workspace" });
+    fireEvent.click(back);
+    expect(await screen.findByRole("button", { name: "notes.txt" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Switch to Workspace" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("New folder"), { target: { value: "drafts" } });
+    expect(screen.getByRole("button", { name: "Create" })).toBeEnabled();
   });
 
   it("keeps the upload control labelled and focusable", async () => {
@@ -285,23 +293,36 @@ describe("FilesPage paging and listing refusals", () => {
     ]);
   });
 
-  it("names the page's listing limit instead of listing an enormous folder", async () => {
+  it("shows the first page under the listing bound, keeps the real total and leaves writes live", async () => {
     const calls: Record<string, unknown>[] = [];
     mocked.mockImplementation(async (_grant, name, args) => {
       if (name !== "files.list") throw new Error(`the test did not expect a ${name} call`);
       calls.push(args);
-      return listing([{ name: "a.txt", kind: "file", len: 1 }], 0, 6000, 1000);
+      return listing(
+        [
+          { name: "docs", kind: "directory", len: 0 },
+          { name: "a.txt", kind: "file", len: 1 }
+        ],
+        0,
+        6000,
+        1000
+      );
     });
 
     render(<FilesPage grant={GRANT} />);
 
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(
-      "This folder has 6000 entries, more than the page lists (5000). Use the terminal to browse it, or open a subfolder."
-    );
+    const banner = await screen.findByText(/^Showing the first 2 entries of 6000;/);
+    expect(banner).toHaveTextContent("use the terminal or open a subfolder for the rest.");
+    expect(banner).toHaveAttribute("data-lf-files-truncated", "true");
+    // The first page is kept, so a subfolder is actually reachable and the remaining controls are
+    // not disabled by a refusal that never happened. There is no error alert.
     expect(calls).toEqual([{ path: "", offset: 0 }]);
-    expect(screen.queryByRole("button", { name: "a.txt" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "docs/" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "a.txt" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("New folder"), { target: { value: "drafts" } });
+    expect(screen.getByRole("button", { name: "Create" })).toBeEnabled();
+    expect(screen.getByLabelText("Upload a file")).toBeEnabled();
   });
 
   it("does not blame the network when the machine refused the listing", async () => {
