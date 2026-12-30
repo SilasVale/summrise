@@ -1,7 +1,7 @@
-# Summrise — Master Design (v2.2.21, 2026-12-30)
+# Summrise — Master Design (v2.2.22, 2026-12-31)
 
 **One consolidated system design for the local-first AI-operations machine.** This document is the
-single design entry point for Summrise at the **v2.2.21 canary** (2026-12-30) and the design half of
+single design entry point for Summrise at the **v2.2.22 canary** (2026-12-31) and the design half of
 the final 12-file living documentation set. The older design, status, history, operations and pilot
 records were removed from the current tree under the 2026-12-30 operator decision; git history
 preserves them and the external evidence roots remain the evidence. This file is the map, the current contract summary and the design rationale in
@@ -11,31 +11,32 @@ one place.
 
 - **What it is.** A self-contained English design document structured after the **Hello Interview
   Delivery Framework**: 1 Requirements, 2 Core Entities, 3 API Design, 4 High-Level Design,
-  5 Deep Dives, 6 Capacity Estimation. It records the **current** design at the v2.2.21 snapshot,
+  5 Deep Dives, 6 Capacity Estimation. It records the **current** design at the v2.2.22 snapshot,
   with the decisions, trade-offs, failure modes and verification that matter.
 - **What it is not.** It is not a release record and not a new acceptance sign-off. Release truth is
   `docs/RELEASE.md` in the repository plus the release evidence root; the living docs carry the
-  2.2.21 current block and the release evidence is complete in
-  `/home/zss/lf-evidence/2.2.21-release/EVIDENCE.md`. The acceptance
+  2.2.22 current block and the release evidence is complete in
+  `/home/zss/lf-evidence/2.2.22-release/EVIDENCE.md`. The acceptance
   truth remains the **2026-12-20 signed record**
   (`/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`); the earlier dated addenda are
   in git history.
-- **Where the facts come from.** Repository `/home/zss/summrise-product` at tag `v2.2.21`
-  (`ce9f3d65eb1f469c64433140b3e7bf26ca901344`), the 2.2.21 local-tools evidence
-  `/home/zss/lf-evidence/2.2.21-local-tools/`, and the 2.2.21 release evidence
-  `/home/zss/lf-evidence/2.2.21-release/`. The snapshot inside the release evidence root is
-  **2026-12-30 ~11:46 CST**; the release evidence is complete in
-  `/home/zss/lf-evidence/2.2.21-release/EVIDENCE.md` (191 lines). The docs closeout was executed
-  afterwards: this document, the 2.2.21 living-doc blocks and the removal of the old doc tree.
-  Earlier dated design, status and acceptance-addendum records are cited only as historical
-  records in git history.
+- **Where the facts come from.** Repository `/home/zss/summrise-product` at tag `v2.2.22`
+  (`dce2eb11b2e5841602a598287ac8553e294a0b43`), the 2.2.22 release evidence
+  `/home/zss/lf-evidence/2.2.22-release/` (source/installer CI, artifact, candidate, finalize,
+  verify, hub, rollout, Files, D2, live verify, records/loops probe, rollback and R-3 logs/JSON).
+  The snapshot inside the release evidence root is **2026-12-31 +08**; the release evidence is
+  complete in `/home/zss/lf-evidence/2.2.22-release/EVIDENCE.md`. The docs closeout was executed
+  afterwards: this document and the 2.2.22 living-doc blocks. The 2.2.21 local-tools/release
+  evidence (`2.2.21-local-tools/`, `2.2.21-release/`) and the 2026-12-30 removal of the old doc
+  tree are historical; earlier dated design, status and acceptance-addendum records are cited
+  only as historical records in git history.
 - **Conventions.** Repository paths are relative to `/home/zss/summrise-product`; evidence paths are
   absolute. Line numbers are approximate for the snapshot. No token, key, password or secret is
   reproduced; restricted files in the evidence root are referenced only. UI labels appear in Chinese
   with an English gloss where useful.
 - **If two docs disagree.** This document states the resolved current fact and names the stale text;
   the full conflict list is in the companion `NOTES.md` in the evidence root. Where the operator's
-  v2.2.21 request and the repo docs differ on the current release, this document follows the
+  v2.2.22 request and the repo docs differ on the current release, this document follows the
   verified evidence root and says so explicitly.
 - **Suggested reading paths.** 15 minutes: *Current status*, *1 Requirements*, *2 Core Entities*,
   *4 High-Level Design*. Changing a contract: *3 API Design* plus the relevant *5 Deep Dive* and the
@@ -56,7 +57,7 @@ ASCII fallback is provided so they render in plain Markdown. Other frameworks (f
 views, C4 alone, or arc42) are not adopted as the master skeleton; their concerns are represented
 inside the six phases. Sequence diagrams show one task's request flow; entity diagrams live in
 Phase 2. No new component is invented by a diagram: every node maps to a named tree or binary in
-`docs/ARCHITECTURE.md` and the 2.2.21 evidence.
+`docs/ARCHITECTURE.md` and the 2.2.22 evidence.
 
 ## 11-step execution checklist
 
@@ -78,27 +79,28 @@ reader can audit coverage without changing the spine.
 | 10 | Reliability / security / observability | §1.5 (NFRs), §3.11 (closed error catalogue), §4.8 (trust boundaries), §5.4 (trust/attribution/policy), §5.6 (update/rollback), §4.7 and §5.2 (events/recovery) |
 | 11 | Trade-offs & wrap-up | §5 (trade-offs/failure modes), §6 (what is not specified), *Open gaps / known limits*, *How to verify / evidence map*, `NOTES.md` |
 
-## Current status at a glance (2026-12-30, v2.2.21, acceptance boundary)
+## Current status at a glance (2026-12-31, v2.2.22, acceptance boundary)
 
-**Snapshot: 2026-12-30 ~11:46 CST, plus the docs closeout.** The release evidence is complete in
-`/home/zss/lf-evidence/2.2.21-release/EVIDENCE.md` (191 lines): rollout, Files live, D2, live
-verify, both rollback drills, R-3 (target-authoritative merge), cleanup and probe-token revoke are
-recorded. The living docs are now the 2.2.21 set and the old doc tree is removed.
+**Snapshot: 2026-12-31 +08.** The release evidence is complete in
+`/home/zss/lf-evidence/2.2.22-release/EVIDENCE.md`: rollout, Files live, D2, live verify, the
+real-machine records/loops probe (save/verify/cleanup), both rollback drills, R-3
+(target-authoritative merge), cleanup and probe-token revoke are recorded. The living docs are the
+2.2.22 set; the 2.2.21 current block is in git history and 2.2.21 is the rollback target.
 
 | Area | State at the snapshot | Evidence |
 |---|---|---|
 | Product | Summrise local-first AI-operations machine: one local page (`http://127.0.0.1:<port>/`), local device runtime, AI clients through MCP, private hostless group. | `docs/PRODUCT.md`; `docs/ARCHITECTURE.md` |
-| Current release | **v2.2.21 canary** on 2.2.20: tag `v2.2.21`, source `ce9f3d65` (`ce9f3d65eb1f469c64433140b3e7bf26ca901344`), GitHub release `503276635`, published `2026-12-30T03:15:25Z`, prerelease, 22 assets, E2a internal-trust signed. | `release-published.json`; `release-meta-draft.json`; `PREP.md` |
-| What 2.2.21 changes | Files paging patch on 2.2.20: `files.list` with `offset` pages (`{entries, offset, total, next_offset}`), Files tab follows `next_offset` to a 5000-entry display bound, typed device refusals stop being reported as network errors, `root` and `offset` are in the `files.list` schema. **No protocol, topology, group-state, data-layout, token-format, or page-layout change**; page markers remain 44 keys / 41 required (table version 2.2.21). | `release-body-2.2.21.md`; `docs/MASTER-DESIGN.md §3.8`; `tools/release/page-markers.json` |
-| Release pipeline | Source CI `52559443813` success; installer CI `52650614246` success; candidate-check `CANDIDATE_OK` (22 assets, 8 roles, signatures verified, pointer untouched); mirror `/installers/releases/v2.2.21/canary/`; pointer `668fbe3ab89d23e0ef5e1052997ec75001f8860385e9f1a0652c914bfd10377f` (605 bytes; previous `8e3d70913d79897602b8848217e5826ef33ec8feab459de4ca81c7799e058d03`); `verify-release` **67 PASS / 0 FAIL, VERDICT=PASS**. | `candidate-check.log`; `finalize.log`; `verify-release.log`; `mirror-pointer-post.log` |
-| Hub and group | Hub switched to **2.2.21** `role: node` (health `2.2.21`); group `Local` **3/3** online as observed at the hub; oracle target moved `100.85.163.159:48477` → `59730`; backup `/var/backups/summrise-pre-2.2.21-20261230T031545Z`. | `hub-switch.log`; `hub-health-after.json`; `hub-fleet-after.json`; `hub-stage.log` |
-| Rollout and live checks | **9VH and 84T both on 2.2.21** (`ROLLOUT_OK`; previous 2.2.20). **D2 PASS** (9VH 18.66 s / 84T 26.84 s; 62 calls each); **Files live PASS** (9VH 247; 84T **1168** = 1129 files + 39 folders, 2 pages, Files tab rows=1168; diagnosed case was 1167 = 1129 + 38); **LIVE_VERIFY PASS** (hub 2.2.21 role node; hard contract; A1/A2/A3; group 3/3; policy `member_page_destructive=false`). **Rollback drills on both devices PASS** (`DEVICE_ROLLBACK_DRILL PASS`): 9VH 2.2.21→2.2.20→2.2.21, roll-forward 52.8 s; 84T 2.2.21→2.2.20→2.2.21, rollback POST transport error `0x80072EE2` (~39.8 s) while health confirmed 2.2.20, roll-forward 115.8 s. **R-3 rerun (target-authoritative merge): PASS** — DSH exit 0, task `task-fe209fc2c119e368-626b4c-7`, 19 calls, 0 refusals; standard fanout was partial (`rows=20 r3=19 task_rows=0 target=0 gaps=5 verdict=FAIL`) at the 1.5 s peer budget, while the direct 84T local-audit merge is `rows=20 r3=19 task_rows=18 target=18 gaps=0`, 14/14 checks PASS. **Cleanup/revoke complete:** 9VH cleared 4, tasks_after 0; 84T cleared 4 and preserved one unrelated real work task `task-fe209fc2c119e368-626b4c-6`; hub loopback cleared 6; probe token `release-probe-221` revoked (HTTP 200, file removed); cleanup receiver stopped; no MCP target call after cleanup. | `EVIDENCE.md`; `rollout.log`; `d2-browser-221.log`; `files-live-221.log`; `live-verify.log`; `device-rollback-221.log`; `r3-audit-direct.log`; `cleanup.log` |
-| Docs | The operator decision is a 12-file living set (`README.md`, `AGENTS.md`, `docs/README.md`, `docs/MASTER-DESIGN.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/RELEASE.md`, `docs/OPERATIONS.md`, `docs/CONNECT-MCP.md`, `docs/QUICKSTART.md`, `docs/PROTOCOL-REFERENCE.md`, `docs/PLUGINS.md`); the old `docs/design/`, `docs/history/`, `docs/operations/`, `docs/MAINTENANCE.md`, `docs/mcp-endpoint.md` and `docs/PILOT.md` were removed from the current tree in the 2.2.21 docs closeout (git history preserves them). The living docs carry the **2.2.21** current block; the 2.2.21 release `EVIDENCE.md` (191 lines) and the fix evidence in `2.2.21-local-tools/EVIDENCE.md` are complete. | `docs/README.md`; `docs/RELEASE.md`; `EVIDENCE.md`; `2.2.21-local-tools/EVIDENCE.md` |
+| Current release | **v2.2.22 canary** on 2.2.21: tag `v2.2.22`, source `dce2eb11` (`dce2eb11b2e5841602a598287ac8553e294a0b43`), GitHub release `504328424`, published `2026-12-30T18:14:54Z` (2026-12-31 +08), prerelease, 22 assets, E2a internal-trust signed. | `release-published.json`; `release-meta-draft.json`; `EVIDENCE.md` |
+| What 2.2.22 changes | Operation records (`records.*`: 7 AI core tools + operator-only `records.manage(purge)`; `<data>/records.jsonl`), repro loops (`loops.*`: 4 AI core tools; `<data>/loops.jsonl`), `task.begin` `related_records` (≤3) and `task.end({record})`, the third rail **操作档案** (`#records`, `#records/<id>`), and 24 page-audit truthfulness/Files/legacy fixes carried on 2.2.21. AI **49 core + 19 full = 68 advertised / 8 operator-only/internal / 76 registry**; page markers **48 keys / 45 required** (version 2.2.22; the 2.2.21 rollback table is 44/41). **No protocol, mesh-topology, group-state or token-format change**; `RelatedRecordsChips`/`SaveAsRecordForm` are optional and not mounted in `DHome`. | `release-body-2.2.22.md`; `docs/MASTER-DESIGN.md §2.1, §3.8, §4.3, §5.1`; `tools/release/page-markers.json` |
+| Release pipeline | Source CI `52801133410` (attempt 1, 5/5 jobs) success; installer CI `52805413873` success; candidate-check `CANDIDATE_OK` (22 assets, 8 roles, signatures verified, pointer untouched); mirror `/installers/releases/v2.2.22/canary/`; pointer `0bef945a2055a602afd8191ddaf2b4ac5c8a97046e064b7cce5707e8e3727297` (605 B; previous `668fbe3ab89d23e0ef5e1052997ec75001f8860385e9f1a0652c914bfd10377f`); `verify-release` **67 PASS / 0 FAIL, VERDICT=PASS**; installer artifact verified 22 files byte-for-byte (`ARTIFACT_VERIFIED ok=22 release_id=504328424`). | `candidate-check.log`; `finalize.log`; `artifact-verified.log`; `verify-release.log`; `advance-pointer.log` |
+| Hub and group | Hub switched to **2.2.22** `role: node` (health `2.2.22`); group `Local` **3/3** online as observed at the hub; oracle target moved `100.85.163.159:59730` → `100.85.163.159:34558`; backup `/var/backups/summrise-pre-2.2.22-20261230T181521Z`; drop-in `70-group-host-2.2.22.conf`; policy `member_page_destructive=false`. | `hub-switch.log`; `hub-health-after.json`; `hub-fleet-after.json`; `hub-stage.log` |
+| Rollout and live checks | **9VH and 84T both on 2.2.22** (`ROLLOUT_OK`; previous 2.2.21). **D2 PASS** (9VH 28.9 s / 84T 34.1 s; 79 calls each); **Files live PASS** (9VH 247; 84T **1170** = 1131 files + 39 folders, 2 pages, Files tab rows=1170); **LIVE_VERIFY PASS** (hub 2.2.22 role node; hard contract; A1/A2/A3; diagnostics; 9VH/84T page+C2, CP936, A4 denied; group 3/3; policy `member_page_destructive=false`). **Real-machine records/loops probe:** save + loop PASS on both; `RECORDS_PROBE_VERIFY PASS` after the restarts (record rev2, `last_loop_state=ok`, `loops_count=4`); `RECORDS_PROBE_CLEANUP PASS` (delete/restore/purge through the page operator txn); 4 bounded probe loop reports remain per device. **Rollback drills on both devices PASS** (`DEVICE_ROLLBACK_DRILL PASS`): 9VH 2.2.22→2.2.21→2.2.22, rollback 15.6 s / roll-forward 51.7 s, rollback POST transport error `0x80072EFE`; 84T same path, rollback 64.8 s / roll-forward 133.6 s, rollback POST transport error `0x80072EE2` (POST wall 37.5 s) while health confirmed 2.2.21; post-rollback page 44/41, post-roll-forward 45/45. **R-3 rerun (target-authoritative merge): PASS** — DSH exit 0, task `task-fe209fc2c119e368-a59ccd-9`, 20 calls, 0 refusals; standard fanout FAIL (`rows=21 r3=20 task_rows=0 target=0 gaps=5`), direct 84T local audit (200 rows, 263,508 B, 19 R-3 task rows) merge `rows=19 r3=19 task_rows=19 target=19 gaps=0`, 14/14 checks PASS. **Cleanup/revoke complete:** 9VH cleared 12, 84T cleared 64, `tasks_after=[]`, no real task cleared; hub loopback cleared 6; probe token `release-probe-222` revoked (HTTP 200, file removed); receiver stopped; no MCP target call after cleanup. Known caveat: `LeadCleanup222` registration may remain (`LeadCleanup216` unregister constant). | `EVIDENCE.md`; `rollout.log`; `d2-browser-222.log`; `files-live-222.log`; `live-verify.log`; `records-probe-*.log`; `device-rollback-222.log`; `r3-audit-direct.log`; `cleanup.log` |
+| Docs | The operator decision is a 12-file living set (`README.md`, `AGENTS.md`, `docs/README.md`, `docs/MASTER-DESIGN.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/RELEASE.md`, `docs/OPERATIONS.md`, `docs/CONNECT-MCP.md`, `docs/QUICKSTART.md`, `docs/PROTOCOL-REFERENCE.md`, `docs/PLUGINS.md`); the old `docs/design/`, `docs/history/`, `docs/operations/`, `docs/MAINTENANCE.md`, `docs/mcp-endpoint.md` and `docs/PILOT.md` were removed from the current tree in the 2.2.21 docs closeout (git history preserves them). The living docs carry the **2.2.22** current block; the 2.2.22 release `EVIDENCE.md` records the docs-closeout commit/CI (no hash claim here). | `docs/README.md`; `docs/RELEASE.md`; `EVIDENCE.md` |
 | Page | Rail **工作台 / 操作档案 / 设置**; 设置 tabs **AI 接入 / 更新 / 设备与群组 / 高级**; one-task task thread + read-only **`操作显示`** card + **`本机工具`** drawer; machine-local operation-record dashboard (`#records`, `#records/<id>`) with repro/loop history and Stop for a running loop; 2.2.14 desktop workbench only under **高级 → 旧版桌面视图（调试）**; no pause/approval/takeover/end control; `approval_ui=0`; bundle `dist/index.html` 11,427.53 kB. | `docs/MASTER-DESIGN.md §4.3, §5.1`; `device/console-page/web/dist/index.html` |
 | AI doors and contract | `POST /mcp` (install token) and `POST /mcp/all` (fleet token); hard contract enforced: `X-Summrise-Client-Id` + `X-Summrise-Client-Name` on every `tools/call` and a running task for non-ambient work (`client_identity_required` / `task_required`); AI surface **49 core + 19 full = 68 advertised + 8 operator-only/internal** (76-tool registry). | `docs/CONNECT-MCP.md`; `docs/MASTER-DESIGN.md §3.2–3.4`; `device/device/src/operator/access.rs` |
-| Trust | **E2a internal-trust Authenticode only** (root SHA-256 `6b67429e20201ba7a214cde0497c001898d3afc2d31084ad8331993d745adc40`; 7 payload files + Setup signed/verified in installer CI; root installed on 9VH/84T). **Not public trust**; E2b is OWNER/open; SmartScreen may still warn on machines without the root. | `docs/MASTER-DESIGN.md §5.6`; `release-body-2.2.21.md` |
-| Acceptance | **Accepted canary, PARTIAL / WAIVED**, signed 2026-12-20; not a full `R-1`..`R-6` PASS. `R-3` NOT RUN on 2026-12-20; later R-3 reruns (2.2.18/2.2.19/2.2.20) are recorded separately and do not convert that row. `R-1` visual/serial, `R-5` scale, `S5.2` pilot and `B4` external pilot remain waived/pending; E2b public trust, E1 landing deploy, E3 macOS and E4 cadence remain OWNER/open. The 2.2.21 release is not a new sign-off. | `docs/RELEASE.md`; `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md` |
-| Remaining work | **None for the 2.2.21 release/closeout.** The 2.2.21 docs closeout placed `docs/MASTER-DESIGN.md`, updated the 12 living docs, removed the old doc tree (git history keeps it) and ran the gates; the docs commit/CI are recorded in `/home/zss/lf-evidence/2.2.21-release/EVIDENCE.md`. All release checks — rollout, D2, 84T Files live proof, live verify, both rollback drills, R-3 target-authoritative merge, cleanup and probe-token revoke — are recorded there. Open OWNER items remain as listed under Acceptance. | `EVIDENCE.md`; `2.2.21-local-tools/EVIDENCE.md` |
+| Trust | **E2a internal-trust Authenticode only** (root SHA-256 `6b67429e20201ba7a214cde0497c001898d3afc2d31084ad8331993d745adc40`; 7 payload files + Setup signed/verified in installer CI; root installed on 9VH/84T). **Not public trust**; E2b is OWNER/open; SmartScreen may still warn on machines without the root. | `docs/MASTER-DESIGN.md §5.6`; `release-body-2.2.22.md` |
+| Acceptance | **Accepted canary, PARTIAL / WAIVED**, signed 2026-12-20; not a full `R-1`..`R-6` PASS. `R-3` NOT RUN on 2026-12-20; later R-3 reruns (2.2.18/2.2.19/2.2.20/2.2.21/2.2.22) are recorded separately and do not convert that row. `R-1` visual/serial, `R-5` scale, `S5.2` pilot and `B4` external pilot remain waived/pending; E2b public trust, E1 landing deploy, E3 macOS and E4 cadence remain OWNER/open. The 2.2.22 release is not a new sign-off. | `docs/RELEASE.md`; `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md` |
+| Remaining work | **None for the 2.2.22 release**; the docs-closeout commit/CI is recorded in `EVIDENCE.md`. The 2.2.22 docs closeout updated the 12 living docs to 2.2.22 and ran the gates; the 2.2.21 closeout removed the old doc tree (git history keeps it). All release checks — rollout, Files live, D2, live verify, real-machine records/loops probe, both rollback drills, R-3 target-authoritative merge, cleanup and probe-token revoke — are recorded in `/home/zss/lf-evidence/2.2.22-release/EVIDENCE.md`. Open OWNER items remain as listed under Acceptance. | `EVIDENCE.md` |
 
 **Reading the acceptance boundary correctly.** "Accepted canary" means the operator accepted the
 agent-built canary with explicit waivers, not that the full acceptance matrix passed. The verified
@@ -144,11 +146,13 @@ read it in **git history** and treat it as a dated snapshot, not current instruc
 signed acceptance report and all other release evidence remain outside the repo under
 `/mnt/build/...` and `/home/zss/lf-evidence/...`.
 
-**Current-truth note.** The 2.2.21 docs closeout updated the repository's living docs to the
-2.2.21 current block, removed the old doc set and corrected the stale body paragraphs noted in
-§3.12 (the `PRODUCT.md`/`ARCHITECTURE.md` stale bodies and the R-6 wording). The remaining
-page-copy items (the `DMachinePages.tsx` default-ask footnote and the landing hero preview) are
-outside the docs closeout and are listed under Open gaps.
+**Current-truth note.** The 2.2.22 docs closeout updated the repository's living docs to the
+2.2.22 current block (operation records, repro loops, the third rail **操作档案**, 49/19/8 tool
+split, 48/45 page markers); the 2.2.21 current block is in git history. The 2026-12-30 removal of
+the old doc set and the stale-body corrections noted in §3.12 (`PRODUCT.md`/`ARCHITECTURE.md`,
+R-6 wording) were completed in the 2.2.21 closeout. The remaining page-copy items (the
+`DMachinePages.tsx` stale "core 38" tool-count copy and the landing hero preview) are outside the
+docs closeout and are listed under Open gaps.
 
 ---
 
@@ -194,7 +198,7 @@ NAT; the operator may be away from the machine. The group runs on the operator's
 
 ## 1.3 Functional requirements
 
-Statuses: `CURRENT` = shipped and live-proven in the 2.2.21 snapshot; `HISTORICAL` = kept as a
+Statuses: `CURRENT` = shipped and live-proven in the 2.2.22 snapshot; `HISTORICAL` = kept as a
 record. Evidence is the current doc or code path; the tests are mapped in *How to verify*.
 
 | ID | Requirement | State | Where it lives / evidence |
@@ -204,10 +208,10 @@ record. Evidence is the current doc or code path; the tests are mapped in *How t
 | FR-3 | **AI doors and access.** Local `/mcp` (install token) and group `/mcp/all` (fleet token) with MCP 2025-06-18; one-button **连接 AI** access (connection code + QR, merged connected list, `断开`); manual MCP and 30-minute read-only under **高级选项**; policy/epoch change requires re-issue. | CURRENT | `device/device/src/http/mcp` / `entry`; `docs/CONNECT-MCP.md`; `docs/MASTER-DESIGN.md §3.2–3.4, §4.3` |
 | FR-4 | **Task API and hard contract.** `task.begin/update/end/status/list`; required identity headers and a running Task for non-ambient AI work; optional plan; holder ownership; no ad-hoc auto task on AI doors; exec-friendly errors; reconnect recovery via `task.list`/`task.status`. | CURRENT | `device/core/src/task.rs`; `device/device/src/mcp`; `docs/MASTER-DESIGN.md §3.2–3.3`; `docs/CONNECT-MCP.md` |
 | FR-5 | **Capabilities and tool surface.** Built-in registry in 17 groups; AI **49 core + 19 full = 68 advertised**; 8 operator-only/internal never advertised and refused on AI doors (76 registry); plugins appear behind the same doors; AI-only answer shaping; operator-only plugin install. | CURRENT | `device/device/src/operator/access.rs`; `device/core/src/capabilities/`; `docs/CONNECT-MCP.md:257-373` |
-| FR-6 | **Files and large folders.** `files.list` 1000/page; `offset` paging envelope; Files tab follows `next_offset` to 5000 entries then names the count and points to terminal/subfolder; device refusals are not reported as network failures; `files.read`/write caps. | CURRENT | `device/device/src/capabilities/files*`; `device/console-page/web/src/FilesPage.tsx`; `docs/MASTER-DESIGN.md §3.8`; `/home/zss/lf-evidence/2.2.21-local-tools/EVIDENCE.md`; `files-live-221.log` |
+| FR-6 | **Files and large folders.** `files.list` 1000/page; `offset` paging envelope; Files tab follows `next_offset` to 5000 entries then names the count and points to terminal/subfolder; device refusals are not reported as network failures; `files.read`/write caps. | CURRENT | `device/device/src/capabilities/files*`; `device/console-page/web/src/FilesPage.tsx`; `docs/MASTER-DESIGN.md §3.8`; `/home/zss/lf-evidence/2.2.22-release/`; `files-live-222.log` |
 | FR-7 | **Live state and events.** One `/events` SSE per page (`?approval_ui=0`); replay tail marked `replay:true`; task/call/operator/observation events; page presence from active connections; no polling/heartbeat; bounded reads only on boot/reconnect/after unknown; disconnect shown immediately. | CURRENT | `device/device/src/http/events_local.rs`; `device/console-page/web/src/liveActivity.ts`; `localFeed.ts`; `docs/MASTER-DESIGN.md §3.5, §5.2` |
 | FR-8 | **Truthful errors and next steps.** Stable codes; device sentences vs transport sentences; no misleading "check online" for a typed device refusal; activity rows show plain-language refusal labels, not raw codes; approval honesty (`approval_unavailable`); 404 handling does not resurrect ghosts. | CURRENT | `FilesPage.tsx`; `docs/MASTER-DESIGN.md §3.11, §5.1`; `docs/CONNECT-MCP.md` |
-| FR-9 | **Device update, restart, rollback.** **更新** owns check, restart (confirmed, via `host.restart`), and restore previous; same-version / no-previous honest states; launcher verifies signed release and performs the handoff; data/ACL/keys preserved; rollback handshake and dedup. | CURRENT | `device/device/src/http/update_ops.rs`; `DUpdateRollback.tsx`; `docs/RELEASE.md`; `/home/zss/lf-evidence/2.2.21-release/` |
+| FR-9 | **Device update, restart, rollback.** **更新** owns check, restart (confirmed, via `host.restart`), and restore previous; same-version / no-previous honest states; launcher verifies signed release and performs the handoff; data/ACL/keys preserved; rollback handshake and dedup. | CURRENT | `device/device/src/http/update_ops.rs`; `DUpdateRollback.tsx`; `docs/RELEASE.md`; `/home/zss/lf-evidence/2.2.22-release/` |
 | FR-10 | **Private hostless group.** Create with offline recovery-anchor public key; join by invite; signed group state; admin co-sign/quorum; anchor recovery; direct one-hop calls; fleet tokens verified at target; group audit fanout; remote read-only observation; `member_page_destructive=false` default. | CURRENT | `device/device/src/group/**`; `docs/MASTER-DESIGN.md §4.5, §5.5`; `docs/ARCHITECTURE.md` |
 | FR-11 | **Audit and activity.** Local audit on each call; group rows audit at caller and target; client identity + `task_id`/`run_id`/`session_id`/`txn_id`; plain-language refusals; group Activity fanout partial/read-only; admin/token lifecycle events not in the feed; local-only history stays local. | CURRENT | `device/device/src/http/audit_query.rs`; `docs/ARCHITECTURE.md:225-234`; `docs/CONNECT-MCP.md:662-680` |
 | FR-12 | **Localization and responsive shell.** First-visit language follows the browser (`zh` → 中文, else English), manual 中/EN persists; Chinese chrome with technical nouns preserved; narrow/390 layouts; keyboard/Esc/focus; reduced motion. | CURRENT | `device/console-page/web/src/local/locale.ts`; `local.css`; `docs/MASTER-DESIGN.md §5.1`; `gate:local` 9 legs |
@@ -233,7 +237,7 @@ the page and its tests are held to.
 | **Foolproof operation** | One primary action and one accent; zero-input **连接 AI**; connect code shown/copied once; destructive actions (restart, leave, remove) require explicit confirmation; no hidden dependency on the operator having read `docs/CONNECT-MCP.md`; rules are enforced server-side and errors tell the client what to do. | `docs/PRODUCT.md` (design rules); `docs/MASTER-DESIGN.md §3.8, §4.3`; `docs/CONNECT-MCP.md` |
 | **Fast information acquisition** | The running task's `操作显示` card shows the current action, plan step, honest state badge, and the current step's real frame (an earlier call's frame is labelled `上一步`); a step without a live view says so instead of pretending the old frame is current; the topbar carries the machine and status; the recent-tasks list shows all tasks; activity rows are quiet (no bookkeeping `task.*`, no repeated `runs.exec` args); the thread uses up to 1080px and the first screen is at most four blocks at 1200×800. | `docs/MASTER-DESIGN.md §4.3, §5.1`; `DHome.tsx`; `DLiveDisplay.tsx`; `docs/PRODUCT.md` |
 | **Truthful specific errors with a next step** | An error names what failed and the next action. Device refusals keep the machine's sentence (in the `title`), oversized folders name the count and point to the terminal/subfolder, and only transport failures say the machine may be offline. Activity maps known refusals to plain Chinese; unknown codes show `已拒绝` / `失败`. | `device/console-page/web/src/FilesPage.tsx`; `docs/MASTER-DESIGN.md §3.8, §3.11, §5.1`; `docs/CONNECT-MCP.md` |
-| **No misleading generic "check that the machine is online"** | The old generic sentence (`无法读取文件根目录。请刷新列表，或检查机器是否在线。`) is now only for transport failures. A typed device refusal says the machine could not read the root/folder and keeps the device's own sentence as the detail; an over-5000 folder is a named, actionable message. | `FilesPage.tsx:230-250`; `/home/zss/lf-evidence/2.2.21-local-tools/EVIDENCE.md` |
+| **No misleading generic "check that the machine is online"** | The old generic sentence (`无法读取文件根目录。请刷新列表，或检查机器是否在线。`) is now only for transport failures. A typed device refusal says the machine could not read the root/folder and keeps the device's own sentence as the detail; an over-5000 folder is a named, actionable message. | `FilesPage.tsx:230-250`; `/home/zss/lf-evidence/2.2.22-release/`; 2.2.21 `2.2.21-local-tools/EVIDENCE.md` historical |
 | **No human-control on the page** | No pause/resume, approve/reject, takeover/handback, end/cancel/retry control on the workbench or group pages. `approval_ui=0` on the page's `/events` connection; an Ask fails fast `approval_unavailable` instead of parking. Break-glass is outside the page: tray/menu, `scripts/operator-stop`, local operator API. This is an operator decision (A1/A2), not an omission. | `docs/PRODUCT.md`; `docs/MASTER-DESIGN.md §4.3, §5.1`; `device/device/src/http/events_local.rs`; `liveActivity.ts` |
 | **Read-only observation** | `操作显示` and its `放大` dialog are read-only; browser/terminal frames have no editable cursor/input; no CUA; `observe` has no input/write/close route; group pages observe remote Tasks read-only. | `docs/MASTER-DESIGN.md §3.5, §4.3, §5.1` |
 | **Chinese / English** | First visit follows the browser (`zh` → 中文, else English; a stored manual 中/EN wins). Chinese chrome keeps technical nouns (`Terminal`, `Files`, `Runs`, tool names, paths, commands, IDs). The `本机工具` drawer is Chinese in 中文 and English in English; English default stays byte-identical. | `docs/MASTER-DESIGN.md §5.1`; `localAiCopy.ts`; `locale.ts` |
@@ -242,7 +246,7 @@ the page and its tests are held to.
 | **Windows target** | Windows lifecycle suite on `windows-latest`; Electron shell, native titlebar/tray, NSIS Setup, signed `.exe`s, Windows code-page decoding for runs. Linux hosts the hub node/broker/relay; macOS is a provisional smoke only. | `.github/workflows/ci.yml`; `device/desktop-electron/`; `device/console-page/`; `docs/OPERATIONS.md` |
 | **3-machine group** | The canary `Local` group is 3/3: vm2 hub node (`role: node`) and 9VH/84T; a group is a set of machines sharing one signed state, not a host/port. Product cap is 16 members. | `hub-fleet-after.json`; `docs/ARCHITECTURE.md`; `docs/MASTER-DESIGN.md §4.5` |
 | **Low-friction onboarding** | One card with three choices: `仅使用本机（推荐）` / `创建群组` / `加入群组`. Create explains the offline 64-hex anchor key and the `summrise-device hostless-genesis anchor-keygen` command; join takes the invite link/code. One-button **连接 AI** asks no name/scope/lifetime/profile/endpoint/token type. | `DOnboarding.tsx`; `DInviteAccess.tsx`; `docs/MASTER-DESIGN.md §4.3, §5.1` |
-| **Large folders** | 84T's workspace root had 1167 entries at diagnosis (1129 files + 38 dirs; live 2.2.21 check: 1168 = 1129 files + 39 folders), over the device's 1000-entry listing page. The Files tab now pages through `next_offset`; up to 5000 entries display; past that it names the real count and points to terminal/subfolder. | `/home/zss/lf-evidence/2.2.21-local-tools/EVIDENCE.md`; `files-live-221.log`; `FilesPage.tsx` |
+| **Large folders** | 84T's workspace root had 1167 entries at diagnosis (1129 files + 38 dirs; live 2.2.22 check: 1170 = 1131 files + 39 folders), over the device's 1000-entry listing page. The Files tab pages through `next_offset`; up to 5000 entries display; past that it names the real count and points to terminal/subfolder. | `/home/zss/lf-evidence/2.2.22-release/`; `files-live-222.log`; `FilesPage.tsx` |
 
 **The UX tension and its resolution.** The operator wants both "I can stop the AI" and "the page has
 no human-control". The resolution is: the page shows state honestly and never offers a control that
@@ -257,7 +261,7 @@ The page explicitly states this posture (`docs/MASTER-DESIGN.md §4.3, §5.1`).
 | ID | Requirement | Current design | Verification |
 |---|---|---|---|
 | NFR-1 | **Security and trust.** Standing tokens are not per-call approval; the target verifies every call; approval/pause/takeover/handback/end are local-page only; AI cannot self-approve/self-resume/reclaim/edit policy; client identity is attribution, never authorization; group membership/epoch checked at the target; policy fence revokes fleet tokens. | Hard contract + target verification + page gate + signed fence state; E2a internal signing; plugin/unsandboxed warning; fresh browser profile per launch. | Hard-contract tests; live A7 / R-3; `A1/A2/A3`; group tests; `check-no-console`; security review open. |
-| NFR-2 | **Reliability and offline-first.** Local page, tasks, tools and terminal work with no group/network; a broker/relay outage stops new rendezvous, not local work; a partition keeps last merged state; no automatic retry of non-idempotent calls; lease/queue caps have explicit refusals; update is verified and rollback-able. | Local listener; local state; boot-scoped tasks; explicit errors (`target_unreachable`, `Retry-After`, `timeout`, `Busy`); launcher handoff; data/ACL preservation. | Partition/rejoin notes; group tests; rollback drills (2.2.21 recorded; 2.2.20 historical); `gate:local` offline/home legs. |
+| NFR-2 | **Reliability and offline-first.** Local page, tasks, tools and terminal work with no group/network; a broker/relay outage stops new rendezvous, not local work; a partition keeps last merged state; no automatic retry of non-idempotent calls; lease/queue caps have explicit refusals; update is verified and rollback-able. | Local listener; local state; boot-scoped tasks; explicit errors (`target_unreachable`, `Retry-After`, `timeout`, `Busy`); launcher handoff; data/ACL preservation. | Partition/rejoin notes; group tests; rollback drills (2.2.22 recorded; 2.2.21/2.2.20 historical); `gate:local` offline/home legs. |
 | NFR-3 | **Performance and latency.** Live updates are pushed, not polled; observation is coalesced ≤2 fps and bounded; deadlines are classed (30/60/630 s gateway); the page takes bounded reads only on boot/reconnect; UI motion 120–180 ms and reduced-motion complete. | `/events` + SSE; `observe.follow`; `CallControl`; deadline hierarchy; `bounded reads`; design rules. | Event tests; observation caps; `gate:local` states; live verify. |
 | NFR-4 | **Capacity and bounded resources.** Every list/stream/queue is capped; a full queue/limit is an explicit `Busy`/limit error, not unbounded growth; task capacity and idle eviction are explicit; group caps bound all-to-all fan-out. | See Phase 6 for every cap. | Unit tests, cap checks, R-5 (waived), 16-member fan-out not proven (open). |
 | NFR-5 | **Accessibility.** Keyboard-first: skip link, focus visible, Esc closes sheets/dialogs and restores focus, one `aria-current="page"`, tablist for window tabs, WCAG AA token contract, no horizontal overflow at 390, reduced motion. | Design rules 7–8, token test, `gate:local` 9 legs. | `cargo test -p summrise-console-page`; page tests; independent a11y audit evidence; R-1/R-6 waivers remain. |
@@ -265,7 +269,7 @@ The page explicitly states this posture (`docs/MASTER-DESIGN.md §4.3, §5.1`).
 | NFR-7 | **Maintainability and release integrity.** One-writer rules (only serving app writes state; only launcher writes app binary); signed release documents; sidecars; page markers; freshness checks; static gates; docs truth discipline; no stale current blocks. | Cargo workspace; `summrise-launch`; release 8-role/22-asset bundle; `page-markers.json`; `scripts/check.sh`; `build-web.sh --check`. | CI; release pipeline; this master's doc index. |
 | NFR-8 | **Observability and auditability.** Every call audits; local and group scope; client/task/session/txn attribution; activity is partial but honest; no per-frame audit; task/session live state is boot-scoped and audit is durable. | Audit DB + journal; group audit fanout; events. | Audit tests; R-3; live verify. |
 | NFR-9 | **Compatibility and evolution.** Contract-first; token tools are a snapshot; older tokens keep working; no `txn` aliases; hostless state namespace separate from 2.2.0; legacy components retained until retirement gates; one-way hostless migration. | Token snapshots; `AI_*_TOOLS`; `group-hostless/v1`; legacy retirement inventory; migration runbook. | Token-scope tests; group tests; retirement gates. |
-| NFR-10 | **Trust honesty.** E2a is internal trust only; no public-trust claim; no "signed" claim without the qualifier; no claim of rollout/acceptance success without evidence. | Release notes and docs qualifiers; this document's labels. | `docs/RELEASE.md`; `docs/MASTER-DESIGN.md §5.6`; `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; 2.2.21 release evidence. |
+| NFR-10 | **Trust honesty.** E2a is internal trust only; no public-trust claim; no "signed" claim without the qualifier; no claim of rollout/acceptance success without evidence. | Release notes and docs qualifiers; this document's labels. | `docs/RELEASE.md`; `docs/MASTER-DESIGN.md §5.6`; `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; 2.2.22 release evidence. |
 
 ## 1.6 MoSCoW and explicit non-goals
 
@@ -322,27 +326,29 @@ or names what will not be built instead.
   sandbox; no auto-update/remote install.
 - **No `txn` as a client concept.** `txn` is internal legacy machinery; never advertised to AI or
   shown on the page; no aliases into Tasks; no old-client compatibility.
-- **No protocol/topology/group-state/data-layout/token-format/page-layout change in 2.2.21.** The
-  release is a Files paging patch. The 2.2.21 work does not introduce a new MCP protocol, host role,
-  group state, data layout, token format or page layout.
+- **No protocol/mesh-topology/group-state/token-format change in 2.2.22.** The release adds
+  device-local operation records and repro loops and the **操作档案** rail, with page-truthfulness
+  fixes. It does not introduce a new MCP protocol, host role, group state or token format; the new
+  `<data>/records.jsonl` and `<data>/loops.jsonl` are per-device additions and page markers move
+  to 48 keys / 45 required (table version 2.2.22).
 - **No local-only page that reads the group to draw itself.** Local work and page rendering must
   not depend on group reads; a failed group read is a named error, never a blocking skeleton.
 - **No hidden `162` or other unestablished target.** Numbers used in design are the ones in Phase 6;
   anything not established there (for example a sustained-request target or a long-run memory
   budget) is "not specified" and must not be inferred from caps.
 
-### 1.6.1 Acceptance boundary (2026-12-20 record, unchanged at 2.2.21)
+### 1.6.1 Acceptance boundary (2026-12-20 record, unchanged at 2.2.22)
 
 - **Verdict:** **accepted as canary, PARTIAL / WAIVED** (operator sign-off 19:20 CST, 2026-12-20) —
   not "R-1..R-6 all PASS". Proven rows are PASS; rows that could not be fully run are explicitly
   PARTIAL / WAIVED / NOT RUN with the operator's dated decisions
   (`/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`).
-- **Signed `R-3` row:** **NOT RUN** on 2026-12-20. R-3 reruns for 2.2.18, 2.2.19 and 2.2.20 are
-  recorded in the corresponding 2.2.18–2.2.20 release evidence roots; they do not convert the
-  signed row. The 2.2.21 rerun is recorded in `EVIDENCE.md`: the standard fanout was partial
-  (`rows=20 r3=19 task_rows=0 target=0 gaps=5 verdict=FAIL`; missed 84T target rows at the 1.5 s
-  peer budget) and the target-authoritative merge from 84T's local audit is `rows=20 r3=19
-  task_rows=18 target=18 gaps=0`, 14/14 checks PASS. The signed row is unchanged.
+- **Signed `R-3` row:** **NOT RUN** on 2026-12-20. R-3 reruns for 2.2.18, 2.2.19, 2.2.20 and 2.2.21
+  are recorded in the corresponding release evidence roots; they do not convert the signed row.
+  The 2.2.22 rerun is recorded in `EVIDENCE.md`: the standard fanout was partial
+  (`rows=21 r3=20 task_rows=0 target=0 gaps=5`, FAIL; missed 84T target rows at the 1.5 s peer
+  budget) and the target-authoritative merge from 84T's 200-row local audit is `rows=19 r3=19
+  task_rows=19 target=19 gaps=0`, 14/14 checks PASS. The signed row is unchanged.
 - **Waived/pending evidence rows:** `R-1` visual/serial; `R-5` scale/cold/load (including a 16-member
   real fan-out, pure-cold and approval/observation load); `S5.2` pilot; `B4` external pilot.
 - **OWNER items, not claimed done:** E2b public trust, E1 landing deploy, E3 macOS, E4 cadence.
@@ -354,11 +360,12 @@ or names what will not be built instead.
   end control and no CUA; the local page only, no login/cookie/operator token/public console; AI
   doors require client identity headers and a running task for non-ambient work; hostless group
   state/fence; policy fence revokes fleet tokens; E2a internal trust only.
-- **What 2.2.21 changes about acceptance:** nothing. It is a patch release on 2.2.20; it is not a new
-  sign-off and does not convert any row. Its own live evidence (rollout on both devices, D2, live
-  verify, both rollback drills, 84T Files proof, R-3 target-authoritative merge, cleanup and
-  probe-token revoke) is recorded in `/home/zss/lf-evidence/2.2.21-release/EVIDENCE.md`; the
-  2.2.21 docs closeout followed as this document and the 12 living docs.
+- **What 2.2.22 changes about acceptance:** nothing. It is a feature canary on 2.2.21; it is not a
+  new sign-off and does not convert any row. Its own live evidence (rollout on both devices, Files
+  live, D2, live verify, real-machine records/loops probe, both rollback drills, R-3
+  target-authoritative merge, cleanup and probe-token revoke) is recorded in
+  `/home/zss/lf-evidence/2.2.22-release/EVIDENCE.md`; the 2.2.22 docs closeout followed as this
+  document and the 12 living docs.
 
 ---
 
@@ -397,7 +404,7 @@ A group is **not** a sixth noun: it is a set of machines sharing one signed grou
 
 **A group is not an entity above the machine.** It has no host service, port or address; group state
 is replicated. The `Local` canary group is 3/3 (vm2 `a2175256…` as hub node, 9VH `4c718d6e…`, 84T
-`fe209fc2…`; short prefixes as observed in the 2.2.21 evidence). The 16-member cap is the product
+`fe209fc2…`; short prefixes as observed in the 2.2.22 evidence). The 16-member cap is the product
 limit, not a claim that 16 machines have been exercised (R-5 scale is waived).
 
 ## 2.2 Entity relationships
@@ -1066,14 +1073,14 @@ is root compromise.
 
 `files.list` lists a directory under a declared root, sorted by name. The **old contract is
 unchanged**: without `offset`, the answer is a plain array of at most **1000** entries, and a
-directory over 1000 is a typed refusal (never a silent prefix). **2.2.21 adds** an optional
+directory over 1000 is a typed refusal (never a silent prefix). **2.2.21 added** an optional
 zero-based `offset` (minimum 0) and the paged envelope:
 
 ```json
 // Request (paged)
 { "name": "files.list", "arguments": { "path": "", "offset": 0 } }
 
-// Response (2.2.21, offset present)
+// Response (2.2.21+, offset present)
 {
   "entries": [
     { "name": "docs", "kind": "dir" },
@@ -1136,13 +1143,13 @@ files + 38 directories**, above the device's `MAX_LIST_ENTRIES = 1000`. Before 2
 showed the generic "could not read / check online" sentence, with the real device refusal only in
 the `title`, so a large folder looked like an offline machine. After 2.2.21, the tab reads page 0
 (1000 entries, `total`, `next_offset=1000`) and the last page, and lists the root. **Live proof on
-2.2.21 (pass):** `files-live-221.log` reports on 84T `files.list total=1168 collected=1168 pages=2
-ok=True` and `Files tab: rows=1168 summary='1168 entries: 39 folders, 1129 files.' alert=None
-ok=True`; 9VH is `total=247 collected=247 pages=1`, `rows=247`, `summary='247 entries: 11 folders,
-236 files.'`, no alert. The diagnosed 1167 case became **1168 = 1129 files + 39 folders** at the
-11:22 live check; the one-folder delta is unexplained (the workspace changed) and is listed in
-`NOTES.md`. The paging path is the same for 1167 and 1168 (page 0 + remainder, well under the
-5000-entry page bound), so the live run proves the fix; it does not reproduce the exact 1167 count.
+2.2.22 (current, pass):** `files-live-222.log` reports on 84T `files.list total=1170`, 2 pages,
+Files tab rows=1170, summary `1170 entries: 39 folders, 1131 files.`, no alert; 9VH `total=247`,
+1 page, rows=247, summary `247 entries: 11 folders, 236 files.`; the shared root is not configured
+and shows the typed missing refusal. The 2.2.21 live check (historical) observed 84T `total=1168`
+(1129 files + 39 folders; `files-live-221.log`); the diagnosed 1167 case became 1168 then 1170 as
+the workspace changed (NOTES.md). The paging path is the same (page 0 + remainder, well under the
+5000-entry page bound), so the live runs prove the fix.
 
 ### 3.8.2 `files.read`, `files.write`, `files.mkdir`
 
@@ -1248,40 +1255,45 @@ The release shape is the **8-role / 22-asset** staged bundle:
 
 - **8 roles:** `launch`, `device`, `helper`, `desktop`, `setup`, `hub`, `broker`, `relay`.
 - **22 assets:** 8 role artifacts + `inventory.json` + `release-<version>-<channel>.json` + 10
-  per-role/document sidecars + `READY` + `SHA256SUMS`. (The exact 2.2.21 list is in
-  `/home/zss/lf-evidence/2.2.21-release/artifact-verified.json`.)
-- **Mirror layout:** `/installers/releases/<version>/canary/` (e.g. 2.2.21: 22 files).
+  per-role/document sidecars + `READY` + `SHA256SUMS`. (The exact 2.2.22 list is in
+  `/home/zss/lf-evidence/2.2.22-release/artifact-verified.json`.)
+- **Mirror layout:** `/installers/releases/<version>/canary/` (e.g. 2.2.22: 22 files).
 - **Pointer:** `https://console.saisi.online/installers/release-canary.json` — 605 bytes; its
-  SHA-256 is the pointer SHA (2.2.21: `668fbe3ab89d23e0ef5e1052997ec75001f8860385e9f1a0652c914bfd10377f`;
-  previous/rollback 2.2.20: `8e3d70913d79897602b8848217e5826ef33ec8feab459de4ca81c7799e058d03`).
+  SHA-256 is the pointer SHA (2.2.22: `0bef945a2055a602afd8191ddaf2b4ac5c8a97046e064b7cce5707e8e3727297`;
+  previous/rollback 2.2.21: `668fbe3ab89d23e0ef5e1052997ec75001f8860385e9f1a0652c914bfd10377f`).
   The pointer names the release document and the rollback/previous release.
-- **Release document:** `release-2.2.21-canary.json` (605 bytes; internally signed with the
+- **Release document:** `release-2.2.22-canary.json` (605 bytes; internally signed with the
   release key) names the device asset and SHA; `inventory.json` lists the role names/sidecars;
   `SHA256SUMS` covers the leaves and `READY` is its SHA-256; 10 sidecars cover the 8 roles plus
-  inventory and the release doc. `SummriseSetup-2.2.21-canary.exe` and the Windows payload carry
+  inventory and the release doc. `SummriseSetup-2.2.22-canary.exe` and the Windows payload carry
   E2a internal-trust Authenticode; the root is committed in `device/installer/signing/`.
 - **Pipeline:** source CI (five jobs) → installer CI (build + E2a sign/verify) → draft GitHub
   release with 22 assets → `candidate-check` (asset set, no console/shell, canonical sidecars,
   SHA256SUMS, inventory, release doc, 10 sidecar signatures, release-document signatures, pointer
   untouched) → publish → install mirror → advance pointer → `verify-release` (mirror/pointer/
-  rollback/git tag checks) → hub switch → device rollout → live verify/D2/R-3/rollback/cleanup →
-  docs closeout. The full runbook for 2.2.21 is
-  `/home/zss/lf-evidence/2.2.21-release/RELEASE-RUNBOOK-2.2.21.md`.
+  rollback/git tag checks) → hub switch → device rollout → live verify/D2/records-loops probe/R-3/
+  rollback/cleanup → docs closeout. The full runbook for 2.2.22 is
+  `/home/zss/lf-evidence/2.2.22-release/RELEASE-RUNBOOK-2.2.22.md`.
 
-**2.2.21 observed state:** source CI `52559443813` success; installer CI `52650614246` success;
-candidate `CANDIDATE_OK`; release published (`503276635`, 22 assets); mirror installed 22 files;
-pointer advanced to 2.2.21 (previous 2.2.20); `verify-release` 67 PASS / 0 FAIL; hub switched to
-2.2.21 `role: node`; group `Local` 3/3 at the hub; **9VH and 84T both `ROLLOUT_OK` on 2.2.21**
-(previous 2.2.20); **D2 PASS**, **Files live PASS** (84T 1168, 2 pages), **LIVE_VERIFY PASS**, and
-**rollback/roll-forward drills PASS on 9VH and 84T**. **R-3 target-authoritative merge PASS
-14/14** (DSH exit 0, task `task-fe209fc2c119e368-626b4c-7`, 19 calls, 0 refusals; standard fanout
-partial at the 1.5 s peer budget: `rows=20 r3=19 task_rows=0 target=0 gaps=5 verdict=FAIL`, kept
-as-is; 84T local audit read directly, 200 rows; direct merge `rows=20 r3=19 task_rows=18
-target=18 gaps=0`). **Cleanup/revoke complete** (`cleanup.log`: 9VH cleared 4, tasks_after 0; 84T
-cleared 4, unrelated real task `...626b4c-6` preserved; hub loopback cleared 6; probe token
-`release-probe-221` revoked; receiver stopped; no MCP target call after cleanup). Release
-`EVIDENCE.md` (191 lines) records all of this; the 2.2.21 docs closeout followed. The 2.2.20
-results (e.g. R-3 rerun 14/14) are **historical** and must not be presented as 2.2.21 results.
+**2.2.22 observed state:** source CI `52801133410` (attempt 1, 5/5) success; installer CI
+`52805413873` success; candidate `CANDIDATE_OK 22 assets (8 roles; signatures verified)`; release
+published (`504328424`, 22 assets, prerelease); mirror installed 22 files; pointer advanced to
+2.2.22 (previous 2.2.21, `0bef945a…`); `verify-release` 67 PASS / 0 FAIL; installer artifact
+verified 22 files byte-for-byte; hub switched to 2.2.22 `role: node`; group `Local` 3/3 at the hub;
+oracle target `34558`; **9VH and 84T both `ROLLOUT_OK` on 2.2.22** (previous 2.2.21); **D2 PASS**
+(9VH 28.9 s / 84T 34.1 s, 79 calls each), **Files live PASS** (84T 1170, 2 pages; 9VH 247),
+**LIVE_VERIFY PASS**, real-machine records/loops probe (save/verify/cleanup PASS), and
+**rollback/roll-forward drills PASS on 9VH and 84T** (9VH 15.6 s / 51.7 s; 84T 64.8 s / 133.6 s;
+post-rollback page 44/41, post-roll-forward 45/45). **R-3 target-authoritative merge PASS 14/14**
+(DSH exit 0, task `task-fe209fc2c119e368-a59ccd-9`, 20 calls, 0 refusals; standard fanout FAIL at
+the 1.5 s peer budget: `rows=21 r3=20 task_rows=0 target=0 gaps=5`, kept as-is; 84T local audit
+read directly, 200 rows / 263,508 B / 19 R-3 task rows; direct merge `rows=19 r3=19 task_rows=19
+target=19 gaps=0`). **Cleanup/revoke complete** (`cleanup.log`: 9VH cleared 12, 84T cleared 64,
+`tasks_after=[]`, no real task cleared; hub loopback cleared 6; probe token `release-probe-222`
+revoked; receiver stopped; no MCP target call after cleanup; `LeadCleanup222` registration caveat
+recorded). Release `EVIDENCE.md` records all of this + the 4 bounded probe loop reports per device
+and the docs-closeout status; the 2.2.22 docs closeout followed. The 2.2.21/2.2.20 results are
+**historical** and must not be presented as 2.2.22 results.
 
 ### 3.10.2 Device update, restart and rollback
 
@@ -1305,10 +1317,11 @@ results (e.g. R-3 rerun 14/14) are **historical** and must not be presented as 2
   before the switch is `502 rollback_failed` and leaves the pointers untouched. A failed handoff
   frees the slot for a retry.
 - **Transport caveat:** because the running process may exit while the request is in flight, a
-  successful rollback can present as a **transport error** to the browser. The 2.2.20 drill observed
-  `WinHttpReceiveResponse 0x80072EFE` / `0x80072EE2` while `wait_version` confirmed 2.2.19; the page
-  must treat "version confirmed" as the outcome, not the POST response alone. Do not retry blindly
-  during the handoff; the slot dedupe and the version read cover it.
+  successful rollback can present as a **transport error** to the browser. The 2.2.22 drill observed
+  `WinHttpReceiveResponse: 0x80072EFE` (9VH) / `0x80072EE2` (84T) while health/`wait_version`
+  confirmed 2.2.21; the page must treat "version confirmed" as the outcome, not the POST response
+  alone. Do not retry blindly during the handoff; the slot dedupe and the version read cover it.
+  The 2.2.20 drill is historical.
 - **Update check and restart:** the **更新** tab reads `GET /api/local/update`; its check action
   `POST /api/panel/update` (same-origin form POST) writes a request file for the scheduler; it does
   not contact the mirror itself. Restart is `host.restart` (tool door) behind an explicit
@@ -1320,10 +1333,11 @@ results (e.g. R-3 rerun 14/14) are **historical** and must not be presented as 2
   restore is not offered. The launcher is the only writer of the app binary and the pointer
   transaction; the page never edits `current.txt`/`previous.txt`.
 - **Data preservation:** the rollout/rollback must preserve data/ACL/keys and E2a payload
-  verification. 2.2.21 recorded both devices: 9VH rollback drill OK (2.2.21→2.2.20→2.2.21,
-  roll-forward 52.8 s) and 84T rollback drill OK (2.2.21→2.2.20→2.2.21, rollback POST transport
-  error `0x80072EE2` ~39.8 s while health confirmed 2.2.20, roll-forward 115.8 s); data, ACL,
-  keys, page markers and E2a were re-checked; the 2.2.20 rollout is historical.
+  verification. 2.2.22 recorded both devices: 9VH rollback drill OK (2.2.22→2.2.21→2.2.22,
+  JSON rollback 15.6 s / roll-forward 51.7 s) and 84T rollback drill OK (2.2.22→2.2.21→2.2.22,
+  JSON rollback 64.8 s / roll-forward 133.6 s, rollback POST wall 37.5 s while health confirmed
+  2.2.21); data, ACL, keys, page markers (44/41 after rollback, 45/45 after roll-forward) and E2a
+  were re-checked; the 2.2.20/2.2.21 rollouts are historical.
 
 ## 3.11 Closed error and refusal catalogue
 
@@ -1468,15 +1482,15 @@ All ride the existing refusal shape (sentence + `structuredContent.code` + `next
 |---|---|
 | Old MCP/UI contract home (deleted from the tree; git history) §3 "Call binding": ad-hoc auto-Task; `task_required` only in an optional strict mode; "Task required (v2.2.16 default)" is contradicted later in the same file by the 2.2.16 amendment. | **Stale for AI doors.** Current: no auto Task; `task_required` enforced on `/mcp` and `/mcp/all`; the auto path remains only for retained legacy/raw bridge and older records. |
 | Old MCP/UI contract home (deleted; git history) §6 approval flow / §9 page: local page shows `等待确认` and allow/deny; pause/takeover controls on the page. | **Superseded by 2.2.14+ page and 2.2.15 A2.** Current page declares `approval_ui=0`, renders no approval/pause/takeover/end control; backend/legacy viewer flow remains. |
-| `docs/PRODUCT.md` at the snapshot: "The surfaces" body had four-rail destinations (AI 工作台/本机/群组/接入与策略), AI-ops sidebar, 2.2.14 workbench primary, old approval/pause controls. | **Fixed in the 2.2.21 docs closeout:** PRODUCT was rewritten to the current one-task/settings page and 工作台/设置 rail; this master follows the current page. |
-| `docs/ARCHITECTURE.md` at the snapshot: "hostless cutover has not been executed; the 2.2.1 canary hub runs legacy host mode". | **Fixed in the 2.2.21 docs closeout:** ARCHITECTURE was rewritten; the cutover was executed 2026-12-20 (vm2 `role: node`); 2.2.20/2.2.21 hub runs the hostless node. |
-| `docs/RELEASE.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/README.md`, `docs/CONNECT-MCP.md`, `AGENTS.md` current blocks at the snapshot before closeout. | Said **2.2.20**. The 2.2.21 docs closeout updated them to 2.2.21; the 2.2.21 release is verified in `EVIDENCE.md` (published, pointer, hub, rollout on both devices, D2, live verify, rollback drills, R-3 target-authoritative merge, cleanup and probe-token revoke). |
-| `PAUSED-STATE.md` / `rollout221.py` header: 42 keys / 39 required. | **Stale script/docstring.** Canonical `tools/release/page-markers.json` is 44 keys / 41 required (2.2.21). |
+| `docs/PRODUCT.md` at the snapshot: "The surfaces" body had four-rail destinations (AI 工作台/本机/群组/接入与策略), AI-ops sidebar, 2.2.14 workbench primary, old approval/pause controls. | **Fixed in the 2.2.21 docs closeout:** PRODUCT was rewritten to the one-task/settings page; the 2.2.22 closeout updated it to the three-rail **工作台 / 操作档案 / 设置** page; this master follows the current page. |
+| `docs/ARCHITECTURE.md` at the snapshot: "hostless cutover has not been executed; the 2.2.1 canary hub runs legacy host mode". | **Fixed in the 2.2.21 docs closeout:** ARCHITECTURE was rewritten; the cutover was executed 2026-12-20 (vm2 `role: node`); the 2.2.20–2.2.22 hub runs the hostless node. |
+| `docs/RELEASE.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/README.md`, `docs/CONNECT-MCP.md`, `AGENTS.md` current blocks at the 2.2.21 snapshot before closeout. | Said **2.2.20**. The 2.2.21 closeout updated them to 2.2.21; the 2.2.22 closeout updated them to 2.2.22. Both releases are verified in their `EVIDENCE.md` files. |
+| `PAUSED-STATE.md` / `rollout221.py` header: 42 keys / 39 required. | **Stale script/docstring.** Canonical `tools/release/page-markers.json` is 48 keys / 45 required (2.2.22); the 2.2.21 rollback table was 44/41. |
 | `AGENTS.md` and `docs/PRODUCT.md` at the snapshot: "R-6 NOT RUN — separate gate". | **Fixed in the 2.2.21 docs closeout:** the signed 2026-12-20 report records **R-6 SIGNED** (dated, with waivers/known issues); `R-1` visual/serial and the independent visual/a11y audit remain limited/waived. The living docs now follow the signed report. |
-| `device/console-page/web/src/local/DMachinePages.tsx:643-646` footnote: "by default the page asks for terminal.write, runs.exec, files.write, files.mkdir, host.restart". | **Stale UI copy** in the retained Advanced tool catalogue. Runtime default since 2.2.3 is `ask_tools` **empty** (no per-call approval; page declares `approval_ui=0`). Open page-copy fix; listed in `NOTES.md`. |
+| `device/console-page/web/src/local/DMachinePages.tsx` footnote: "by default the page asks for terminal.write, runs.exec, files.write, files.mkdir, host.restart". | **Fixed in the 2.2.22 page-audit fixes:** the footnote now says the default policy asks nothing per call. The same Advanced catalogue copy still says "core 38 ... full adds 19" where the AI surface is **49 core + 19 full = 68 advertised**; that remaining stale count is an open page-copy fix (outside the docs closeout). Runtime default since 2.2.3 is `ask_tools` **empty**; page declares `approval_ui=0`. |
 | `docs/CONNECT-MCP.md` "five active tokens" / re-mint paragraph | **Historical** (2.2.12). No current client/token count is established in the snapshot; do not state one. |
 | Release body placeholder tokens (`__SOURCE_SHA__`, etc.) | The published body is rendered; `release-published.json`/`release-body.rendered.md` are the checked copies. Evidence drafts are not verified until their finalize step reports PASS. |
-| 2.2.21 rollout results | **Observed and recorded in `EVIDENCE.md`:** publication, mirror/pointer, candidate, verify-release, hub switch, 9VH/84T `ROLLOUT_OK`, D2 PASS, Files live PASS (84T 1168), live verify PASS, rollback drills PASS on both devices, R-3 target-authoritative merge PASS 14/14 (standard fanout partial, documented), cleanup and probe-token revoke complete, and the 2.2.21 docs closeout. Do not fill those from the 2.2.20 record. |
+| 2.2.22 rollout results | **Observed and recorded in `EVIDENCE.md`:** publication `504328424`, mirror/pointer `0bef945a…`, candidate `CANDIDATE_OK`, verify-release 67/0, hub switch (2.2.22 `role: node`, 3/3, oracle `34558`), 9VH/84T `ROLLOUT_OK`, D2 PASS, Files live PASS (84T 1170), live verify PASS, records/loops real-machine probe PASS/verify/cleanup, rollback drills PASS on both devices, R-3 target-authoritative merge PASS 14/14 (standard fanout FAIL, documented), cleanup (12/64 + hub 6) and probe-token revoke complete, and the 2.2.22 docs closeout. The 2.2.21 results are historical in `2.2.21-release/`. |
 
 ---
 
@@ -1516,7 +1530,7 @@ flowchart LR
 
     subgraph Release["Release and trust"]
         CI["Installer CI + E2a internal root"]
-        GH["GitHub release v2.2.21 (22 assets)"]
+        GH["GitHub release v2.2.22 (22 assets)"]
         Mirror["Mirror /installers/... + pointer"]
     end
 
@@ -1540,7 +1554,7 @@ flowchart LR
 ```text
                       +---------------- Release and trust ----------------+
                       | Installer CI + E2a internal root                 |
-                      | GitHub release v2.2.21 (22 assets)               |
+                      | GitHub release v2.2.22 (22 assets)               |
                       | Mirror /installers/... + pointer (605 B)         |
                       +----------+-------------------------+--------------+
                                  | E2a-signed payload     | pointer + assets
@@ -1860,8 +1874,8 @@ state; it uses Task API/tools within authorization.
 admins, policy, epoch and token metadata — each stored locally and merged peer-to-peer. There is no
 host service, port or address: every member holds the canonical fence chain plus its operations, and
 every group call is a direct caller→target mesh hop. `vm2` is a `role: node` hub in the current
-topology; that is an operational label, not authority. The 2.2.20/2.2.21 hub runs this hostless
-node; the 2.2.0 host role is rollback/history only.
+topology; that is an operational label, not authority. The 2.2.20/2.2.21 hub ran this hostless
+node; the current 2.2.22 hub also runs it; the 2.2.0 host role is rollback/history only.
 
 **State and authority.**
 
@@ -1941,10 +1955,11 @@ calls; local work continues and sync waits for the broker or a direct address. T
 not a readiness claim for arbitrary public infrastructure; the broker pin rotation is a dual-pin
 procedure in `docs/OPERATIONS.md`.
 
-**Current topology (2.2.21 snapshot).** Group `Local` 3/3 at the hub; vm2 hub node on 2.2.21;
-9VH and 84T both on 2.2.21 (`ROLLOUT_OK`, previous 2.2.20) after completed rollback/roll-forward
-drills. Oracle target moved `100.85.163.159:48477` → `59730`. Backup
-`/var/backups/summrise-pre-2.2.21-20261230T031545Z`.
+**Current topology (2.2.22 snapshot).** Group `Local` 3/3 at the hub; vm2 hub node on 2.2.22;
+9VH and 84T both on 2.2.22 (`ROLLOUT_OK`, previous 2.2.21) after completed rollback/roll-forward
+drills. Oracle target moved `100.85.163.159:59730` → `34558` (from `48477` in 2.2.21). Backup
+`/var/backups/summrise-pre-2.2.22-20261230T181521Z`; drop-in
+`70-group-host-2.2.22.conf`; group policy `member_page_destructive=false`.
 
 ## 4.6 Release and trust chain
 
@@ -1981,35 +1996,36 @@ release.
   eligible-country entity) is an OWNER decision. Renewal/revocation/compromise procedures are in
   `docs/MASTER-DESIGN.md §5.6` and `docs/RELEASE.md`.
 
-**Pipeline (2.2.21 observed):**
+**Pipeline (2.2.22 observed):**
 
-| Step | 2.2.21 evidence |
+| Step | 2.2.22 evidence |
 |---|---|
-| Source CI (five jobs: desktop, device Windows lifecycle, landing, console-web, device core) | `52559443813` success on `ce9f3d65` |
-| Installer CI (Linux hub/broker/relay + Windows installer; E2a sign/verify; 22-asset draft) | `52650614246` success on `ce9f3d65` |
-| Candidate check (asset set/roles/sidecars/SHA256SUMS/inventory/release doc/signatures/pointer untouched) | `CANDIDATE_OK`; 22 assets; 8 roles; 10 sidecars; 10 sidecar signatures + release-doc signatures; pointer still 2.2.20 |
-| Publication | release `503276635`, 22 assets, prerelease, published `2026-12-30T03:15:25Z` |
-| Mirror install | 22 files in `/installers/releases/v2.2.21/canary/`; previous Setup 2.2.20 present |
-| Pointer advance | pointer `668fbe3a…` (605 B; previous `8e3d7091…`); origin checks; `MIRROR_POINTER_OK` (48 checks) |
-| Release verification | `verify-release` **67 PASS / 0 FAIL, VERDICT=PASS**; tag annotated, peeled `ce9f3d65`; rollback assets (2.2.20) verify |
-| Hub switch | hub on 2.2.21 `role: node`; health 2.2.21; group `Local` 3/3 observed; oracle target `59730` |
-| Device rollout | **9VH and 84T `ROLLOUT_OK`** on 2.2.21 (previous 2.2.20); data/ACL/keys preserved; E2a verified; F3 proof; native repair |
-| Live verify / D2 / Files live | **PASS**: `LIVE_VERIFY PASS` (hub 2.2.21; hard contract; A1/A2/A3; group 3/3; policy false); D2 PASS (9VH 18.66 s / 84T 26.84 s, 62 calls each); Files live 9VH 247 / 84T 1168 (2 pages) |
-| Rollback drills | **PASS on both devices**: 9VH roll-forward 52.8 s; 84T roll-forward 115.8 s; both 2.2.21→2.2.20→2.2.21 with data/ACL/keys/E2a re-checked; rollback POST returned transport errors on both while health/wait confirmed 2.2.20 |
-| R-3 / cleanup / revoke | **PASS / complete** (`EVIDENCE.md`): R-3 target-authoritative merge 14/14 (`rows=20 r3=19 task_rows=18 target=18 gaps=0`; standard fanout partial `task_rows=0 target=0 gaps=5` due to the 1.5 s peer budget); cleanup 9VH 4 / 84T 4 / hub 6, unrelated task `...626b4c-6` preserved; probe token `release-probe-221` revoked; receiver stopped; no MCP target call after cleanup |
+| Source CI (five jobs: desktop, device Windows lifecycle, landing, console-web, device core) | `52801133410` attempt 1, 5/5 success on `dce2eb11` |
+| Installer CI (Linux hub/broker/relay + Windows installer; E2a sign/verify; 22-asset draft) | `52805413873` success on `dce2eb11` |
+| Candidate check (asset set/roles/sidecars/SHA256SUMS/inventory/release doc/signatures/pointer untouched) | `CANDIDATE_OK 22 assets (8 roles; signatures verified)`; pointer still 2.2.21 |
+| Publication | release `504328424`, 22 assets, prerelease, published `2026-12-30T18:14:54Z` |
+| Mirror install | 22 files in `/installers/releases/v2.2.22/canary/`; previous 2.2.21 assets present |
+| Pointer advance | pointer `0bef945a…` (605 B; previous `668fbe3a…`); origin checks |
+| Release verification | `verify-release` **67 PASS / 0 FAIL, VERDICT=PASS**; tag annotated, peeled `dce2eb11`; rollback assets (2.2.21) verify; installer artifact 22 files byte-for-byte |
+| Hub switch | hub on 2.2.22 `role: node`; health 2.2.22; group `Local` 3/3 observed; oracle target `34558`; `HUB_SWITCH_OK` |
+| Device rollout | **9VH and 84T `ROLLOUT_OK`** on 2.2.22 (previous 2.2.21); data/ACL/keys preserved; E2a verified; native repair; page 45/45 markers |
+| Live verify / D2 / Files live | **PASS**: `LIVE_VERIFY PASS` (hub 2.2.22; hard contract; A1/A2/A3; diagnostics; group 3/3; policy false); D2 PASS (9VH 28.9 s / 84T 34.1 s, 79 calls each); Files live 9VH 247 / 84T 1170 (2 pages) |
+| Records / loops probe | **PASS on both**: `records.save` rev1 → search/get → update rev2 → `loops.start` (1 iteration) → state=ok; after rollback/roll-forward `RECORDS_PROBE_VERIFY PASS` (rev2, `last_loop_state=ok`, `loops_count=4`); `RECORDS_PROBE_CLEANUP PASS` (delete/restore/purge via the page operator txn); 4 bounded probe loop reports remain per device |
+| Rollback drills | **PASS on both devices**: 9VH rollback 15.6 s / roll-forward 51.7 s; 84T rollback 64.8 s / roll-forward 133.6 s; both 2.2.22→2.2.21→2.2.22 with data/ACL/keys/E2a re-checked; rollback POST returned transport errors `0x80072EFE` / `0x80072EE2` while health/wait confirmed 2.2.21; post-rollback page 44/41, post-roll-forward 45/45 |
+| R-3 / cleanup / revoke | **PASS / complete** (`EVIDENCE.md`): R-3 target-authoritative merge 14/14 (`rows=19 r3=19 task_rows=19 target=19 gaps=0`; standard fanout FAIL `rows=21 r3=20 task_rows=0 target=0 gaps=5` due to the 1.5 s peer budget); cleanup 9VH 12 / 84T 64 / hub 6, no real task cleared; probe token `release-probe-222` revoked; receiver stopped; no MCP target call after cleanup; `LeadCleanup222` registration caveat recorded |
 
 **Rollback path.** The page's rollback asks the launcher to apply the previous version; the
 launcher re-verifies the previous sidecar, probes it on a scratch port, stops the owner, moves
 `current.txt`/`previous.txt` and starts the older build. A roll-forward after a rollback re-runs the
 verified Setup (the 2.2.15 build had no rollback endpoint; 2.2.16+ has the page/API rollback). The
-page shows the honest same-version/no-previous states. Both the 2.2.20 drill (historical) and the
-2.2.21 drill recorded rollback POSTs returning a transport error while `wait_version` confirmed the
-older version; the 2.2.21 drill on both 9VH and 84T then rolled forward to 2.2.21 and passed
-(`DEVICE_ROLLBACK_DRILL PASS`).
+page shows the honest same-version/no-previous states. The 2.2.20 and 2.2.21 drills (historical)
+and the 2.2.22 drill recorded rollback POSTs returning a transport error while `wait_version`
+confirmed the older version; the 2.2.22 drill on both 9VH and 84T then rolled forward to 2.2.22
+and passed (`DEVICE_ROLLBACK_DRILL PASS`; JSON timings 9VH 15.6 s / 51.7 s, 84T 64.8 s / 133.6 s).
 
 **What the release pipeline does not do.** It does not make the runtime depend on the landing page
 or a vendor cloud; it does not install a public root; it does not roll back group/data state; it
-does not turn a canary release into acceptance. The 2.2.21 docs closeout followed the release as a
+does not turn a canary release into acceptance. The 2.2.22 docs closeout followed the release as a
 separate step.
 
 ## 4.7 Request flow: one Task from `task.begin` to `task.end`
@@ -2138,9 +2154,10 @@ Each deep dive records **Decision — Alternatives considered — Trade-offs —
 verified**. Alternatives are the ones recorded in the project docs or directly forced by a
 documented constraint; unrecorded ideas are not presented as decisions. "Proposed / not in the
 record" labels analysis or ideas that were not chosen/approved. Where a claim is historical (for
-example the 2.2.20 live evidence), it is labelled. 2.2.21 live proof is recorded for rollout,
-D2, Files, live verify, both rollback drills, R-3 (target-authoritative merge), cleanup and
-probe-token revoke, and the 2.2.21 docs closeout followed as this document and the living docs.
+example the 2.2.20/2.2.21 live evidence), it is labelled. 2.2.22 live proof is recorded for
+rollout, D2, Files, live verify, the real-machine records/loops probe, both rollback drills, R-3
+(target-authoritative merge), cleanup and probe-token revoke, and the 2.2.22 docs closeout
+followed as this document and the living docs.
 
 ## 5.1 (a) One-task-one-thread and the foolproof page rules
 
@@ -2156,7 +2173,7 @@ quiet: no `· 只读` suffix or footer `只读记录`, no bookkeeping `task.*` a
 `runs.exec` command args. First-visit language follows the browser; a manual choice persists.
 Errors are specific and actionable; a typed device refusal is never shown as "check online". The
 page declares `approval_ui=0`; break-glass is outside the page. *(this section; §4.3;
-`docs/PRODUCT.md`; `2.2.21-local-tools/EVIDENCE.md`)*
+`docs/PRODUCT.md`; `2.2.22-release/`; 2.2.21 `2.2.21-local-tools/EVIDENCE.md` historical)*
 
 **Alternatives considered (recorded).**
 
@@ -2216,25 +2233,27 @@ page declares `approval_ui=0`; break-glass is outside the page. *(this section; 
   mitigation (5.2). The page can lose a row rather than show stale data.
 - A failed step keeps the Task running (`最近一步失败`); the operator must decide via the AI/tray.
   The page does not auto-retry.
-- The page is a single large embedded bundle (11,262.62 kB) served on loopback; there is no Node
+- The page is a single large embedded bundle (11,427.53 kB / 11,427,525 B) served on loopback; there is no Node
   runtime on the machine and no public CDN fallback. A stale committed bundle is a release-gate
   failure (`build-web.sh --check`), not a runtime option.
 - A remote machine's thread is read-only and the remote page is a notice; a remote operator cannot
   steer it. The legibility cost is acceptable because remote decisions are not supported.
-- **Stale copy risk:** the retained Advanced tool-catalogue footnote still describes the old default
-  ask list (`terminal.write`, `runs.exec`, `files.write`, `files.mkdir`, `host.restart`) while the
-  runtime default is `ask_tools` empty since 2.2.3. That is an open page-copy fix (NOTES.md), not a
-  behavior change.
+- **Stale copy risk:** the retained Advanced tool-catalogue copy still says "core 38 ... full adds
+  19" while the AI surface is **49 core + 19 full = 68 advertised**; the old default-ask wording
+  was fixed in the 2.2.22 page-audit fixes and the runtime default is `ask_tools` empty since
+  2.2.3. The remaining count copy is an open page-copy fix (NOTES.md), not a behavior change.
 - **Visual/a11y limits:** R-1 visual/serial and an independent a11y audit are waived/limited; token
   contrast tests and `gate:local` cover a lot but are not a substitute for an independent audit.
 
 **How verified.** Page typecheck, jsdom suite, `build-web.sh --check`, `gate:local` 9 fixture legs
-(local, home, states, layout, access, update, devices, en), real-browser D2 on 9VH/84T (**2.2.21
-PASS**: 18.66 s / 26.84 s, 62 calls each; 2.2.20 historical), layout at 1600/980/760/390, `noClippedBoxes`/`noOverflowingContent`,
-live/legacy overlay checks and the 2.2.19 quiet-thread/browser-language/clear-tests tests.
-2.2.21 `FilesPage.test.tsx` (44 passed) adds paging/refusal coverage. Evidence:
-`/home/zss/lf-evidence/foolproof-pages-20261228/`, `2.2.21-local-tools/EVIDENCE.md`, the 2.2.20
-release evidence.
+(local, home, states, layout, access, update, devices, records, en), real-browser D2 on 9VH/84T
+(**2.2.22 PASS**: 28.9 s / 34.1 s, 79 calls each; 2.2.21 and earlier historical), layout at
+1600/980/760/390, `noClippedBoxes`/`noOverflowingContent`, live/legacy overlay checks and the
+2.2.19 quiet-thread/browser-language/clear-tests tests. 2.2.22 adds the operation-record rail
+fixture and records/loop checks (`224 files / 5167 passed / 2 expected fail`; `gate:local` 9/9).
+Evidence: `/home/zss/lf-evidence/2.2.22-release/` (D2, live verify, records probe), with
+`/home/zss/lf-evidence/foolproof-pages-20261228/` and the 2.2.21 local-tools/release evidence
+historical.
 
 ## 5.2 (b) Events, task reconciliation and the ghost-row fix
 
@@ -2312,9 +2331,10 @@ Task. *(`docs/MASTER-DESIGN.md §3.5, §5.2`; 2.2.20 release evidence; `localFee
 **How verified.** Rust frame/tail tests assert opening-tail rows carry `replay` and live rows do
 not; page tests cover replay ignored for AI state, `operator.tasks_cleared`, reconciliation, the
 `limit=64` read, 404 drop and selection guards (`localFeed.test.ts`, `localAiModel.test.ts`,
-`operatorApi.test.ts`, `LocalApp.test.tsx`); 2.2.20 live verify (D2, page 200/44 markers, R-3) and
-cleanup recorded no ghost rows. 2.2.21 changes no event/page state code except Files copy/paging;
-its own live verify and D2 PASS on both devices, and the 2.2.21 rollout's live page checks passed.
+`operatorApi.test.ts`, `LocalApp.test.tsx`); 2.2.20/2.2.21 live verify (D2, page 200 markers, R-3)
+and cleanup recorded no ghost rows (historical). 2.2.22 changes page state for the records rail
+and truthfulness fixes; its live verify and D2 PASS on both devices (28.9 s / 34.1 s, 79 calls
+each), and the 2.2.22 rollout's live page checks passed with 45/45 markers.
 
 ## 5.3 (c) Files listing, paging and large-folder UX
 
@@ -2326,8 +2346,9 @@ the real `total`. `root` (workspace default, optional shared) and `offset` (mini
 advertised schema. The page reads with `offset`, follows `next_offset` up to a **5000-entry display
 bound**, then reports the real count and points to terminal/subfolder. A typed device refusal shows
 the machine-could-not-read sentence (device sentence in `title`); only a transport failure keeps
-"check that the machine is online". *(`2.2.21-local-tools/EVIDENCE.md`; `FilesPage.tsx`;
-`files-live-221.log`; `device/device/src/capabilities/files/*`; §3.8)*
+"check that the machine is online". *(`2.2.22-release/`; `FilesPage.tsx`;
+`files-live-222.log`; `device/device/src/capabilities/files/*`; §3.8; 2.2.21
+`2.2.21-local-tools/EVIDENCE.md` historical)*
 
 **Alternatives considered (recorded/forced by the contract).**
 
@@ -2384,21 +2405,20 @@ the machine-could-not-read sentence (device sentence in `title`); only a transpo
   runs on each page, so a later page can trip it; if it shrinks, the page ends when
   `next_offset` is null. Inconsistent snapshots are a residual (analysis).
 - **File read cap** remains separate: >1 MiB files are refused, not paged; base64 does not bypass it.
-- **84T live proof (now PASS)**: `files-live-221.log` confirmed 1168 entries (1129 files + 39
-  folders), 2 pages, Files tab rows=1168, no alert; the diagnosed case was 1167 (1129 + 38) and the
-  one-folder delta is unexplained (`NOTES.md`). The live run proves the paging path; it did not
-  reproduce the exact 1167 count.
+- **84T live proof (now PASS)**: `files-live-222.log` confirmed 1170 entries (1131 files + 39
+  folders), 2 pages, Files tab rows=1170, no alert; 9VH 247, 1 page. The 2.2.21 run confirmed
+  1168 (historical); the diagnosed case was 1167 (1129 + 38) and the small deltas are live
+  filesystem changes (`NOTES.md`). The live runs prove the paging path.
 
-**How verified.** 2.2.21-local-tools: `scripts/check.sh` exit 0 (97 test binaries, 4340 passed / 0
-failed / 1 ignored; `summrise-device` 2447; `summrise-ops` 95); focused `files` list tests (4
-passed; `files_list_pages_with_offset_and_reports_the_total`; shared-root; registry schema tests;
-`every_schemas_required_set_is_the_parsers_required_set`); page typecheck; `TZ=UTC npm test` (217
-files / 4990 passed / 2 expected fail; `FilesPage.test.tsx` 44 passed); build; `build-web.sh --check`
-(exit 0); `gate:local` 9/9 legs including the drawer Files fixture split across two pages and the records fixture
-(`3 个条目：1 个文件夹，2 个文件。`, no alert); `git diff --check`. Live on 2.2.21:
-`files-live-221.log` — 84T `files.list total=1168 collected=1168 pages=2`, Files tab rows=1168,
-summary `1168 entries: 39 folders, 1129 files.`, no alert; 9VH 247, 1 page. Evidence:
-`/home/zss/lf-evidence/2.2.21-local-tools/EVIDENCE.md`.
+**How verified.** On 2.2.22: `scripts/check.sh --fast` PASS; page typecheck PASS; `TZ=UTC npm
+test` 224 files / 5167 passed / 2 expected fail; `gate:local` 9/9 legs (including the drawer Files
+fixture split across two pages and the records fixture); `build-web.sh --check` exit 0; `git diff
+--check`. Focused `files` list tests and registry schema tests were added on 2.2.21 and remain
+green (2.2.21 local: `scripts/check.sh` exit 0, 97 binaries / 4340 passed; `FilesPage.test.tsx` 44
+passed — historical). Live on 2.2.22: `files-live-222.log` — 84T `files.list total=1170`, 2 pages,
+Files tab rows=1170, summary `1170 entries: 39 folders, 1131 files.`, no alert; 9VH 247, 1 page.
+Evidence: `/home/zss/lf-evidence/2.2.22-release/`; 2.2.21
+`/home/zss/lf-evidence/2.2.21-local-tools/EVIDENCE.md` historical.
 
 ## 5.4 (d) Trust, attribution and policy
 
@@ -2497,14 +2517,16 @@ verifies membership/credential itself. *(`docs/MASTER-DESIGN.md §3.2, §5.4`;
   DNS-rebinding name is refused. No cookie to steal; no login to bypass.
 
 **How verified.** Hard-contract tests (missing headers, missing Task, title/plan, no side effects),
-DSH live A7/R-3 (2.2.20 historical; 2.2.21 R-3 target-authoritative merge PASS 14/14), A1/A2/A3 checks, approval fail-fast tests,
-policy-fence/revocation tests and the 2.2.17 response fields, token-scope tests and stale-scope
-warnings, E2a installer CI 7/7 + 9VH/84T root/payload checks, `check-no-console`,
-`check-hostless-copy`, and the 2.2.20 live verify. Key evidence:
-`/home/zss/lf-evidence/2.2.20-release/`, the 2.2.21 release live verify and rollback drill,
-`EVIDENCE.md`, `R-3-20261230/`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`. 2.2.21 does not change
-this area; its live contract/A1/A2/A3 checks passed in live verify and its R-3 rerun passed by
-target-authoritative merge (standard fanout partial, recorded).
+DSH live A7/R-3 (2.2.20/2.2.21 historical; 2.2.22 R-3 target-authoritative merge PASS 14/14; its
+standard fanout FAIL/partial was kept and explained in `AUDIT-NOTE.md`), A1/A2/A3 checks,
+approval fail-fast tests, policy-fence/revocation tests and the 2.2.17 response fields,
+token-scope tests and stale-scope warnings, E2a installer CI sign/verify + 9VH/84T root/payload
+checks, `check-no-console`, `check-hostless-copy`, and the 2.2.22 live verify. Key evidence:
+`/home/zss/lf-evidence/2.2.22-release/` (`live-verify.log`, `live-verification-222.json`,
+`R-3-20261231/`), `EVIDENCE.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`; the 2.2.20/2.2.21
+roots are historical. 2.2.22 does not change the protocol or authorization area; its live
+contract/A1/A2/A3 checks passed in live verify and its R-3 rerun passed by target-authoritative
+merge.
 
 ## 5.5 (e) Hostless group, fence and audit fanout
 
@@ -2518,7 +2540,7 @@ anchor resolves admin conflicts/recovery and can rotate itself. Group audit fans
 per page**; it is advisory, partial and not tamper-evident. Mesh pins broker/peer identities; the
 broker/relay/STUN is untrusted transport. Current topology: vm2 `role: node` (ordinary peer),
 9VH/84T members; group `Local` 3/3; cutover executed 2026-12-20. *(`docs/ARCHITECTURE.md`;
-§4.5; this section; `2.2.21-release/hub-fleet-after.json`)*
+§4.5; this section; `2.2.22-release/hub-fleet-after.json`)*
 
 **Alternatives considered (recorded).**
 
@@ -2599,11 +2621,12 @@ broker/relay/STUN is untrusted transport. Current topology: vm2 `role: node` (or
 process group path; 2026-12-20 cutover (vm2 `role: node`, `Local` 3/3; anchors/fences live);
 2.2.20 R-3 rerun PASS 14/14 with standard `/api/group/audit` fanout (rows=24, r3=21, task_rows=20,
 target=20, probe=0, gaps=0; historical); policy `member_page_destructive=false` read back in live
-verify; rollback/hub backup; `check-hostless-copy`. 2.2.21 hub switch/3-3 observed; 2.2.21 R-3
-target-authoritative merge PASS 14/14 (standard fanout partial at the 1.5 s peer budget, kept in
-`R-3-20261230/audit.json`/`r3-run.log`). Evidence: `/home/zss/lf-evidence/2.2.20-release/`,
-`2.2.21-release/`, `EVIDENCE.md`,
-`docs/OPERATIONS.md`, the hostless runbook.
+verify; rollback/hub backup; `check-hostless-copy`. 2.2.22 hub switch/3-3 observed (health 2.2.22
+`role: node`; oracle target `34558`); 2.2.22 R-3 target-authoritative merge PASS 14/14 (standard
+fanout FAIL at the 1.5 s peer budget: `rows=21 r3=20 task_rows=0 target=0 gaps=5`, kept in
+`R-3-20261231/audit.json`/`r3-run.log`; direct merge `rows=19 r3=19 task_rows=19 target=19
+gaps=0`). Evidence: `/home/zss/lf-evidence/2.2.22-release/`, `EVIDENCE.md`,
+`docs/OPERATIONS.md`, the hostless runbook; 2.2.20/2.2.21 roots historical.
 
 ## 5.6 (f) Update, rollback and the E2a-signed Setup
 
@@ -2683,17 +2706,20 @@ root. The page/launcher do not edit data/group state on rollback; data/ACL/keys 
 - **E2a root compromise / leaf leak** → remove secrets (signing stops), remove root from managed
   devices, rotate/re-sign; internal trust has no public CRL/OCSP, the fleet trust store is the
   revocation boundary.
-- **2.2.21 drill PASS on both devices** — both 2.2.21→2.2.20→2.2.21 drills passed (`9VH` 52.8 s
-  roll-forward, `84T` 115.8 s; rollback POST transport errors `0x80072EFE` / `0x80072EE2` while
-  health/wait confirmed 2.2.20); data/ACL/keys/E2a re-checked. The 2.2.20 drill is a historical
-  second data point for the mechanism.
+- **2.2.22 drill PASS on both devices** — both 2.2.22→2.2.21→2.2.22 drills passed (`9VH` JSON
+  rollback 15.6 s / roll-forward 51.7 s, `84T` 64.8 s / 133.6 s; rollback POST transport errors
+  `0x80072EFE` / `0x80072EE2` while health/wait confirmed 2.2.21; post-rollback page 44/41,
+  post-roll-forward 45/45); data/ACL/keys/E2a re-checked. The 2.2.20 and 2.2.21 drills are
+  historical data points for the mechanism.
 
 **How verified.** `update_ops.rs` unit tests (eligibility, dedupe, failure slot, pointer handling);
 2.2.17 rollback fix + 2.2.20 Drills 9VH 52.1 s / 84T 39.1 s, data/ACL/keys preserved, E2a verified
-(historical); 2.2.20 Setup/E2a 7/7 and root/payload checks; 2.2.21 installer CI E2a sign/verify,
-candidate-check, release document; page `DUpdateRollback.test.tsx` (same-version, update check,
-restart, rollback states); 2.2.21 rollback drills on both devices PASS. Evidence:
-`/home/zss/lf-evidence/2.2.20-release/`, `2.2.21-release/`.
+(historical); 2.2.20 Setup/E2a 7/7 and root/payload checks; 2.2.22 installer CI E2a sign/verify,
+candidate-check, release document, artifact verification; page `DUpdateRollback.test.tsx`
+(same-version, update check, restart, rollback states); 2.2.22 rollback drills on both devices
+PASS (JSON timings above; 2.2.21 drills historical). Evidence:
+`/home/zss/lf-evidence/2.2.22-release/` (`rollback/`, `device-rollback-222.log`); historical
+roots `2.2.20-release/`, `2.2.21-release/`.
 
 ## 5.7 (g) Release pipeline, 8-role/22-asset bundle and page markers
 
@@ -2706,16 +2732,18 @@ followed by mirror install, pointer advance and `verify-release` (mirror/pointer
 checks); then hub switch, device rollout, live verify, D2, R-3, rollback, cleanup and docs
 closeout. The **page-marker table** (`tools/release/page-markers.json`) pins literal substrings of
 the committed page bundle; a page change that changes the bundle must refresh the table and the
-markers; the live page check asserts them. The 2.2.21 table is **44 keys / 41 required** (version
-2.2.21); required subsets are `all` 41, `home` 12, `access` 8, `update` 6. `build-web.sh --check`
-proves the committed page bundle is fresh. *(`docs/RELEASE.md`; `docs/ARCHITECTURE.md:422-448`;
-`tools/release/page-markers.json`; 2.2.21 evidence root; `release-body-2.2.21.md`)*
+markers; the live page check asserts them. The 2.2.22 table is **48 keys / 45 required** (version
+2.2.22; the 2.2.21 rollback table is 44 keys / 41 required); required subsets are `all` 45,
+`home` 12, `access` 8, `update` 6. The four new markers `records_rail`, `records_page`,
+`records_row`, `records_loop` are required. `build-web.sh --check` proves the committed page
+bundle is fresh. *(`docs/RELEASE.md`; `docs/ARCHITECTURE.md:422-448`;
+`tools/release/page-markers.json`; 2.2.22 evidence root; `release-body-2.2.22.md`)*
 
 **Alternatives considered (recorded/forced).**
 
 - **Publish straight from CI without a candidate check / mirror verify**: **rejected**; the
   pipeline verifies the staged bundle before publish and the mirror/pointer/rollback after. The
-  2.2.21 evidence shows candidate-check `CANDIDATE_OK` with pointer untouched, then publication,
+  2.2.22 evidence shows candidate-check `CANDIDATE_OK` with pointer untouched, then publication,
   then mirror/pointer, then `verify-release` 67/0 PASS.
 - **A single installer/asset with the pointer pointing at it directly**: **not chosen**; the role
   bundles (hub/broker/relay/desktop/device/helper/launch/setup) and sidecars let each consumer
@@ -2724,12 +2752,11 @@ proves the committed page bundle is fresh. *(`docs/RELEASE.md`; `docs/ARCHITECTU
   release during candidate check; mirror install happens after publish; pointer advance after
   mirror; verify-release after advance. Rollback assets are checked by verify-release.
 - **Trust a page change without refreshing markers**: **rejected**; `reconcile-page-markers.py`,
-  `page-markers --require all`, and live page checks fail on drift. The 2.2.21 table moved only the
-  version field; markers remain 44/41 because the page layout did not change (the Files copy change
-  did not change markers).
+  `page-markers --require all`, and live page checks fail on drift. The 2.2.22 table added the
+  four records markers (44/41 → 48/45); the 2.2.21 table had moved only the version field.
 - **Keep parallel design/history archives in the tree**: **not chosen** under the operator decision
   of 2026-12-30; the old design/history/operations/pilot docs are deleted from the current tree
-  (git history preserves them), and the living docs keep at most one current block. The 2.2.21 docs closeout
+  (git history preserves them), and the living docs keep at most one current block. The 2.2.22 docs closeout
   was a separate change after the release.
 - **Treat a partially rolled-out release as complete**: **rejected by the project rule**; a release
   closeout names what is proven and what is pending. This document records R-3, cleanup and
@@ -2740,19 +2767,21 @@ proves the committed page bundle is fresh. *(`docs/RELEASE.md`; `docs/ARCHITECTU
 - **More assets, more checks, more moving parts.** 22 assets, 10 sidecars, 67 verify checks,
   8 roles; the upside is per-role verification, rollback integrity, and a candidate/mirror/pointer
   chain that can be audited. The cost is pipeline complexity and more evidence to retain.
-- **Staged, mostly manual runbook steps.** The 2.2.21 runbook records explicit steps and a pause
-  at 09:05/resume at 11:11 (PAUSED-STATE/PREP). That makes the release inspectable but slower; a
+- **Staged, mostly manual runbook steps.** The 2.2.21 runbook (historical) recorded explicit steps
+  and a pause at 09:05/resume at 11:11 (PAUSED-STATE/PREP); the 2.2.22 runbook records its own
+  steps in the 2.2.22 evidence root. That makes the release inspectable but slower; a
   `PAUSED-STATE` is an operational reality, not a failure.
 - **Page markers are literal bundle substrings**, not a semantic test. They catch a missing page
   hook/layout drift on the live page, but they cannot prove everything about the UI. The jsdom/
-  browser gates are the deeper proof; 44/41 is a contract for the live check, not a UI test.
-- **The bundle is one ~11.26 MB HTML file.** It is served locally, so no CDN/network cost; the
+  browser gates are the deeper proof; 48/45 is a contract for the live check, not a UI test.
+- **The bundle is one ~11.43 MB HTML file.** It is served locally, so no CDN/network cost; the
   cost is build size, parse time and the need for `build-web.sh --check` on every page change. The
   single-file/embedded design keeps the runtime free of Node and avoids a separate asset server.
 - **Docs closeout followed the release by design.** The release evidence root was the interim
-  truth; the 2.2.21 docs closeout (this master, the 2.2.21 living docs and the removal of the old
-  doc tree) was executed after the release checks. The cost was interim confusion if someone read
-  the old living docs first; the docs closeout and this master record the final state.
+  truth; the 2.2.22 docs closeout (this master and the 2.2.22 living docs) was executed after the
+  release checks; the 2.2.21 closeout had removed the old doc tree. The cost was interim
+  confusion if someone read the old living docs first; the docs closeout and this master record
+  the final state.
 - **E2a internal trust** (also in 5.6): the signing chain is verifiable on managed devices but not
   publicly trusted; no E2b claim. The bundle still ships.
 - **The rollout is fleet-shaped** (hub switch → 9VH/84T Setup → live verify/D2/R-3/rollback/cleanup).
@@ -2764,64 +2793,68 @@ proves the committed page bundle is fresh. *(`docs/RELEASE.md`; `docs/ARCHITECTU
   stale `LOGIC_SOURCE.sha256` also fails.
 - **Marker drift**: live page check/marker reconciliation fails; the table must move with the
   bundle. The PAUSED-STATE/rollout script's 42/39 header is stale script text; the canonical table
-  is 44/41. (This master uses 44/41.)
+  is 48/45 for 2.2.22 (2.2.21 rollback: 44/41). (This master uses 48/45.)
 - **A draft release published too early / pointer moved early**: candidate-check explicitly checks
-  the pointer is untouched; publish and pointer advance are separate steps. The 2.2.21 run kept
+  the pointer is untouched; publish and pointer advance are separate steps. The 2.2.22 run kept
   them ordered.
 - **Mirror partial/rollback asset missing**: mirror-pointer checks count/previous release/rollback
   leaves; `verify-release` verifies the rollback assets. A missing asset would FAIL.
 - **CI green but release not verified**: source CI and installer CI are not permission to claim
-  rollout; live verify/D2/R-3/rollback/cleanup are separate evidence. 2.2.21 has reached live
-  verify, D2, Files, both rollback drills, R-3 (target-authoritative merge), cleanup and
-  revoke; the 2.2.21 docs closeout followed.
-- **Rollout complete but closeout open**: both 9VH and 84T logged `ROLLOUT_OK` on 2.2.21 and the
+  rollout; live verify/D2/records-loops probe/R-3/rollback/cleanup are separate evidence. 2.2.22
+  has reached live verify, D2, Files, the real-machine records/loops probe, both rollback drills,
+  R-3 (target-authoritative merge), cleanup and revoke; the 2.2.22 docs closeout followed.
+- **Rollout complete but closeout open**: both 9VH and 84T logged `ROLLOUT_OK` on 2.2.22 and the
   hub topology checks pass. R-3, cleanup and revoke are recorded in `EVIDENCE.md`; do not treat
   the rollout as a docs closeout or a new acceptance sign-off.
-- **Docs stale after release**: before closeout the living docs still said 2.2.20 and the old doc
-  set was still in the tree. The 2.2.21 docs closeout updated the 2.2.21 blocks, rewrote
-  PRODUCT/ARCHITECTURE, aligned R-6 and removed the old doc tree; the remaining page-copy items are
-  listed under Open gaps.
-- **Evidence root complete**: `2.2.21-release/EVIDENCE.md` (191 lines) records rollout, Files,
-  D2, live verify, rollback drills, R-3 (standard fanout and target-authoritative merge), cleanup,
-  revocation and docs-closeout status; the fix evidence is in
-  `2.2.21-local-tools/EVIDENCE.md`. Drafts are still not verified until their step reports PASS.
+- **Docs stale after release**: before closeout the living docs still said 2.2.21. The 2.2.22
+  docs closeout updated the 2.2.22 blocks; the 2.2.21 closeout had rewritten
+  PRODUCT/ARCHITECTURE, aligned R-6 and removed the old doc tree; the remaining page-copy items
+  are listed under Open gaps.
+- **Evidence root complete**: `2.2.22-release/EVIDENCE.md` records rollout, Files, D2, live
+  verify, the real-machine records/loops probe, rollback drills, R-3 (standard fanout and
+  target-authoritative merge), cleanup, revocation and docs-closeout status; 2.2.22 page evidence
+  is under the same root, and the 2.2.21 evidence (`2.2.21-local-tools/EVIDENCE.md`,
+  `2.2.21-release/`) is historical. Drafts are still not verified until their step reports PASS.
 - **E2a no-cert branch**: a local/unsigned build still works, but a configured signer cannot
   silently ship unsigned; verification fails if a cert is configured and missing/untrusted.
 - **Rollout driver pre-state mismatch** (seen in 2.2.20 when 84T auto-applied): the driver records
   the unexpected pre-state and does not claim `ROLLOUT_OK`; the post-upgrade checks follow. For
-  2.2.21, check the log before assuming an ordering.
+  2.2.22, check the log before assuming an ordering.
 
-**Page marker table (2.2.21, 44 keys / 41 required).** `data-lf-*` hooks in the committed bundle;
+**Page marker table (2.2.22, 48 keys / 45 required).** `data-lf-*` hooks in the committed bundle;
 the full map is `tools/release/page-markers.json`. Grouped for reading:
 
 | Group | Marker keys |
 |---|---|
 | Shell / navigation / topbar | `shell`, `home`, `rail`, `rail_btn`, `topbar`, `locale`, `live_chip`, `machine_selector`, `settings`, `settings_tabs`, `settings_tab` |
 | Workbench / task thread | `recent_tasks`, `recent_task`, `thread`, `thread_title`, `readonly_note`, `thread_eyebrow`, `clear_test_tasks`, `live_display`, `live_expand`, `live_overlay`, `local_tools` |
+| Operation records | `records_rail`, `records_page`, `records_row`, `records_loop` |
 | AI access | `invite_access`, `ai_connect`, `ai_connect_copy`, `ai_connect_qr`, `ai_advanced` |
 | Update | `update`, `update_current`, `update_previous`, `update_rollback` |
 | Legacy desktop view | `overlay`, `overlay_close`, `overlay_open`, `desktop`, `ops`, `body`, `stage`, `dock`, `idle`, `follow`, `live_strip`, `run_tail`, `film_item` |
 
-The 41 required keys are the `all` set; the 12 `home` keys are shell/home/rail/topbar/live_chip/
+The 45 required keys are the `all` set (the 48 keys include `live_strip`, `run_tail`, `film_item`);
+the 12 `home` keys are shell/home/rail/topbar/live_chip/
 recent_tasks/readonly_note/live_display/live_expand/local_tools/clear_test_tasks/thread_eyebrow;
 the 8 `access` keys are shell/settings/settings_tabs/invite_access/ai_connect/ai_connect_copy/
 ai_connect_qr/ai_advanced; the 6 `update` keys are shell/settings/update/update_current/
 update_previous/update_rollback. A marker change is a page change; a page change with no layout
-change can keep the table and move only the version (as 2.2.21 did).
+change can keep the table and move only the version (as 2.2.21 did); 2.2.22 added the four records
+markers (48/45).
 
-**How verified (2.2.21).** Source CI `52559443813` success; installer CI `52650614246` success;
-candidate-check `CANDIDATE_OK` (22 assets, 8 roles, 10 sidecars, signatures, release document,
-pointer untouched); publish `503276635` (22 assets, prerelease); mirror 22 files; pointer
-`668fbe3a…` (605 B; previous `8e3d7091…`; `MIRROR_POINTER_OK` 48 checks); `verify-release` 67
-PASS / 0 FAIL; hub switch to 2.2.21 `role: node`; group `Local` 3/3 at hub; 9VH/84T both
-`ROLLOUT_OK`; D2, Files live and live verify PASS; both rollback drills PASS. Page evidence in
-`2.2.21-local-tools/EVIDENCE.md`: typecheck, 217 files / 4990 passed /
-2 expected fail, `FilesPage` 44 passed, build, `build-web.sh --check`, `gate:local` 8/8,
-`scripts/check.sh` (97 binaries, 4340/0/1; `summrise-device` 2447; `summrise-ops` 95), fmt/clippy,
-xwin, tooling tests. R-3 target-authoritative merge PASS 14/14 (standard fanout partial,
-recorded), cleanup/revoke done and `EVIDENCE.md` written; the 2.2.21 docs closeout followed. Historical
-2.2.20 results are in `/home/zss/lf-evidence/2.2.20-release/`;
-they are not 2.2.21 results.
+**How verified (2.2.22).** Source CI `52801133410` (attempt 1, 5/5) success; installer CI
+`52805413873` success; candidate-check `CANDIDATE_OK` (22 assets, 8 roles, signatures verified,
+pointer untouched); publish `504328424` (22 assets, prerelease; installer artifact verified 22
+files byte-for-byte); mirror 22 files; pointer `0bef945a…` (605 B; previous `668fbe3a…`);
+`verify-release` 67 PASS / 0 FAIL; hub switch to 2.2.22 `role: node`; group `Local` 3/3 at hub;
+9VH/84T both `ROLLOUT_OK`; D2, Files live and live verify PASS; real-machine records/loops probe
+save/verify/cleanup PASS; both rollback drills PASS; R-3 target-authoritative merge PASS 14/14
+(standard fanout FAIL, kept as-is); cleanup/revoke done. Page evidence: typecheck PASS; 224 files /
+5167 passed / 2 expected fail; `gate:local` 9/9; build; `build-web.sh --check`; `dist/index.html`
+11,427,525 B; `scripts/check.sh --fast` PASS; earlier local Rust runs core 197 and device 2510 plus
+`mcp/tests/records_loops.rs` 8 (full CI is the authority). The 2.2.22 docs closeout followed.
+Historical 2.2.21/2.2.20 results are in `/home/zss/lf-evidence/2.2.21-release/` and
+`/home/zss/lf-evidence/2.2.20-release/`; they are not 2.2.22 results.
 
 ---
 
@@ -2830,16 +2863,16 @@ they are not 2.2.21 results.
 Only limits that affect a design decision are listed. They are not performance targets: the
 project has no established latency SLO, sustained-request target or long-run memory budget
 (**not specified**), and the R-5 scale/cold/load row is waived. The numbers below are the enforced
-caps/limits at the v2.2.21 snapshot, with why each matters.
+caps/limits at the v2.2.22 snapshot, with why each matters.
 
 ## 6.1 Limits and why they matter
 
 | Area | Limit / value | Where enforced | Why it matters for design |
 |---|---|---|---|
-| Page bundle | **~11.26 MB** single HTML (`dist/index.html`; release body records 11,262.62 kB; committed dist measured 11,262,621 B; live 84T page reported 11,262,608 B) | Vite build; embedded via `include_str!` in `summrise-console-page`; served on loopback | One file, no Node runtime on the machine, loaded from the local origin. The size is why the page is local-only and why bundle freshness (`build-web.sh --check`) is a release gate. The small byte differences are unexplained variance, not design-relevant (NOTES). |
+| Page bundle | **~11.43 MB** single HTML (`dist/index.html`; release body records 11,427.53 kB / gzip 7,420.10 kB; committed dist measured 11,427,525 B; live 84T page reported 11,427,512 B) | Vite build; embedded via `include_str!` in `summrise-console-page`; served on loopback | One file, no Node runtime on the machine, loaded from the local origin. The size is why the page is local-only and why bundle freshness (`build-web.sh --check`) is a release gate. The small byte differences are unexplained variance, not design-relevant (NOTES). |
 | Files listing page | **1000 entries per `files.list` call** | `MAX_LIST_ENTRIES = 1000`; schema offset min 0 | Bounds one tool answer and DOM page. A larger folder needs multiple calls (offset/`next_offset`); old callers without offset get a typed refusal. |
 | Files page display bound | **5000 entries** | `MAX_LISTED_ENTRIES = 5000` in `FilesPage.tsx` | Bounds page calls/DOM. Past 5000 the page names the real count and points to terminal/subfolder; the device still pages any folder. |
-| 84T large-folder case | Diagnosed: **1167 entries = 1129 files + 38 folders**; live 2.2.21 check: **1168 = 1129 files + 39 folders**, 2 pages | Diagnosis in `2.2.21-local-tools/EVIDENCE.md`; live in `files-live-221.log` | The release trigger. Both are above 1000 and below 5000, so they require paging and fit the page bound. The one-folder delta is a live-filesystem change between diagnosis and rollout (NOTES). |
+| 84T large-folder case | Diagnosed: **1167 entries = 1129 files + 38 folders**; live 2.2.21 check: **1168 = 1129 files + 39 folders**; live 2.2.22 check: **1170 = 1131 files + 39 folders**, 2 pages (9VH 247) | Diagnosis in `2.2.21-local-tools/EVIDENCE.md`; live in `files-live-221.log` and `files-live-222.log` | The release trigger. All are above 1000 and below 5000, so they require paging and fit the page bound. The small deltas are live-filesystem changes between runs (NOTES). |
 | Files read/write | Default **64 KiB** page; explicit up to **1 MiB** (`OUTPUT_MAX_BYTES`); a file **>1 MiB** is refused (`MAX_FILE_BYTES`), not paged; base64 has the same 1 MiB cap | `device/core/src/capabilities/mod.rs`, `device/device/src/mcp.rs` | Keeps a single answer bounded; over-cap files must use another tool/divide the work (no paging past 1 MiB). The page cannot open/download an over-cap file by either encoding. |
 | `runs.exec` output | Default **64 KiB**; explicit up to **1 MiB** local / **128 KiB** over `/mcp/all`; history preview **2,048 chars**; output past the page cap is **not retained** | `OUTPUT_CAP_*`, `runs` capability, `mcp/media.rs` | Prevents unbounded context/log storage. A cut answer has `next:null` and a redirect-to-file note; no re-run hint; history keeps metadata/previews only. |
 | `/mcp/all` frame | **1 MiB** mesh frame; clamps **128 KiB** raw text / **640 KiB** base64 (480 KiB raw) / **96 KiB** raw terminal; `answer_too_large` if a target answer still serializes over 1 MiB | `MAX_FRAME_BYTES`; gateway clamping | Group answers must fit one frame; the target may have run the tool, so `may_have_run:true` and the redirect-to-file path are required. |
@@ -2856,9 +2889,9 @@ caps/limits at the v2.2.21 snapshot, with why each matters.
 | Group size | Current canary **3/3**; product cap **16 members**, **16 live invites**, **64 tokens including tombstones**, snapshot **≤1 MiB**, **one group per machine** | Fence/state caps; hostless architecture | Bounds all-to-all sync/fanout and state size. 16-member fanout/cold/load was not run (R-5 waived); 3/3 is proven, 16 is a design envelope. |
 | Group audit fanout | **5 s overall**, **1.5 s per peer**, **≤200 rows per peer per page**, merged page **200** | `GET /api/group/audit`; read RPC | Keeps Activity fast and bounded; results are partial/advisory and name unreachable peers. Local audit store **8 MiB** payload-cap (oldest pruned); group audit **8 MiB** per generation (one rotation). |
 | Group mesh / deadlines | Mesh frame **1 MiB**; class deadlines: non-`tools/call` **30/35/25/20 s**, ordinary **60/65/55/50 s**, `runs.*` **630/640/625/620 s**; plugin timeout **120 s** | Gateway/target; mesh | The target must answer/cancel before the caller's limit; a gateway must not 502 while a tool keeps running. `runs.*` needs a 640 s client floor or async run. |
-| Release bundle | **22 assets**, **8 roles**, **10 sidecars**; pointer **605 B**; **67** verify checks; page-marker table **44 keys / 41 required** | Release pipeline/verify | Per-role verification, rollback integrity and live page-marker checks. Selected 2.2.21 sizes: Setup **224,428,072 B** (~214 MiB), desktop zip **159,497,185 B** (~152 MiB), hub **63,336,080 B** (~60.4 MiB), device **59,010,736 B** (~56.3 MiB). |
-| 2.2.21 page markers | **44 keys / 41 required**; required subsets home **12**, access **8**, update **6** | `tools/release/page-markers.json` (version 2.2.21) | A page change must refresh the table/bundle; live page checks assert the markers. The 42/39 text in the paused runbook/script header is stale. |
-| 2.2.21 page bundle | See first row; live 84T reported **11,262,608 B** and all 44 markers; 9VH Files **247 entries** 1 page | `rollout.log`, `files-live-221.log` | Confirms the committed page is the one served; page size is part of rollout observability. |
+| Release bundle | **22 assets**, **8 roles**, **10 sidecars**; pointer **605 B**; **67** verify checks; page-marker table **48 keys / 45 required** | Release pipeline/verify | Per-role verification, rollback integrity and live page-marker checks. Selected 2.2.22 sizes: Setup **224,912,168 B** (~214.5 MiB), hub **65,305,264 B** (~62.3 MiB); 2.2.21 sizes (desktop zip 159,497,185 B, device 59,010,736 B) are historical. |
+| 2.2.22 page markers | **48 keys / 45 required**; required subsets all **45**, home **12**, access **8**, update **6**; new `records_rail`, `records_page`, `records_row`, `records_loop` | `tools/release/page-markers.json` (version 2.2.22) | A page change must refresh the table/bundle; live page checks assert the markers. The 2.2.21 rollback table is 44/41. The 42/39 text in the paused runbook/script header is stale. |
+| 2.2.22 page bundle | See first row; live 84T reported **11,427,512 B** and all 45 markers; 9VH Files **247 entries** 1 page | `rollout.log`, `files-live-222.log` | Confirms the committed page is the one served; page size is part of rollout observability. |
 
 ## 6.2 What these limits imply for design
 
@@ -2876,10 +2909,10 @@ caps/limits at the v2.2.21 snapshot, with why each matters.
   ended Tasks are retained for 64; a restart loses live state and old ids become `task_unknown`.
 - **Group scale is 16 by design, 3 in the canary.** The audit fanout and state caps are sized for
   that envelope; the 16-member real scale/load remains unproven (R-5 waived).
-- **Release size is dominated by Windows artifacts** (Setup ~214 MiB, desktop zip ~152 MiB), not
+- **Release size is dominated by Windows artifacts** (2.2.22 Setup ~214.5 MiB), not
   the 605-byte pointer. The pointer/mirror/SHA256SUMS/sidecar chain keeps verification cheap; the
-  rollout's download/Setup time is the dominant operational cost (2.2.21 84T Setup download
-  ~31.2 s, per rollout log).
+  rollout's download/Setup time is the dominant operational cost (2.2.22 84T Setup download
+  ~30.5 s for the same 224,912,168 B artifact; 9VH 7.2 s).
 
 ## 6.3 Numbers explicitly not established
 
@@ -2898,39 +2931,61 @@ cap/limit above and the evidence, not an inferred service-level target.
 ### Acceptance, evidence and release status
 
 - **Acceptance remains accepted canary, PARTIAL / WAIVED** (signed 2026-12-20): not a full
-  `R-1`..`R-6` PASS. The signed `R-3` row is **NOT RUN**; 2.2.18/2.2.19/2.2.20 reruns are recorded
+  `R-1`..`R-6` PASS. The signed `R-3` row is **NOT RUN**; 2.2.18–2.2.22 reruns are recorded
   separately. `R-1` visual/serial, `R-5` scale/cold/load, `S5.2` pilot and `B4` external pilot remain
   waived/pending. R-6 is recorded **SIGNED with waivers** in the 2026-12-20 report; the independent
   visual/a11y audit and R-1 visual/serial are not a full PASS. E2b public trust, E1 landing deploy,
   E3 macOS and E4 cadence remain **OWNER** items and are not claimed done.
-- **2.2.21 release status at the snapshot:** publication, mirror, pointer, verify-release, hub switch,
-  9VH/84T rollout (`ROLLOUT_OK`), D2 PASS (9VH 18.66 s / 84T 26.84 s, 62 calls each), Files live
-  PASS (9VH 247; 84T 1168, 2 pages), live verify PASS, and both rollback/roll-forward drills
-  (`DEVICE_ROLLBACK_DRILL PASS`: 9VH roll-forward 52.8 s; 84T 115.8 s), the R-3
-  target-authoritative merge PASS 14/14, cleanup (9VH cleared 4, tasks_after 0; 84T cleared 4,
-  preserved unrelated `...626b4c-6`; hub cleared 6) and probe-token revoke (receiver stopped; no
-  MCP target call after) are recorded in `EVIDENCE.md` (191 lines). The 2.2.21 docs closeout
-  (2.2.21 current block and removal of the old doc set) followed. No 2.2.21 result converts the
-  signed acceptance.
-- **R-3 standard fanout residual (2.2.21):** the standard `/api/group/audit` fanout missed 84T
-  target rows at the 1.5 s peer budget (`rows=20 r3=19 task_rows=0 target=0 probe=0 gaps=5
-  verdict=FAIL`, kept as-is in `R-3-20261230/audit.json` and `r3-run.log`); 84T's local audit was
-  read directly (200 rows) and the target-authoritative merge passed 14/14 (`rows=20 r3=19
-  task_rows=18 target=18 probe=0 gaps=0`, `R-3-20261230/direct/audit.json`). The 2026-12-20 `R-3`
-  NOT RUN row is unchanged.
-- **Docs lag closed:** the 2.2.21 docs closeout updated the living docs to 2.2.21, rewrote
+- **2.2.22 release status at the snapshot:** publication (`504328424`), mirror, pointer
+  (`0bef945a…`), verify-release 67/0, hub switch (2.2.22 `role: node`, 3/3, oracle `34558`),
+  9VH/84T rollout (`ROLLOUT_OK`), D2 PASS (9VH 28.9 s / 84T 34.1 s, 79 calls each), Files live
+  PASS (9VH 247; 84T 1170, 2 pages), live verify PASS, real-machine records/loops probe
+  (save/verify/cleanup PASS), both rollback/roll-forward drills (`DEVICE_ROLLBACK_DRILL PASS`:
+  9VH 15.6 s / 51.7 s; 84T 64.8 s / 133.6 s), R-3 target-authoritative merge PASS 14/14, cleanup
+  (9VH cleared 12; 84T cleared 64; hub cleared 6; no real task cleared) and probe-token revoke
+  (`release-probe-222`; receiver stopped; no MCP target call after) are recorded in
+  `/home/zss/lf-evidence/2.2.22-release/EVIDENCE.md`. The 2.2.22 docs closeout followed; the
+  docs-closeout commit/CI is recorded there (no hash claim here). No 2.2.22 result converts the signed
+  acceptance. The 2.2.21 results are historical in `/home/zss/lf-evidence/2.2.21-release/`.
+- **R-3 standard fanout residual (2.2.22):** the standard `/api/group/audit` fanout missed 84T
+  target rows at the 1.5 s peer budget (`rows=21 r3=20 task_rows=0 target=0 gaps=5`, FAIL, kept
+  as-is in `R-3-20261231/audit.json` and `r3-run.log`); 84T's local audit was read directly (200
+  rows, 263,508 B, 19 R-3 task rows) and the target-authoritative merge passed 14/14 (`rows=19
+  r3=19 task_rows=19 target=19 gaps=0`, `R-3-20261231/direct/audit.json`, `AUDIT-NOTE.md`). The
+  2026-12-20 `R-3` NOT RUN row is unchanged; the fanout remains advisory. (The 2.2.21 residual
+  `rows=20 r3=19 task_rows=0 target=0 gaps=5` is historical in `2.2.21-release/R-3-20261230/`.)
+- **Docs lag closed:** the 2.2.22 docs closeout updated the living docs to 2.2.22 (records,
+  loops, third rail, 49/19/8 tools, 48/45 markers). The 2.2.21 closeout had rewritten
   `docs/PRODUCT.md` and `docs/ARCHITECTURE.md`, aligned the R-6 wording with the signed report,
   and removed the old design/history/operations/pilot docs (git history keeps them). The old
   MCP/UI contract-home paragraphs are only in git history and are not current. The remaining
   page-copy items are named below.
-- **Stale page copy:** the retained Advanced tool-catalogue footnote
-  (`device/console-page/web/src/local/DMachinePages.tsx:643-646`) still says the default page asks
-  the old five tools; the runtime `ask_tools` default is empty. Open page-copy fix.
-- **84T root count delta:** the diagnosis recorded 1167 (1129 files + 38 folders); the 2.2.21 live
-  check observed 1168 (1129 files + 39 folders). Both page correctly; the one-folder change is
-  unexplained beyond "the workspace changed" (NOTES).
-- **Page bundle byte variance:** release body 11,262.62 kB, committed dist 11,262,621 B, live 84T
-  page 11,262,608 B. Minor, unexplained; not design-relevant.
+- **Stale page copy:** the retained Advanced tool-catalogue copy
+  (`device/console-page/web/src/local/DMachinePages.tsx:623,767-768`) still says "core 38" where
+  the AI surface is **49 core + 19 full = 68 advertised**; the old default-ask wording was fixed
+  in the 2.2.22 page-audit fixes and the runtime `ask_tools` default is empty. Open page-copy fix
+  (outside the docs closeout).
+- **84T root count delta:** the diagnosis recorded 1167 (1129 files + 38 folders); 2.2.21 observed
+  1168 (1129 files + 39 folders); 2.2.22 observed 1170 (1131 files + 39 folders). All page
+  correctly; the small changes are live-filesystem changes between runs (NOTES).
+- **Page bundle byte variance:** 2.2.22 release body 11,427.53 kB, committed dist 11,427,525 B,
+  live 84T page 11,427,512 B. Minor, unexplained; not design-relevant.
+- **Optional workbench linkage:** `RelatedRecordsChips` and `SaveAsRecordForm` are implemented
+  and tested but **not mounted in `DHome`**; the 2.2.22 design treats workbench linkage as an
+  optional fallback. Do not claim it ships enabled.
+- **Probe loop residue:** the 2.2.22 real-machine probe left 4 bounded benign loop reports per
+  device in `loops.jsonl` (two failed setup attempts + two ok runs); there is no loop-delete API.
+  No probe records or probe tasks remain.
+- **Cleanup registration caveat:** repo `device/ops/src/release_cleanup.rs` still unregisters
+  `LeadCleanup216`, while the 2.2.22 lane registered `LeadCleanup222`; earlier one-shot
+  `LeadCleanup217..221` Ready registrations were observed on both devices before upgrade and the
+  post-cleanup scheduled-task list was not queried. A leftover-registration risk / candidate
+  next-release fix, not claimed cleaned.
+- **Legacy `handed_over` display:** honest display is fixed for legacy records, but a real legacy
+  `handed_over` record still needs a real legacy/debug path to appear (not exercised).
+- **Probe coverage boundary:** the records page/D2/live checks do not exercise save/loop through
+  the UI; the real-machine probe did so via the AI door (`records_probe_222.py`), and cleanup made
+  the purge through the page operator door.
 
 ### Product / page limits
 
@@ -3004,41 +3059,43 @@ cap/limit above and the evidence, not an inferred service-level target.
 - **Phase 3 no-PowerShell residuals** remain (interactive uninstall dialogs, service rollback on a
   real desktop, installer CI PowerShell steps, etc.). macOS is a non-blocking provisional smoke,
   not a supported target; E3 open.
-- **Docs and page-truth debt (remaining):** the 2.2.21 docs closeout resolved the docs lag (2.2.21
-  living docs, old doc tree removed, stale PRODUCT/ARCHITECTURE/R-6 text corrected). Remaining
-  page-truth debt: the landing hero preview still shows the 2.2.14 workbench capture and the
-  `DMachinePages.tsx` default-ask footnote; R-6 waivers and the open OWNER items remain.
+- **Docs and page-truth debt (remaining):** the 2.2.21+2.2.22 docs closeouts resolved the docs lag
+  (living docs at 2.2.22, old doc tree removed, stale PRODUCT/ARCHITECTURE/R-6 text corrected,
+  records/loops/three-rail facts updated). Remaining page-truth debt: the landing hero preview
+  still shows the 2.2.14 workbench capture and the `DMachinePages.tsx` "core 38" count copy;
+  R-6 waivers and the open OWNER items remain.
 
 ## How to verify / evidence map
 
-**Guiding rule:** an old pass is not current proof; use the 2.2.21 snapshot evidence for 2.2.21
-claims, and label 2.2.20 results as historical. No secret/token is printed by these checks; do not
-copy protected evidence files.
+**Guiding rule:** an old pass is not current proof; use the 2.2.22 snapshot evidence for 2.2.22
+claims, and label 2.2.21/2.2.20 results as historical. No secret/token is printed by these checks;
+do not copy protected evidence files.
 
 | What to verify | Command / artifact | What it proves |
 |---|---|---|
-| Rust full local CI replay | `scripts/check.sh` (2.2.21: exit 0; 30 steps; 97 test binaries, **4340 passed / 0 failed / 1 ignored**; `summrise-device` 2447; `summrise-ops` 95) | Full workspace/gates; logs in `2.2.21-local-tools/check-sh.clean.log`. |
+| Rust local checks | `scripts/check.sh --fast` (2.2.22: PASS; `2.2.22-release/`); earlier local Rust runs: core 197, device 2510 plus `mcp/tests/records_loops.rs` 8; full CI is the authority (`52801133410`, 5/5) | Portable gates and Rust tests; the 2.2.21 full replay (`97 binaries, 4340/0/1`) is historical in `2.2.21-local-tools/check-sh.clean.log`. |
 | Format / lint / Windows compile | `cargo fmt --all -- --check`; workspace clippy `-D warnings`; `cargo xwin check --workspace --target x86_64-pc-windows-msvc` | Format/lint and Linux-side compile check (not Windows execution). |
-| Page typecheck / tests | `cd device/console-page/web && npm run typecheck && TZ=UTC npm test` (2.2.21: **217 files, 4990 passed, 2 expected fail**; `FilesPage.test.tsx` 44 passed) | jsdom page behavior, including paging/error/replay/reconcile/quiet-thread tests. |
-| Page build freshness | `npm run build`; `scripts/build-web.sh --check` (2.2.21 exit 0) | The committed bundle is fresh and matches the source/logic. |
+| Page typecheck / tests | `cd device/console-page/web && npm run typecheck && TZ=UTC npm test` (2.2.22: **224 files, 5167 passed, 2 expected fail**; 2.2.21: 217 files / 4990 passed historical) | jsdom page behavior, including records/loop, paging/error/replay/reconcile/quiet-thread tests. |
+| Page build freshness | `npm run build`; `scripts/build-web.sh --check` (2.2.22 exit 0; `dist/index.html` 11,427,525 B; 11,427.53 kB / gzip 7,420.10 kB) | The committed bundle is fresh and matches the source/logic. |
 | Real-browser page gate | `cd device/console-page/web && npm run gate:local -- --evidence <dir>` (**9/9 legs**: local, home, states, layout, access, update, devices, records, en) | Local-origin browser behavior at 1600/980/760/390, drawer Files paging, records CRUD/loop Stop, live card, legacy overlay, etc. |
-| Page markers | `tools/release/page-markers.json`; `page_markers_221.py`; `reconcile-page-markers.py`; live `page 200` with **44/44** markers, **41 required** | Page hooks/layout are present in the committed/served page; the live check asserts them. |
+| Page markers | `tools/release/page-markers.json` (version 2.2.22); `reconcile-page-markers.py`; live `page 200` with **45/45** markers required, **48** keys | Page hooks/layout are present in the committed/served page; the live check asserts them; 2.2.21 rollback table is 44/41. |
 | Static gates | `node scripts/check-no-console.mjs`, `check-hostless-copy.mjs`, `check-brand-assets.mjs`, `doc-gate-map.mjs`, `python3 scripts/check-monolith-ratchet.py`, `scripts/check-e2a-signing.mjs`, their node tests | No retired console/login/token-cookie paths; hostless copy; brand; doc/gate map; repo size ratchet; E2a root/workflow wiring. |
-| Source CI | 2.2.21 run `52559443813` on `ce9f3d65` — all five jobs success | Desktop, device Windows lifecycle, landing, console-web, device core. |
-| Installer CI | 2.2.21 run `52650614246` on `ce9f3d65` — both jobs success; E2a sign/verify 7/7 | Linux hub/broker/relay + Windows installer; 22-asset draft; E2a chain. |
-| Candidate / release verification | `candidate-check` (`CANDIDATE_OK`), `verify-release` (**67 PASS / 0 FAIL**), `artifact-verified.json` (22 assets), `verify-manifest-2.2.21.json` | Asset set/roles/sidecars/signatures, pointer untouched, then mirror/pointer/rollback/git-tag verification. |
-| Hub / group | `hub-switch.log`, `hub-health-after.json`, `hub-fleet-after.json`, `hub-status-after.json`; live verify hub checks | Hub on 2.2.21 `role: node`; group `Local` 3/3; policy `member_page_destructive=false`; oracle target `59730`. |
-| Rollout | `rollout.log` (`ROLLOUT_OK` 9VH and 84T), `rollout-start-ms.txt`, page 200/44 markers on both | Both devices on 2.2.21, previous 2.2.20, data/ACL/keys preserved, E2a verified, F3 proof, native repair. |
-| D2 browser check | `d2-browser-221.log`: 9VH 18.66 s / 62 calls; 84T 26.84 s / 62 calls; PASS | Product-browser drive of the live 2.2.21 page; screenshots under `device-browser-221/`. |
-| Files live proof | `files-live-221.log`: 9VH total 247, 1 page; 84T **total 1168, 2 pages**, Files tab rows=1168, no alert | The 84T large-folder fix works live; the diagnosed 1167 case is covered by the same paging. |
-| Live verify | `live-verify.log` + `live-verification-221.json`: **LIVE_VERIFY PASS**; hub hard contract/A1/A2/A3/diagnostics, 9VH/84T page+C2+CP936+A4+A1, D2 PASS, group 3/3, policy false | End-to-end live checks; see the log for exact subchecks. |
-| Rollback drill | `device-rollback-221.log`; `rollback/` JSONs: **9VH and 84T drills OK / `DEVICE_ROLLBACK_DRILL PASS`** (both 2.2.21→2.2.20→2.2.21; 9VH roll-forward 52.8 s, 84T 115.8 s; transport errors `0x80072EFE` and `0x80072EE2` while health/wait confirmed 2.2.20) | Verified previous-version handoff, data/ACL/keys preserved, E2a, page markers, roll-forward. |
-| R-3 attribution | `R-3-20261230/`, `r3-run.log`, `r3-audit-direct.log`, `EVIDENCE.md` | DSH exit 0, task `task-fe209fc2c119e368-626b4c-7`, runs `run-1798601746170-11` / `run-1798601751214-12`, session `session-1`, 72.8 s, 19 calls, 0 refusals; standard fanout partial (`rows=20 r3=19 task_rows=0 target=0 probe=0 gaps=5 verdict=FAIL`, kept as-is); 84T local audit 263,211 B / 200 rows read directly; target-authoritative merge PASS 14/14 (`rows=20 r3=19 task_rows=18 target=18 probe=0 gaps=0`, `direct/audit.json`); `AUDIT-NOTE.md` records both; 2026-12-20 R-3 NOT RUN unchanged. |
-| Cleanup / revoke | `cleanup.log`, `investigate/result-*`, `hub-clear-tests.json`, `probe-revoke.log` | 9VH cleared 4, tasks_after 0; 84T cleared 4 (`kept_running=0`), preserved unrelated real task `task-fe209fc2c119e368-626b4c-6`; hub loopback cleared 6; probe token `release-probe-221` revoked (HTTP 200, file removed); receiver stopped (port 18999 closed); no MCP target call after cleanup. |
-| Acceptance | `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; `/home/zss/lf-evidence/2.2.21-release/EVIDENCE.md`; 2.2.21 docs closeout executed (this document and the living docs) | Signed canary verdict, waivers and R-3 status; 2.2.21 live evidence (rollout, D2, Files, live verify, rollback drills, R-3 target-authoritative merge, cleanup/revoke); later reruns do not convert the signed row or create a new sign-off. |
-| Fix evidence | `/home/zss/lf-evidence/2.2.21-local-tools/EVIDENCE.md`; `gate-local/`; `check-sh.clean.log`; `build-web-check.log`; `page-final-gates.log` | The 2.2.21 code fix, tests, build freshness, gate, real-browser fixture and screenshots. |
-| Release evidence | `/home/zss/lf-evidence/2.2.21-release/EVIDENCE.md` (191 lines) and the root's logs/JSON (`source/CI`, artifact, candidate, finalize, verify, hub, rollout, D2, files, live, rollback, `R-3-20261230/`, cleanup, probe-revoke; `PAUSED-STATE.md`, `PREP.md`, `RELEASE-RUNBOOK-2.2.21.md`, `release-body-2.2.21.md`) | Complete release record (2026-12-30); the docs closeout is recorded in `EVIDENCE.md`. |
-| Document index | `docs/README.md`, `AGENTS.md`, `docs/RELEASE.md`, `docs/MASTER-DESIGN.md` (the 12-file living set) | The living doc index and the single design entry; the 2.2.21 current block is in the living docs and the old doc set was removed (git history keeps it). |
+| Source CI | 2.2.22 run `52801133410` (attempt 1, 5/5 jobs) on `dce2eb11` — all success | Desktop, device Windows lifecycle, landing, console-web, device core; installer authority. |
+| Installer CI | 2.2.22 run `52805413873` on `dce2eb11` — both jobs success; E2a sign/verify | Linux hub/broker/relay + Windows installer; 22-asset draft; E2a chain. |
+| Candidate / release verification | `candidate-check` (`CANDIDATE_OK 22 assets`), `verify-release` (**67 PASS / 0 FAIL, VERDICT=PASS**), `artifact-verified.json` (22 assets byte-for-byte), `verify-manifest-2.2.22.json` | Asset set/roles/sidecars/signatures, pointer untouched, then mirror/pointer/rollback/git-tag verification. |
+| Hub / group | `hub-switch.log`, `hub-health-after.json`, `hub-fleet-after.json`, `hub-status-after.json`; live verify hub checks; `70-group-host-2.2.22.conf` | Hub on 2.2.22 `role: node`; group `Local` 3/3; policy `member_page_destructive=false`; oracle target `34558`. |
+| Rollout | `rollout.log` (`ROLLOUT_OK` 9VH and 84T), `rollout-start-ms.txt`, page 200/45 required markers on both (11,427,512 B on 84T) | Both devices on 2.2.22, previous 2.2.21, data/ACL/keys preserved, E2a verified, native repair, F3 engine 4→0. |
+| D2 browser check | `d2-browser-222.log`: 9VH 28.9 s / 79 calls; 84T 34.1 s / 79 calls; PASS | Product-browser drive of the live 2.2.22 page (three rails, records read-only, remote explanation, no overflow); screenshots under `device-browser-222/`. |
+| Files live proof | `files-live-222.log`: 9VH total 247, 1 page; 84T **total 1170, 2 pages**, Files tab rows=1170, no alert; shared root typed missing refusal | Files paging works live on 2.2.22 (84T 1131 files + 39 folders). |
+| Live verify | `live-verify.log` + `live-verification-222.json`: **LIVE_VERIFY PASS**; hub hard contract/A1/A2/A3/diagnostics, 9VH/84T page+C2+CP936+A4, live follow, D2 PASS, group 3/3, policy false | End-to-end live checks; see the log for exact subchecks. |
+| Records / loops probe | `records-probe-save.log`, `records-probe-verify.log`, `records-probe-cleanup.log`; `R-3-20261231/` | Save rev1 → update rev2 → loop ok; `RECORDS_PROBE_VERIFY PASS` after restarts (rev2, `last_loop_state=ok`, `loops_count=4`); `RECORDS_PROBE_CLEANUP PASS` (delete/restore/purge via page txn, `record_not_found`, tag search empty); 4 bounded loop reports remain per device. |
+| Rollback drill | `device-rollback-222.log`; `rollback/` JSONs: **9VH and 84T `DEVICE_ROLLBACK_DRILL PASS`** (both 2.2.22→2.2.21→2.2.22; 9VH rollback 15.6 s / roll-forward 51.7 s, 84T 64.8 s / 133.6 s; transport errors `0x80072EFE` / `0x80072EE2` while health/wait confirmed 2.2.21; post-rollback page 44/41, post-roll-forward 45/45) | Verified previous-version handoff, data/ACL/keys preserved, E2a, page markers, roll-forward. |
+| R-3 attribution | `R-3-20261231/`, `r3-run.log`, `r3-audit-direct.log`, `AUDIT-NOTE.md`, `EVIDENCE.md` | DSH exit 0, `R-3 2026-12-31 real DSH attribution probe (2.2.22)`, task `task-fe209fc2c119e368-a59ccd-9`, runs `run-1798655902674-9` / `run-1798655907968-10`, session `session-1`, 74.3 s, 20 calls, 0 refusals; standard fanout FAIL (`rows=21 r3=20 task_rows=0 target=0 gaps=5`, kept as-is); 84T local audit 263,508 B / 200 rows read directly (19 R-3 task rows); target-authoritative merge PASS 14/14 (`rows=19 r3=19 task_rows=19 target=19 gaps=0`, `direct/audit.json`); `AUDIT-NOTE.md` records both; 2026-12-20 R-3 NOT RUN unchanged. |
+| Cleanup / revoke | `cleanup.log`, `investigate/result-*`, `hub-clear-tests.json`, `probe-revoke.log`; `logs/device-rollback-222.log` | 9VH cleared 12, 84T cleared 64 (`kept_running=0`, `tasks_after=[]`, no real task cleared); hub loopback cleared 6; probe token `release-probe-222` revoked (HTTP 200, file removed); receiver stopped (port 18999 closed); no MCP target call after cleanup; `LeadCleanup222` registration caveat recorded. |
+| Acceptance | `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`; `/home/zss/lf-evidence/2.2.22-release/EVIDENCE.md`; 2.2.22 docs closeout executed (this document and the living docs) | Signed canary verdict, waivers and R-3 status; 2.2.22 live evidence (rollout, Files, D2, live verify, records/loops probe, rollback drills, R-3 target-authoritative merge, cleanup/revoke); later reruns do not convert the signed row or create a new sign-off. |
+| Fix / feature evidence | `/home/zss/lf-evidence/2.2.22-release/` (records/loops probe, `d2-browser-222/`, `files-live-222/`, `rollback/`, `live-verification-222.json`); 2.2.21 `2.2.21-local-tools/EVIDENCE.md` and the `page-audit-20261230/phase26/` gate shots are historical | The 2.2.22 feature set (records, loops, third rail, page fixes), tests, build freshness, gates, real-browser fixtures and screenshots. |
+| Release evidence | `/home/zss/lf-evidence/2.2.22-release/EVIDENCE.md` and the root's logs/JSON (`source/CI`, artifact, candidate, finalize, verify, hub, rollout, D2, files, live, records probe, rollback, `R-3-20261231/`, cleanup, probe-revoke; `PREP.md`, `RELEASE-RUNBOOK-2.2.22.md`, `release-body-2.2.22.md`) | Complete release record (2026-12-31 +08); the docs closeout commit/CI is pending and recorded in `EVIDENCE.md`. |
+| Document index | `docs/README.md`, `AGENTS.md`, `docs/RELEASE.md`, `docs/MASTER-DESIGN.md` (the 12-file living set) | The living doc index and the single design entry; the 2.2.22 current block is in the living docs; the 2.2.21 block is in git history. |
 
 **Commands that must not be treated as current proof:** the retired `gate:browser`/`gate:device`/
 `gate:destructive` scripts and old five-surface screenshots; the public console/hub-entry/login
@@ -3086,9 +3143,10 @@ roots; it is not a current-tree document.
    `docs/ARCHITECTURE.md`, `docs/README.md` and `docs/CONNECT-MCP.md`; one current block per
    living doc (superseded blocks stay in git history, not in a `docs/history/` folder).
 4. Stale body text fixed: `PRODUCT.md` and `ARCHITECTURE.md` were rewritten for the current page
-   and hostless group, and the R-6 wording in `PRODUCT.md`/`AGENTS.md` now follows the signed
-   report. The `DMachinePages.tsx:643-646` default-ask footnote **remains a page-copy fix** (it is
-   outside the docs closeout and is listed under Open gaps).
+   and hostless group (2.2.21 closeout), and the R-6 wording in `PRODUCT.md`/`AGENTS.md` follows
+   the signed report. The old `DMachinePages.tsx` default-ask footnote was fixed in the 2.2.22
+   page-audit fixes; its remaining "core 38" count copy **remains a page-copy fix** (outside the
+   docs closeout and listed under Open gaps).
 5. The 2.2.21 release `EVIDENCE.md` (191 lines) records the rollout, Files, D2, live verify,
    rollback, R-3 (both standard fanout and target-authoritative merge), cleanup and probe-token
    revoke results, plus the docs commit/CI. No separate acceptance-addendum file was created: the
@@ -3099,6 +3157,23 @@ roots; it is not a current-tree document.
    boundary; the master is a design snapshot, not a replacement for either. When 2.2.22+ changes
    the design, update the master with the same release-dated section and keep one current block
    per living doc.
+
+**2.2.22 docs closeout (2026-12-31).** The living docs were updated to the 2.2.22 current block:
+`docs/RELEASE.md` (one current block; the 2.2.21 block stays in git history), `README.md`,
+`AGENTS.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/MASTER-DESIGN.md`,
+`docs/OPERATIONS.md`, `docs/README.md`, `docs/CONNECT-MCP.md` and `docs/QUICKSTART.md`. The
+2.2.22 facts recorded are operation records and repro loops, the third rail **操作档案**, the
+49/19/8 tool split (76 registry), 48/45 page markers (2.2.21 rollback table 44/41), the 24
+page-audit truthfulness/Files/legacy fixes, hub/9VH/84T on 2.2.22, rollback target 2.2.21, the
+real-machine probe and rollback drills, the R-3 target-authoritative rerun, cleanup/revoke and
+the known limits (optional workbench linkage not mounted, `LeadCleanup222` registration caveat,
+4 bounded probe loop reports per device, `handed_over` legacy path, R-3 fanout advisory, E2a
+internal trust only, no full visual/a11y PASS). The 12-file living set is unchanged and no living
+doc links to a removed path. The local gates `node scripts/doc-gate-map.mjs`,
+`node scripts/check-hostless-copy.mjs`, `node scripts/check-architecture.mjs` and
+`git diff --check` were run; logs are under
+`/home/zss/lf-evidence/2.2.22-release/docs-closeout/`. The 2.2.22 `EVIDENCE.md` records the docs
+closeout commit/CI; at closeout time that commit/CI was pending and no hash is invented here.
 
 **Doc-hygiene rule carried forward:** one current block per living document; superseded blocks and
 old design/history records are removed from the tree and live in git history; external evidence is
@@ -3118,6 +3193,8 @@ retired console/hub-entry/2.1.0 procedure is reintroduced as current.
 | **Client / AI 客户端** | An MCP client; identity headers + token; `clientInfo` fallback only on legacy/raw doors; display attribution, never authorization. |
 | **Holder / 持有者** | Owner of a Task/Session/working transaction: AI client, page `panel` + page-holder id, install door, mesh peer. |
 | **Record / 记录** | Durable audit/journal; local + group scope; client/Task/run/session/txn attribution. |
+| **Operation record / 操作档案** | Device-local structured procedure in `<data>/records.jsonl`: title, scenario, steps, verification, notes, tags, optional `repro` actions; no review/approval queue; never group-synced. |
+| **Repro loop / 循环** | Background device job replaying a record's `repro.actions`; reports in `<data>/loops.jsonl`; one running per device; never asks for approval; restart marks `interrupted`. |
 | **Approval / 确认** | Backend one-time decision on one Call (`allow_once`/`deny`), target local page only; **no approval UI on the current page**; a legacy approval viewer/API operator can decide. |
 | **Observation / 只读观察** | Read-only frame/stream projection (SSE) of a Task's Sessions; not a tool/Call, no persistence, no control. |
 | **Pause / 暂停** | Backend operator pause of a Task or all AI; AI cannot self-resume; current page renders no pause control; break-glass stop cancels calls/approvals. |
@@ -3151,11 +3228,11 @@ retired console/hub-entry/2.1.0 procedure is reintroduced as current.
 | **E2a / E2b** | E2a = internal-trust Authenticode (root `6b67429e…`, managed devices only); E2b = public trust (OWNER/open, not claimed). |
 | **R-1..R-6 / B4 / S5.2 / OWNER** | Acceptance rows/waivers (`R-1` visual/serial, `R-5` scale, `S5.2` pilot, `B4` external pilot) and OPEN-owner items (`E2b`, `E1` landing, `E3` macOS, `E4` cadence). Acceptance remains **accepted canary, PARTIAL / WAIVED**. |
 | **OWNER** | An item requiring the operator's decision/action; not claimed done. |
-| **canary** | The operator-accepted pre-release channel; the current canary is 2.2.21. "Accepted canary, PARTIAL/WAIVED" is not a full PASS. |
+| **canary** | The operator-accepted pre-release channel; the current canary is 2.2.22. "Accepted canary, PARTIAL/WAIVED" is not a full PASS. |
 
 ---
 
-*End of Master Design v2.2.21 (2026-12-30). This document is a design snapshot; release truth is
+*End of Master Design v2.2.22 (2026-12-31). This document is a design snapshot; release truth is
 `docs/RELEASE.md` + the evidence roots, and the acceptance boundary is the 2026-12-20 signed record
 (`/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md`). Conflicts and open questions found
 while writing are in the companion `NOTES.md` in the evidence root.*

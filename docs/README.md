@@ -1,20 +1,21 @@
 # Documentation
 
-This is the index of the **12 living documents** for Summrise at **v2.2.21** (2026-12-30).
+This is the index of the **12 living documents** for Summrise at **v2.2.22** (2026-12-31).
 Everything else that used to describe the product, an old release or a superseded design has been
 removed from the working tree; read it in **git history** and treat it as a dated snapshot, not
 current instruction. External evidence (release runs, acceptance reports) stays under
 `/home/zss/lf-evidence/...` and `/mnt/build/...`.
 
-> **Current state.** `v2.2.21` is the published canary pointer: source `main` `ce9f3d65`, tag
-> `v2.2.21`, release `503276635`, 22 assets, E2a internal-trust signed. It is a Files paging patch
-> on 2.2.20 (`files.list` `offset` paging; Files tab to 5000 entries; typed device refusals no
-> longer reported as network errors). Hub and both devices (9VH, 84T) are on 2.2.21, group
-> `Local` 3/3, rollback target `2.2.20`. Acceptance remains the signed 2026-12-20 record:
-> **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20; the 2.2.21 rerun is
-> evidence only, not a new sign-off). Signing/trust is E2a internal trust only; E2b public
-> trust is OWNER/open. See [RELEASE.md](RELEASE.md) and
-> `/home/zss/lf-evidence/2.2.21-release/EVIDENCE.md`.
+> **Current state.** `v2.2.22` is the published canary pointer: source `main` `dce2eb11`, tag
+> `v2.2.22`, release `504328424`, 22 assets, E2a internal-trust signed. It adds operation records
+> (`records.*`), repro loops (`loops.*`), the third rail **操作档案** and 24 page-audit
+> truthfulness/Files/legacy fixes; AI surface 49 core + 19 full = 68 advertised + 8
+> operator-only/internal (76 registry), page markers 48 keys / 45 required. Hub and both devices
+> (9VH, 84T) are on 2.2.22, group `Local` 3/3, rollback target `2.2.21`. Acceptance remains the
+> signed 2026-12-20 record: **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20;
+> the 2.2.22 rerun is evidence only, not a new sign-off). Signing/trust is E2a internal trust
+> only; E2b public trust is OWNER/open. See [RELEASE.md](RELEASE.md) and
+> `/home/zss/lf-evidence/2.2.22-release/EVIDENCE.md`.
 
 ## Start here
 
@@ -24,7 +25,7 @@ current instruction. External evidence (release runs, acceptance reports) stays 
 | [MASTER-DESIGN.md](MASTER-DESIGN.md) | **The single design entry.** Requirements → Core Entities → API Design → High-Level Design (with C4-style context/container and task-sequence diagrams) → Deep Dives → Capacity, plus the 11-step checklist, open gaps and evidence map. |
 | [PRODUCT.md](PRODUCT.md) | Canonical product statement: the model, the one local page and the 18 design rules. |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Canonical engineering map: runtime, local page, hostless group, doors, release/trust, repository layout. |
-| [RELEASE.md](RELEASE.md) | Release truth: the 2.2.21 release, rollback assets, acceptance boundary, tooling and signing. |
+| [RELEASE.md](RELEASE.md) | Release truth: the 2.2.22 release, rollback assets, acceptance boundary, tooling and signing. |
 | [OPERATIONS.md](OPERATIONS.md) | Build, test, install, update/rollback, hostless hub and release-cut runbook. |
 | [CONNECT-MCP.md](CONNECT-MCP.md) | Client contract: `/mcp` and `/mcp/all`, Task API, tool profiles, events, caps, errors and a quick check. |
 | [QUICKSTART.md](QUICKSTART.md) | Short path from an installed machine to a first Task and first plugin. |

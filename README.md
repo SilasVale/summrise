@@ -45,6 +45,9 @@ renders no pause, approval, takeover or end controls.
   the Files tab follows `next_offset` up to 5000 displayed entries before naming the total and
   pointing to the terminal or a subfolder. A typed device refusal says so; only a transport
   failure suggests checking whether the machine is online.
+- **Procedure memory, no review queue.** The AI can save operation records and replay a record's
+  repro actions as a background loop on this machine. Both stay device-local and are never
+  synced to a group or queued for approval; the page's running-loop card has one control, **停止**.
 - **It maintains itself.** The launcher verifies, repairs and swaps the app only against a
   signed release document, so a bad network or a bad build is a recoverable state.
 
@@ -93,16 +96,18 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 See [docs/QUICKSTART.md](docs/QUICKSTART.md) for the step-by-step path and
 [docs/CONNECT-MCP.md](docs/CONNECT-MCP.md) for the full client contract.
 
-**Where it stands (2026-12-30).** **v2.2.21 is the published canary** (`v2.2.21`, source
-`main` `ce9f3d65`, release `503276635`): a Files paging patch on 2.2.20 with no protocol,
-topology, group-state, data-layout, token-format or page-layout change. Hub and both devices
-(9VH, 84T) are on 2.2.21, group `Local` 3/3, rollback target `2.2.20`; the release checks
-(rollout, Files live paging, D2 browser check, live verify, device rollback drills, R-3
-attribution rerun and cleanup) passed and are recorded in
-`/home/zss/lf-evidence/2.2.21-release/EVIDENCE.md`. E2a is **internal trust only** (E2b public
-trust is OWNER/open; SmartScreen may still warn). Acceptance remains the signed 2026-12-20
-record: **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20; later reruns do not
-convert that row).
+**Where it stands (2026-12-31).** **v2.2.22 is the published canary** (`v2.2.22`, source
+`main` `dce2eb11`, release `504328424`): operation records and repro loops on the machine, the
+third rail **操作档案**, and 24 page-audit truthfulness/Files/legacy fixes carried on 2.2.21.
+The AI surface is 49 core + 19 full = 68 advertised + 8 operator-only/internal (76 registry);
+page markers are 48 keys / 45 required. No protocol, mesh-topology, group-state or token-format
+change. Hub and both devices (9VH, 84T) are on 2.2.22, group `Local` 3/3, rollback target
+`2.2.21`; the release checks (rollout, Files live, D2 browser check, live verify, real-machine
+records/loops probe, device rollback drills, R-3 target-authoritative rerun and cleanup) passed
+and are recorded in `/home/zss/lf-evidence/2.2.22-release/EVIDENCE.md`. E2a is **internal trust
+only** (E2b public trust is OWNER/open; SmartScreen may still warn). Acceptance remains the
+signed 2026-12-20 record: **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20;
+later reruns do not convert that row).
 
 ## Docs
 

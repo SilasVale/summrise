@@ -1,18 +1,20 @@
 # Connecting an AI client
 
-> **Current: v2.2.21 (2026-12-30, Files paging patch on 2.2.20).** The AI doors and the client
-> contract below are unchanged from 2.2.20: `POST /mcp` (install token) and `POST /mcp/all`
-> (fleet token, explicit non-empty machine list, one direct hop to the target) require the
-> identity headers and a running task for non-ambient work. 2.2.21 adds `files.list` `offset`
-> paging (the old array/1000-entry refusal stays when `offset` is omitted), the Files tab follows
-> `next_offset` to a 5000-entry display bound, and a typed device refusal is no longer shown as a
-> network error (see "Files listing and paging"). No protocol, topology, group-state, data-layout,
-> token-format or page-layout change; page markers are 44 keys / 41 required (marker table
-> version 2.2.21). Hub (vm2, `role: node`) and 9VH/84T run 2.2.21, rollback target 2.2.20; E2a
-> signing is **internal trust only** (E2b public trust is OWNER/open). Acceptance remains the
-> signed 2026-12-20 **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN then; the 2.2.21 rerun
-> is evidence, not a new sign-off). See [RELEASE.md](RELEASE.md),
-> [MASTER-DESIGN.md](MASTER-DESIGN.md) and `/home/zss/lf-evidence/2.2.21-release/EVIDENCE.md`.
+> **Current: v2.2.22 (2026-12-31, operation records, repro loops and page truthfulness).** The AI
+> doors and the client contract below keep their shape: `POST /mcp` (install token) and
+> `POST /mcp/all` (fleet token, explicit non-empty machine list, one direct hop to the target)
+> require the identity headers and a running task for non-ambient work. 2.2.22 adds operation
+> records (`records.*`, 7 AI core tools) and repro loops (`loops.*`, 4 AI core tools) —
+> device-local evidence, never a group sync or a review queue — plus operator/page-only
+> `records.manage(purge)`; the AI surface is 49 core + 19 full = 68 advertised + 8
+> operator-only/internal (76 registry). It also carries 24 page-audit truthfulness/Files/legacy
+> fixes on 2.2.21 and adds the third rail **操作档案**; page markers are 48 keys / 45 required
+> (table version 2.2.22; the 2.2.21 rollback table is 44/41). No protocol, mesh-topology,
+> group-state or token-format change. Hub (vm2, `role: node`) and 9VH/84T run 2.2.22, rollback
+> target 2.2.21; E2a signing is **internal trust only** (E2b public trust is OWNER/open).
+> Acceptance remains the signed 2026-12-20 **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN
+> then; the 2.2.22 rerun is evidence, not a new sign-off). See [RELEASE.md](RELEASE.md),
+> [MASTER-DESIGN.md](MASTER-DESIGN.md) and `/home/zss/lf-evidence/2.2.22-release/EVIDENCE.md`.
 
 The current local page declares `approval_ui=0` and renders no pause, approval, takeover,
 handback, end, cancel or retry control; approval and stop/resume are operator actions on the
@@ -23,7 +25,7 @@ machine with an AI-client token. The page and the AI share one language: **Task 
 Call / Client / Holder**. `txn` is never shown to the AI or the page.
 
 This is the client contract for the two AI doors, shipped in the operator-directed `v2.2.1`
-canary and carried through 2.2.21. The design rationale is
+canary and carried through 2.2.22. The design rationale is
 [MASTER-DESIGN.md](MASTER-DESIGN.md); release facts and the acceptance boundary are
 [RELEASE.md](RELEASE.md); build/operations commands are [OPERATIONS.md](OPERATIONS.md); the
 quickstart is [QUICKSTART.md](QUICKSTART.md); the wire shapes are
@@ -59,7 +61,7 @@ Content-Type: application/json
 Accept: application/json, text/event-stream
 ```
 
-- **Port and token.** `<port>` is the value in `<data>\device.port` (e.g. `18080` on the 2.2.21
+- **Port and token.** `<port>` is the value in `<data>\device.port` (e.g. `18080` on the 2.2.22
   devices, `7737` on the hub; compiled fallback `7737`). `<data>/token` (on a Windows install
   `<install>\data\token`; earlier releases used
   `C:\ProgramData\Summrise\token`) is the install token: 64 hex characters, protected to the service account and administrators,
@@ -487,7 +489,7 @@ authoritative schema of every tool the machine advertises):
 | `plugins` | `plugins.list`, `plugins.inspect`, `plugins.add`, `plugins.remove`, `plugins.restart`, `plugins.logs` | `plugins.list`/`inspect`/`logs` full; `plugins.add`/`remove`/`restart` operator/page-only (never AI; `-32602` on AI doors) | plugin host management; install only trusted (unsandboxed) code from the page |
 | `txn` | `txn.begin`, `txn.commit`, `txn.abort` | **never advertised; refused on AI doors (`-32602`)** | internal legacy machinery only; page bridge/page/old tests; no aliases into Tasks; not shown on the page |
 
-### Files listing and paging (2.2.21)
+### Files listing and paging (shipped in 2.2.21; carried on 2.2.22)
 
 `files.list` lists a directory under a declared root, name-sorted. Without `offset` it keeps the
 old contract: an array of at most **1000** entries, and a directory over 1000 is refused with the
@@ -507,11 +509,11 @@ could not be read) says the machine could not read the folder/root, while only a
 failure** keeps the "check that the machine is online" sentence. The device itself can page any
 folder; 5000 is only the page's display bound.
 
-Live 2.2.21 evidence: 9VH `total=247`, 1 page, Files tab rows 247, summary `247 entries: 11
-folders, 236 files.`; 84T `total=1168`, 2 pages (1000 + 168), Files tab rows 1168, summary `1168
-entries: 39 folders, 1129 files.`, no alert. The 2.2.20 incident state was 1167 entries (1129
-files + 38 folders); one folder was added before this check. See `files-live-221.log` and the
-2.2.21 evidence root `/home/zss/lf-evidence/2.2.21-release/`.
+Live 2.2.22 evidence: 9VH `total=247`, 1 page, Files tab rows 247, summary `247 entries: 11
+folders, 236 files.`; 84T `total=1170`, 2 pages, Files tab rows 1170, summary `1170 entries: 39
+folders, 1131 files.`, no alert; the shared root is not configured and shows the typed missing
+refusal. See `files-live-222.log` / `files_verify_222.py` and the 2.2.22 evidence root
+`/home/zss/lf-evidence/2.2.22-release/`.
 
 **Images and caps.** `browser.screenshot` and `screen.capture` return MCP **image content blocks**
 (base64 inside the protocol; no base64 JSON in model text) plus a small JSON metadata block
@@ -711,7 +713,7 @@ remote Tasks read-only and cannot act on them.
   Sessions to the AI holder and resumes the task (`task.handback`); `POST
   /api/local/operator/tasks/:task_id/end {outcome, reason?}` ends it
   (`task.ended_by_operator`). Page-only, audited.
-- **Clear test tasks (2.2.19).** `POST /api/local/operator/tasks/clear-tests {}` removes only
+- **Clear test tasks (probe-only, since 2.2.19; carried on 2.2.22).** `POST /api/local/operator/tasks/clear-tests {}` removes only
   *ended* release/acceptance probe tasks (explicit `api` tasks with the `Summrise Release Probe…`
   client or an `R-3 … probe` title; a bare `Release…` title is not a marker, so a real task that
   starts with that word stays) from this boot's retained task list and recent call cards;
@@ -881,14 +883,14 @@ hostless store is `<data>/group-audit.jsonl` with one rotated generation (`group
 8 MiB each); local `/mcp` calls never enter it.
 
 The fanout has a **1.5 s per-peer / 5 s overall budget**, so a slow peer's target rows can be
-missing from the merged answer (it is labelled partial/unreachable). In the 2.2.21 R-3 run the
-standard `/api/group/audit` fanout missed the target's rows (`rows=20 r3=19 task_rows=0 target=0
+missing from the merged answer (it is labelled partial/unreachable). In the 2.2.22 R-3 run the
+standard `/api/group/audit` fanout missed the target's rows (`rows=21 r3=20 task_rows=0 target=0
 gaps=5`, FAIL); reading the target's local audit directly (200 rows) and merging
-target-authoritatively gave `task_rows=18 target=18 gaps=0`, **14/14 PASS**. Treat Activity as
-advisory; for attribution evidence read the target's local audit
+target-authoritatively gave `rows=19 r3=19 task_rows=19 target=19 gaps=0`, **14/14 PASS**. Treat
+Activity as advisory; for attribution evidence read the target's local audit
 (`GET /api/group/audit?limit=500` on the target) and merge target-authoritatively. See
 [RELEASE.md](RELEASE.md) and
-`/home/zss/lf-evidence/2.2.21-release/R-3-20261230/AUDIT-NOTE.md`.
+`/home/zss/lf-evidence/2.2.22-release/R-3-20261231/AUDIT-NOTE.md`.
 
 ## A fixed DeepSeek Harness configuration
 
@@ -929,7 +931,7 @@ token, epoch and scope directly. The same two identity headers apply to `/mcp/al
 (`allow_destructive: true`, no expiry); **高级选项 → 临时只读连接** mints one this-machine,
 core-tools, `allow_destructive: false` token with a 30-minute TTL. The page lists and
 revokes/rotates both the fleet connections and the local install credential in **AI 连接**.
-The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.21;
+The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.22;
 the hostless cutover was executed on 2026-12-20 and the 2026-12-20 acceptance is signed **accepted
 canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
 
@@ -955,8 +957,8 @@ canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
   terminal/run ≤16 KiB; task slots 20 (8 per holder), ended retention 64; internal
   `txn.*`/`browser.cast`/`plugins.add`/`remove`/`restart` hidden and refused at call time on AI doors.
 - **Implementation and acceptance.** The final Task API, profiles, approvals, observation and page
-  shipped in the 2.2.1 canary and are carried through 2.2.21. The signed 2026-12-20 acceptance is
-  **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN then; 2.2.21 reruns are evidence, not a new
+  shipped in the 2.2.1 canary and are carried through 2.2.22. The signed 2026-12-20 acceptance is
+  **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN then; 2.2.22 reruns are evidence, not a new
   sign-off). The signed report records **`R-6` SIGNED** (dated, with waivers/known issues);
   `R-1` visual/serial and the independent visual/a11y audit remain limited/waived, and no full
   visual/a11y PASS is claimed. E2a is internal trust only; E2b public trust is OWNER/open.

@@ -7,14 +7,14 @@ long forms are [`CONNECT-MCP.md`](CONNECT-MCP.md) (client contract, Task API, to
 [`MASTER-DESIGN.md`](MASTER-DESIGN.md); the product statement is [`PRODUCT.md`](PRODUCT.md);
 commands and release truth are in [`OPERATIONS.md`](OPERATIONS.md) and [`RELEASE.md`](RELEASE.md).
 
-> **Current: v2.2.21 (2026-12-30).** A Files paging patch on 2.2.20 with no protocol, topology,
-> group-state, data-layout, token-format or page-layout change: `files.list` supports `offset`
-> paging, the Files tab follows it to a 5000-entry display bound, and a device refusal is no
-> longer shown as a network error. Hub and both devices (9VH, 84T) are on 2.2.21, group `Local`
-> 3/3, rollback target `2.2.20`. E2a signing is **internal trust only** (E2b public trust is
-> OWNER/open; SmartScreen may still warn). Acceptance remains the signed 2026-12-20 **accepted
-> canary, PARTIAL / WAIVED** (`R-3` NOT RUN then; the 2.2.21 rerun is evidence, not a new
-> sign-off).
+> **Current: v2.2.22 (2026-12-31).** Operation records and repro loops on the device, the third
+> rail **操作档案**, and 24 page-audit truthfulness/Files/legacy fixes carried on 2.2.21. The AI
+> surface is 49 core + 19 full = 68 advertised + 8 operator-only/internal (76 registry); page
+> markers are 48 keys / 45 required, with no protocol, mesh-topology, group-state or token-format
+> change. Hub and both devices (9VH, 84T) are on 2.2.22, group `Local` 3/3, rollback target
+> `2.2.21`. E2a signing is **internal trust only** (E2b public trust is OWNER/open; SmartScreen
+> may still warn). Acceptance remains the signed 2026-12-20 **accepted canary, PARTIAL / WAIVED**
+> (`R-3` NOT RUN then; the 2.2.22 rerun is evidence, not a new sign-off).
 
 ## 1. Install
 
@@ -26,12 +26,13 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 ```
 
 Install the version the release pointer reports; release truth is [`RELEASE.md`](RELEASE.md). The
-published release is the **v2.2.21** canary (Files paging patch on 2.2.20, rollback target
-2.2.20). The old 2.1.0 draft/tag is obsolete and must never be installed or published.
+published release is the **v2.2.22** canary (operation records, repro loops and page
+truthfulness; rollback target 2.2.21). The old 2.1.0 draft/tag is obsolete and must never be
+installed or published.
 
 The device's own page is loopback only and has no login — if you can read it, you are on the box.
 The authoritative port is the value in `<data>\device.port` (`%ProgramData%\Summrise\device.port`
-for the helper copy). The 2.2.21 devices listen on `127.0.0.1:18080`; the hub node uses `7737`;
+for the helper copy). The 2.2.22 devices listen on `127.0.0.1:18080`; the hub node uses `7737`;
 the compiled fallback is 7737. The service is up when `curl http://127.0.0.1:<port>/api/health`
 answers. From another machine the page is not reachable; a joined group extends the same page to
 the group's machines over the operator's private network (LAN, VPN, Tailscale, ZeroTier), with
@@ -122,8 +123,9 @@ first-visit language follows the browser (`zh` → 中文, else English; a manua
 persists), and Tasks offers `清除发布测试任务 (N)` / `Clear release test tasks (N)` when ended
 release/acceptance test records exist.
 
-**本机工具 → 文件 (2.2.21).** The Files tab pages a large folder through `files.list` `offset`
-up to a **5000-entry display bound**, and keeps the folder total in the summary (`N entries: F
+**本机工具 → 文件 (Files paging, since 2.2.21; carried on 2.2.22).** The Files tab pages a large
+folder through `files.list` `offset` up to a **5000-entry display bound**, and keeps the folder
+total in the summary (`N entries: F
 folders, M files`). Over 5000 entries it shows the real count and points to the terminal or a
 subfolder instead of truncating or calling the folder unreadable. A typed device refusal says the
 machine could not read the folder; only a transport failure says to check that the machine is
@@ -149,7 +151,7 @@ Onboarding is one card with three choices: **Use this machine only**, **Create a
 (the group panel) and onboarding. [`PRODUCT.md`](PRODUCT.md) owns the page shape and rules;
 [`MASTER-DESIGN.md`](MASTER-DESIGN.md) owns the design rationale and page rules. The local-origin
 real-browser gate is `npm run gate:local` in `device/console-page/web` (9 legs: local, home,
-states, layout, access, update, devices, en).
+states, layout, access, update, devices, records, en).
 
 ## 4. Connect a client
 
@@ -379,7 +381,7 @@ trailing newline.
 | `AI 已断开` in the topbar | The stateful AI session disconnected; in-flight calls and pending approvals cancelled without side effects; the task stays resumable for the same holder. Reconnect the client or use `task.list` / `_meta.summrise.task`. `/mcp/all` is stateless between calls and does not report between-call disconnects. |
 | The machine says **offline** right after joining | Presence is this machine's mesh observation, not a global view: a peer may be offline here while online elsewhere, and a machine that just (re)joined can take a refresh cycle to be observed. A machine in a partition keeps its last merged state and shows out of sync. |
 | Files says the folder has more than 5000 entries | That is the page's display bound, not a device limit. Use the terminal to browse the folder or open a subfolder; `files.list` can page any folder. |
-| `http://<machine>:<port>` does not open | The device binds `127.0.0.1` only. Open this machine's local page; it is only for someone on the box. Read the port from `<data>\device.port` (18080 on the 2.2.21 devices, 7737 on the hub); the compiled fallback is 7737. If the tray also points at the wrong port, check that `%ProgramData%\SummriseHelper\device.port` exists and is readable by the user. |
+| `http://<machine>:<port>` does not open | The device binds `127.0.0.1` only. Open this machine's local page; it is only for someone on the box. Read the port from `<data>\device.port` (18080 on the 2.2.22 devices, 7737 on the hub); the compiled fallback is 7737. If the tray also points at the wrong port, check that `%ProgramData%\SummriseHelper\device.port` exists and is readable by the user. |
 | No tray icon after an upgrade | The installer stops a stale shell process from an older release, replaces `desktop\`, and refreshes the Run value and shortcuts. In a signed-in session where the tray is still missing, run `summrise-launch.exe --start-shell --install <install>` or start `<install>\desktop\SummriseDesktop.exe` there. |
 | `PLUGIN_TIMEOUT` from a plugin tool | The plugin did not answer inside 120 s. The call may still be running; read the plugin's log in **设置 → 高级 → 已安装插件 → 日志**, then retry. |
 | Plugins says the machine needs a newer Summrise | The device build has no plugin host. The endpoint and the built-ins still work; update the device to add plugins. |

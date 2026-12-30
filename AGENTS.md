@@ -21,21 +21,33 @@ rest.
 The repository is written in **English** — commits, comments, docs, tests. Talk to the operator
 in **Chinese**. Never print or commit tokens, credentials or private keys.
 
-## Current state (2026-12-30, v2.2.21)
+## Current state (2026-12-31, v2.2.22)
 
-- **Published canary:** `v2.2.21`, source `main` `ce9f3d65`, tag `v2.2.21`, release `503276635`,
-  22 assets, E2a internal-trust signed. Source CI `52559443813` and installer CI `52650614246`
-  succeeded; `verify-release` 67 PASS / 0 FAIL. Pointer
-  `668fbe3ab89d23e0ef5e1052997ec75001f8860385e9f1a0652c914bfd10377f`; rollback target `2.2.20`.
-- **What 2.2.21 changes:** a Files paging patch on 2.2.20 — `files.list` keeps the old array/1000
-  refusal without `offset`, returns `{entries, offset, total, next_offset}` with `offset`, and the
-  Files tab follows `next_offset` up to 5000 displayed entries; typed device refusals are no
-  longer reported as network errors. No protocol, topology, group-state, data-layout, token-format
-  or page-layout change; page markers are 44 keys / 41 required (table version 2.2.21).
-- **Deployed:** hub (vm2) `role: node` on 2.2.21, group `Local` 3/3; 9VH and 84T on 2.2.21,
-  `previous=2.2.20`. Rollout, Files live paging, D2 browser check, live verify, device rollback
-  drills, R-3 attribution rerun and cleanup passed; evidence is in
-  `/home/zss/lf-evidence/2.2.21-release/EVIDENCE.md`.
+- **Published canary:** `v2.2.22`, source `main` `dce2eb11`, tag `v2.2.22`, release `504328424`,
+  22 assets, E2a internal-trust signed. Source CI `52801133410` (attempt 1, 5/5 jobs) and
+  installer CI `52805413873` succeeded; `verify-release` 67 PASS / 0 FAIL. Pointer
+  `0bef945a2055a602afd8191ddaf2b4ac5c8a97046e064b7cce5707e8e3727297` (previous `668fbe3a…`);
+  rollback target `2.2.21`.
+- **What 2.2.22 changes:** operation records (`records.*`, 7 AI core tools plus operator-only
+  `records.manage(purge)`), repro loops (`loops.*`, 4 AI core tools), the third rail **操作档案**
+  (`#records`, `#records/<id>`), and 24 page-audit truthfulness/Files/legacy fixes carried on
+  2.2.21. AI surface 49 core + 19 full = 68 advertised + 8 operator-only/internal (76 registry);
+  page markers 48 keys / 45 required (table version 2.2.22; the 2.2.21 rollback table is 44/41).
+  Records and loops are device-local (`<data>/records.jsonl`, `<data>/loops.jsonl`), never
+  group-synced and never a review queue. No protocol, mesh-topology, group-state or token-format
+  change. Optional workbench linkage (`RelatedRecordsChips` / `SaveAsRecordForm`) is
+  implemented/tested but not mounted in `DHome`.
+- **Deployed:** hub (vm2) `role: node` on 2.2.22, group `Local` 3/3, oracle target
+  `100.85.163.159:34558`; 9VH and 84T on 2.2.22, `previous=2.2.21`. Rollout, Files live (247 /
+  1170), D2 browser check, live verify, the real-machine records/loops probe (save/verify/cleanup
+  PASS), device rollback drills (`2.2.22 → 2.2.21 → 2.2.22`), R-3 target-authoritative rerun
+  (14/14; the standard fanout was FAIL/partial) and cleanup (9VH 12, 84T 64, hub 6) with
+  probe-token revocation passed; evidence is in
+  `/home/zss/lf-evidence/2.2.22-release/EVIDENCE.md`. Known limits: `LeadCleanup222` registration
+  may remain because the cleanup unregister constant is `LeadCleanup216`; each device keeps 4
+  bounded probe loop reports in `loops.jsonl`; the optional workbench linkage is not mounted;
+  `handed_over` legacy records need a legacy/debug path to appear; the docs closeout commit/CI is
+  recorded in the 2.2.22 evidence root (this file makes no hash claim).
 - **Acceptance is unchanged:** signed 2026-12-20, **accepted canary, PARTIAL / WAIVED** (`R-3`
   NOT RUN then; later reruns do not convert that row). `R-1`, `R-5`, `S5.2`, `B4` remain
   waived/pending; E2b public trust, E1 landing deploy, E3 macOS and E4 cadence remain OWNER/open.

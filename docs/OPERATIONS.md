@@ -1,18 +1,19 @@
 # Operations
 
-The current runbook for **v2.2.21** (2026-12-30): build it, test it, install it, update and roll
+The current runbook for **v2.2.22** (2026-12-31): build it, test it, install it, update and roll
 back a device, operate the hostless hub, read audit/Activity, clean up and cut a release. Release
 truth is [RELEASE.md](RELEASE.md); the single design entry is [MASTER-DESIGN.md](MASTER-DESIGN.md);
 the implementation map is [ARCHITECTURE.md](ARCHITECTURE.md) and
 [`device/README.md`](../device/README.md).
 
-> **Current state (v2.2.21).** `v2.2.21` is the published canary pointer (source `main`
-> `ce9f3d65`, tag `v2.2.21`, release `503276635`, 22 assets, E2a internal-trust signed), a Files
-> paging patch on 2.2.20. Hub (vm2) runs 2.2.21 `role: node`; group `Local` is 3/3; 9VH and 84T
-> run 2.2.21 (`previous=2.2.20`, rollback target **2.2.20**). E2a is internal trust only; E2b
-> public trust is OWNER/open. Acceptance remains the signed 2026-12-20 **accepted canary,
-> PARTIAL / WAIVED** (`R-3` NOT RUN then; the 2.2.21 rerun is evidence, not a new sign-off).
-> Evidence root: `/home/zss/lf-evidence/2.2.21-release/`.
+> **Current state (v2.2.22).** `v2.2.22` is the published canary pointer (source `main`
+> `dce2eb11`, tag `v2.2.22`, release `504328424`, 22 assets, E2a internal-trust signed), adding
+> operation records and repro loops, the third rail **操作档案**, and 24 page-audit
+> truthfulness/Files/legacy fixes on 2.2.21. Hub (vm2) runs 2.2.22 `role: node`; group `Local`
+> is 3/3; 9VH and 84T run 2.2.22 (`previous=2.2.21`, rollback target **2.2.21**). E2a is
+> internal trust only; E2b public trust is OWNER/open. Acceptance remains the signed 2026-12-20
+> **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN then; the 2.2.22 rerun is evidence, not a
+> new sign-off). Evidence root: `/home/zss/lf-evidence/2.2.22-release/`.
 
 ## 1. Prerequisites and toolchain
 
@@ -106,7 +107,7 @@ summrise-launch.exe --self-check C:\SummriseInstall --data C:\SummriseInstall\da
 Defaults: install `%ProgramFiles%\Summrise` (or the `/D=` directory), data `<install>\data` since
 2.2.3, service `SummriseLaunch`, desktop payload `<install>\desktop\SummriseDesktop.exe` plus the
 helper and `resources\app.asar`. **Port:** the authoritative value is `<data>\device.port`; the
-installer's default device port is **18080** (the 2.2.21 devices), the hub node uses **7737**, and
+installer's default device port is **18080** (the 2.2.22 devices), the hub node uses **7737**, and
 the compiled fallback is 7737. Never assume a port; read the file. The tray reads the data file,
 then `%ProgramData%\SummriseHelper\device.port`, then the default.
 
@@ -152,13 +153,17 @@ The page's **设置 → 更新** tab owns the operator actions:
   `502 rollback_failed`) and leave `current.txt` untouched; duplicate posts during/after a
   handoff answer `deduplicated: true`.
 - **Rollback transport caveat:** the running process may exit while the POST is in flight, so a
-  **successful rollback can present as a transport error**. The 2.2.21 drill saw
-  `WinHttpReceiveResponse: 0x80072EFE` (9VH, 9.1 s) and `0x80072EE2` (84T, 39.8 s) while health and
-  install confirmed 2.2.20. Treat "version confirmed" as the outcome, not the POST response; do not
-  retry blindly; verify with `curl -s http://127.0.0.1:<port>/api/health` and `GET /api/local/update`.
-  Both 2.2.21 drills passed (`2.2.21 → 2.2.20 → 2.2.21`; roll-forward 9VH 52.8 s, 84T 115.8 s)
-  with data, ACL, keys, E2a and page markers verified; start a roll-forward via the verified Setup.
-- **Assets and states:** rollback target is **2.2.20** (2.2.19 and earlier also retained; mirror's
+  **successful rollback can present as a transport error**. The 2.2.22 drill saw
+  `WinHttpReceiveResponse: 0x80072EFE` (9VH; JSON drill rollback 15.6 s) and
+  `WinHttpReceiveResponse: 0x80072EE2` (84T; POST result wall 37.5 s, JSON drill rollback 64.8 s)
+  while health and install confirmed 2.2.21. Treat "version confirmed" as the outcome, not the
+  POST response; do not retry blindly; verify with
+  `curl -s http://127.0.0.1:<port>/api/health` and `GET /api/local/update`. Both 2.2.22 drills
+  passed (`2.2.22 → 2.2.21 → 2.2.22`; JSON roll-forward 9VH 51.7 s, 84T 133.6 s; log
+  wait-2.2.22 walls 44.3 s / 115.0 s) with data, ACL, keys, E2a and page markers verified; start
+  a roll-forward via the verified Setup. (The 2.2.21 drill `2.2.21 → 2.2.20 → 2.2.21` with
+  roll-forward 52.8 s / 115.8 s is historical.)
+- **Assets and states:** rollback target is **2.2.21** (2.2.20 and earlier also retained; mirror's
   previous version directory and pointer). No previous version → honest "cannot restore" card;
   `previous` equal to the running version → same-version notice and no restore button; a failed
   check shows a named error. The launcher alone writes the app binary and pointer files.
@@ -180,39 +185,42 @@ Operator actions on the local machine only (loopback + same-origin):
 The hub is an **ordinary hostless group node**, not a group authority: signed group state is
 replicated on every member, and a call is one direct mesh hop. The 2.2.0 fixed-host role is retired.
 
-Current deployment facts (2.2.21, evidence root `/home/zss/lf-evidence/2.2.21-release/`):
+Current deployment facts (2.2.22, evidence root `/home/zss/lf-evidence/2.2.22-release/`):
 
 - Host `vm2`; install `/opt/summrise-hub`; data `/var/lib/summrise-hub`; systemd unit
   `summrise-hub.service` with drop-in
-  `/etc/systemd/system/summrise-hub.service.d/70-group-host-2.2.21.conf` (the drop-in clears and
-  sets one `ExecStart` pointing at `/opt/summrise-hub/summrise-device-2.2.21` with the data,
+  `/etc/systemd/system/summrise-hub.service.d/70-group-host-2.2.22.conf` (the drop-in clears and
+  sets one `ExecStart` pointing at `/opt/summrise-hub/summrise-device-2.2.22` with the data,
   port 7737, mesh broker pin/relay/STUN and release facts; exact values are in the evidence file
-  `70-group-host-2.2.21.conf`); loopback `http://127.0.0.1:7737`.
-- Health: `curl -s http://127.0.0.1:7737/health` → `{"status":"ok","version":"2.2.21",
+  `70-group-host-2.2.22.conf`); loopback `http://127.0.0.1:7737`.
+- Health: `curl -s http://127.0.0.1:7737/health` → `{"status":"ok","version":"2.2.22",
   "role":"node",...}`. Group view from the hub loopback:
   `curl -sS -H 'Origin: http://127.0.0.1:7737' http://127.0.0.1:7737/api/group/fleet` shows
   `online=3` out of `total=3`; `GET /api/group/status` reads group, role, members, admins, fence.
+  Group policy is `member_page_destructive=false`.
 
-**Switch procedure** (performed on the host by root; the 2.2.21 lane scripts are evidence-side
-helpers `/home/zss/lf-evidence/2.2.21-release/hub-stage.sh` and `hub-switch.sh`, run through that
+**Switch procedure** (performed on the host by root; the 2.2.22 lane scripts are evidence-side
+helpers `/home/zss/lf-evidence/2.2.22-release/hub-stage.sh` and `hub-switch.sh`, run through that
 lane's `root.sh` — they are not repository scripts):
 
 1. Back up: archive `/opt/summrise-hub`, the systemd unit files and `/var/lib/summrise-hub` and
-   write `SHA256SUMS` (mode 700). The 2.2.21 backup is
-   `/var/backups/summrise-pre-2.2.21-20261230T031545Z`. Then stage the new verified Linux hub
-   binary from the 22-asset bundle's `draft/` (`draft/summrise-hub-2.2.21-canary-linux-x86_64`) as
-   `/opt/summrise-hub/summrise-device-2.2.21` (mode 0755).
+   write `SHA256SUMS` (mode 700). The 2.2.22 backup is
+   `/var/backups/summrise-pre-2.2.22-20261230T181521Z`. Then stage the new verified Linux hub
+   binary from the 22-asset bundle's `draft/` (`draft/summrise-hub-2.2.22-canary-linux-x86_64`) as
+   `/opt/summrise-hub/summrise-device-2.2.22` (mode 0755; sha256
+   `1a8fe44cd7e8f91cc0640940a51e92f3d625f9f840748e65714a9fe0b4a00ad0`, 65,305,264 B).
 2. Put the new drop-in in place with a single `ExecStart=` reset plus the new `ExecStart=`;
    `systemctl daemon-reload`; `systemctl restart summrise-hub.service`.
 3. Confirm `/health` reports the new version and `role: "node"`.
 4. **Re-read and retarget the oracle STUN forward.** The hub opens a fresh UDP STUN socket at
    boot, so its source port changes on every restart: read the new port from the hub's STUN
    binding seen by the oracle and update the oracle's forward target. In 2.2.21 the target moved
-   `100.85.163.159:48477` → `100.85.163.159:59730`. Never retarget from the pre-restart port.
+   `100.85.163.159:48477` → `100.85.163.159:59730`; in 2.2.22 it moved
+   `100.85.163.159:59730` → `100.85.163.159:34558`. Never retarget from the pre-restart port.
 5. Wait for `Local` **3/3** online in `/api/group/fleet`; verify the group/status reads.
-6. **Rollback:** restore the previous drop-in (for 2.2.21: `70-group-host-2.2.20.conf`, backup
-   `70-group-host-2.2.20.conf.before-2.2.21`), point `ExecStart` at
-   `/opt/summrise-hub/summrise-device-2.2.20`, `daemon-reload` and restart, then retarget the
+6. **Rollback:** restore the previous drop-in (for 2.2.22: `70-group-host-2.2.21.conf`, backup
+   `70-group-host-2.2.21.conf.before-2.2.22`), point `ExecStart` at
+   `/opt/summrise-hub/summrise-device-2.2.21`, `daemon-reload` and restart, then retarget the
    oracle forward to the new boot's STUN port and wait for 3/3. If `/health` is not the new
    version/role, roll back immediately.
 
@@ -228,7 +236,7 @@ history and the per-release evidence root.
   (`summrise-broker --bind <addr:port> --tls-identity <data>/broker.key`).
 - Current topology: broker `https://100.85.163.159:8443`, relay `100.85.163.159:8444`, STUN
   `100.79.21.110:3479` (oracle forward → the hub's current STUN port, §5). The exact pin and
-  `--release-sha` are in the evidence drop-in `70-group-host-2.2.21.conf`; do not copy a pin from
+  `--release-sha` are in the evidence drop-in `70-group-host-2.2.22.conf`; do not copy a pin from
   an old note.
 - **Offline recovery anchor.** Generate and keep the key pair on an offline medium, never on a
   runtime machine: `summrise-device hostless-genesis anchor-keygen --out <offline-dir>` (refuses
@@ -277,16 +285,16 @@ loses the live loop, not its report.
 `{limit, returned, before_ms, oldest_ms, has_more}`; `before_ms=<oldest_ms>` loads strictly older
 rows. Unreachable or slow members are labelled, the answer is `partial: true`, and the feed is
 direct-MCP call rows only (group/admin/token-lifecycle events are excluded; 群组/接入 can be
-empty). In the 2.2.21 R-3 run the 1.5 s per-peer budget missed 84T's target rows
-(`rows=20 r3=19 task_rows=0 target=0 gaps=5`, standard `verdict=FAIL`); reading 84T's local audit
-directly (`GET http://127.0.0.1:18080/api/group/audit?limit=500`; 200 rows, 263,211 B) and
-merging target-authoritatively gave `rows=20 r3=19 task_rows=18 target=18 gaps=0`, **14/14 PASS**.
-The R-3 lane scripts and `AUDIT-NOTE.md` are under
-`/home/zss/lf-evidence/2.2.21-release/R-3-20261230/`; read the target's local audit for
-attribution evidence. Details in [RELEASE.md](RELEASE.md).
+  empty). In the 2.2.22 R-3 run the 1.5 s per-peer budget missed 84T's target rows
+  (`rows=21 r3=20 task_rows=0 target=0 gaps=5`, standard `verdict=FAIL`); reading 84T's local audit
+  directly (`GET http://127.0.0.1:18080/api/group/audit?limit=500`; 200 rows, 263,508 B) and
+  merging target-authoritatively gave `rows=19 r3=19 task_rows=19 target=19 gaps=0`, **14/14 PASS**.
+  The R-3 lane scripts and `AUDIT-NOTE.md` are under
+  `/home/zss/lf-evidence/2.2.22-release/R-3-20261231/`; read the target's local audit for
+  attribution evidence. Details in [RELEASE.md](RELEASE.md).
 
 **Release cleanup.** After the rollout and live checks, end release/test probes and clear ended
-test records. On each device the 2.2.21 lane registered a detached SYSTEM task running:
+probe records. On each device the 2.2.22 lane registered a detached SYSTEM task running:
 
 ```text
 summrise-ops release-cleanup --cutoff-ms <rollout-start-ms> --label <label> \
@@ -297,11 +305,25 @@ summrise-ops release-cleanup --cutoff-ms <rollout-start-ms> --label <label> \
 `/api/local/tasks`, ends only matching auto tasks at/after the cutoff and release probe tasks
 (the `Summrise Release Probe…` client or an `R-3 … probe` title; a bare `Release…` title is not a
 marker), then calls
-`POST /api/local/operator/tasks/clear-tests {}` (clears only *ended* test records; running tasks,
-real tasks and audit rows stay), posts the result JSON to the receiver, and unregisters its
-cleanup task if present; it never deletes `summrise-ops.exe`. 2.2.21: 9VH cleared 4
-(`tasks_after=0`); 84T cleared 4 and preserved real task `task-fe209fc2c119e368-626b4c-6`; the hub
-loopback below cleared 6.
+`POST /api/local/operator/tasks/clear-tests {}` (probe-only: clears only *ended* release/acceptance
+probe tasks; running tasks, real tasks and audit rows stay), posts the result JSON to the
+receiver, and unregisters its cleanup task if present; it never deletes `summrise-ops.exe`. 2.2.22:
+9VH cleared 12 (`task-4c718...-afded9-1..12`), 84T cleared 64 (`task-fe209...-a59ccd-35..98`);
+`kept_running=0`, `leaked=[]`, `preexisting=[]`, `tasks_after=[]`; no real operator task was
+running before rollout and none was cleared; the hub loopback below cleared 6. **Known cleanup
+caveat:** repo `device/ops/src/release_cleanup.rs` still unregisters the scheduled task name
+`LeadCleanup216`, while this lane registered `LeadCleanup222`; earlier one-shot
+`LeadCleanup217..221` Ready registrations were observed on both devices before upgrade, and the
+post-cleanup scheduled-task list was not queried (no MCP target call after cleanup). Treat a
+leftover registration as a known risk / candidate next-release fix, not cleaned.
+
+**Operation-record / loop cleanup.** The records/loops probe (`records_probe_222.py`) created one
+test record per device and then cleaned it: delete → restore → delete, and permanent purge via
+`records.manage {op:"purge"}` through the device's local page door in a page `txn.begin`/`txn.abort`
+(`records.manage` is operator-only and requires an operator txn; the tool is refused `-32602` on AI
+doors). The probe token was revoked and its record/task state is gone, but **loop history is not
+deletable**: each device keeps 4 bounded benign probe loop reports in `loops.jsonl` (two failed
+setup attempts plus two ok runs). No probe operation records or probe tasks remain.
 
 **Hub clear-tests (vm2 loopback):**
 
@@ -315,15 +337,15 @@ AI 连接 → 断开** (or the group panel); the next call with a revoked token 
 target. The local **本机 AI** row's 断开 rotates the install token
 (`POST /api/local/install-token/rotate`), refusing all local `/mcp` clients on their next request.
 A policy change or epoch bump revokes existing fleet tokens; reissue them. Release-lane probe
-tokens are separate: `release-probe-221` was revoked (HTTP 200), its local file removed, the
+tokens are separate: `release-probe-222` was revoked (HTTP 200, `PROBE_TOKEN_REVOKE OK`), its local file removed, the
 cleanup receiver stopped, and **no MCP target call was made after cleanup**. The lane's
 mint/revoke helpers (`probe_token.py`, `run_cleanup.py`) are evidence-side under
-`/home/zss/lf-evidence/2.2.21-release/`.
+`/home/zss/lf-evidence/2.2.22-release/`.
 
 ## 8. Cutting a release
 
-Current release truth is [RELEASE.md](RELEASE.md); the 2.2.21 worked example is
-`/home/zss/lf-evidence/2.2.21-release/RELEASE-RUNBOOK-2.2.21.md`; helpers are in
+Current release truth is [RELEASE.md](RELEASE.md); the 2.2.22 worked example is
+`/home/zss/lf-evidence/2.2.22-release/RELEASE-RUNBOOK-2.2.22.md`; helpers are in
 [`tools/release/README.md`](../tools/release/README.md).
 
 1. **Change and gates.** Land the change on `main`; set the page marker table if the built page
@@ -338,8 +360,9 @@ Current release truth is [RELEASE.md](RELEASE.md); the 2.2.21 worked example is
    `/var/lib/summrise/releases/<version>/canary/`, advance the pointer, and run
    `scripts/verify-release.py` (67 checks) plus the origin check.
 4. **Roll out.** Switch the hub (§5), roll out devices, run live verification, D2, the Files live
-   check (when files changed), the rollback drill, R-3 where configured, then cleanup/revocation
-   (§7); no MCP target call after cleanup. Evidence: `/home/zss/lf-evidence/<version>-release/`.
+   check, the records/loops real-machine probe when the feature changed, the rollback drill, R-3
+   where configured, then cleanup/revocation (§7); no MCP target call after cleanup. Evidence:
+   `/home/zss/lf-evidence/<version>-release/`.
 5. **Docs closeout.** Update the living docs and keep exactly one current block in
    [RELEASE.md](RELEASE.md) (superseded blocks stay in git history); record docs closeout/CI in
    `EVIDENCE.md` (do not invent a hash). The acceptance verdict changes only with a new operator
@@ -348,7 +371,7 @@ Current release truth is [RELEASE.md](RELEASE.md); the 2.2.21 worked example is
 Repo tooling: `scripts/stage-release-bundle.py` (stage/verify the 8-role bundle),
 `scripts/deploy/candidate-check.py`, `scripts/verify-release.py`,
 `scripts/deploy/mirror-pointer.py`, `scripts/rehearse-release.sh` (loopback rehearsal) and
-`tools/release/` helpers. The 2.2.21 lane's fetch/finalize/rollout/cleanup helpers are
+`tools/release/` helpers. The 2.2.22 lane's fetch/finalize/rollout/cleanup helpers are
 evidence-side, not repository commands. Do not tag, publish, move the pointer or deploy without
 the operator and the gates.
 
