@@ -118,7 +118,7 @@ control and no screen/mouse/keyboard input; the operator observes and switches v
 Terminal/Files/Runs/Screen tools stay operator-driven. The task thread is quiet (no `· 只读`
 suffix or `只读记录` footer; bookkeeping rows and repeated `runs.exec` arguments are suppressed),
 first-visit language follows the browser (`zh` → 中文, else English; a manual 中/EN switch
-persists), and Tasks offers `清除测试任务 (N)` / `Clear test tasks (N)` when ended
+persists), and Tasks offers `清除发布测试任务 (N)` / `Clear release test tasks (N)` when ended
 release/acceptance test records exist.
 
 **本机工具 → 文件 (2.2.21).** The Files tab pages a large folder through `files.list` `offset`

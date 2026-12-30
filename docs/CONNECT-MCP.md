@@ -524,7 +524,7 @@ remote Tasks read-only and cannot act on them.
   client or an `R-3 … probe` title; a bare `Release…` title is not a marker, so a real task that
   starts with that word stays) from this boot's retained task list and recent call cards;
   running probes, real tasks, audit rows and transactions stay. The page's
-  `清除测试任务 (N)` button and `summrise-ops release-cleanup` use it; audited as
+  `清除发布测试任务 (N)` button and `summrise-ops release-cleanup` use it; audited as
   `operator.tasks_cleared`.
 - **Page reads and events.** One live channel: `GET /events` SSE (self-only, loopback). Events:
   `task.started` (`origin: "api"|"auto"`; internal `legacy_txn` only for old machinery),

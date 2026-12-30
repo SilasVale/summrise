@@ -211,7 +211,7 @@ record. Evidence is the current doc or code path; the tests are mapped in *How t
 | FR-10 | **Private hostless group.** Create with offline recovery-anchor public key; join by invite; signed group state; admin co-sign/quorum; anchor recovery; direct one-hop calls; fleet tokens verified at target; group audit fanout; remote read-only observation; `member_page_destructive=false` default. | CURRENT | `device/device/src/group/**`; `docs/MASTER-DESIGN.md §4.5, §5.5`; `docs/ARCHITECTURE.md` |
 | FR-11 | **Audit and activity.** Local audit on each call; group rows audit at caller and target; client identity + `task_id`/`run_id`/`session_id`/`txn_id`; plain-language refusals; group Activity fanout partial/read-only; admin/token lifecycle events not in the feed; local-only history stays local. | CURRENT | `device/device/src/http/audit_query.rs`; `docs/ARCHITECTURE.md:225-234`; `docs/CONNECT-MCP.md:662-680` |
 | FR-12 | **Localization and responsive shell.** First-visit language follows the browser (`zh` → 中文, else English), manual 中/EN persists; Chinese chrome with technical nouns preserved; narrow/390 layouts; keyboard/Esc/focus; reduced motion. | CURRENT | `device/console-page/web/src/local/locale.ts`; `local.css`; `docs/MASTER-DESIGN.md §5.1`; `gate:local` 8 legs |
-| FR-13 | **Break-glass and release test cleanup.** Tray/menu **Stop AI Work** / **Resume AI Work**, `scripts/operator-stop`, `POST /api/local/operator/stop` (pause all, cancel in-flight calls/pending approvals, audit `operator.paused` reason `operator_stop`); `清除测试任务 (N)` clears only ended release/acceptance probe tasks. | CURRENT | `DHome.tsx`; `device/device/src/http/operator.rs`; `docs/PRODUCT.md`; `docs/MASTER-DESIGN.md §5.1` |
+| FR-13 | **Break-glass and release test cleanup.** Tray/menu **Stop AI Work** / **Resume AI Work**, `scripts/operator-stop`, `POST /api/local/operator/stop` (pause all, cancel in-flight calls/pending approvals, audit `operator.paused` reason `operator_stop`); `清除发布测试任务 (N)` clears only ended release/acceptance probe tasks and states its scope, the kept running count and the result inline. | CURRENT | `DHome.tsx`; `device/device/src/http/operator.rs`; `docs/PRODUCT.md`; `docs/MASTER-DESIGN.md §5.1` |
 | FR-14 | **Trust chain.** Signed release document + per-role sidecars; E2a internal-trust Authenticode for Windows payload and Setup; installer CI signs and verifies; managed devices import the internal root; release mirror/pointer/verify; rollback to previous. | CURRENT | `device/installer/signing/`; `.github/workflows/installer.yml`; `docs/MASTER-DESIGN.md §5.6`; `scripts/check-e2a-signing.mjs` |
 
 **Requirements that are explicitly quality/evidence targets, not features:** `R-1` visual/serial
@@ -722,7 +722,9 @@ that word and are kept). Running probes are kept and counted in `kept_running`; 
 are never touched; the Task's audit rows and transaction record stay. Core removes ended IDs and
 returns `{v:1, ok:true, cleared, task_ids, kept_running, at_ms}`.
 Audit row: `operator.tasks_cleared` with count/task_ids/kept_running. The page exposes
-`清除测试任务 (N)` in the Tasks column; `summrise-ops release-cleanup` calls the same route after
+`清除发布测试任务 (N)` in the Tasks column, with an inline scope line (ended count; running test
+tasks kept), a `测试` tag on test-task rows, and a success notice with the cleared/kept counts and
+whether the selected task fell back; `summrise-ops release-cleanup` calls the same route after
 ending its running probes. Running Tasks and operator work are never cleared.
 
 ## 3.4 Tool surface and profiles
@@ -1616,7 +1618,7 @@ title mirrors the route (`工作台` / settings tab). The topbar status uses hon
 
 | Region | Content | Behaviour / states |
 |---|---|---|
-| **工作台** | Recent-tasks column + selected Task thread; empty state with `连接 AI` and `本机工具`; `操作显示` card on a running Task; `本机工具` drawer; group panel/sheets when opened from 设备与群组; `清除测试任务 (N)` when ended test records exist. | The thread is read-only. No chat input, no user-message bubbles, no pause/approval/takeover/end/cancel/retry control. A remote machine's thread is read-only with a remote note. |
+| **工作台** | Recent-tasks column + selected Task thread; empty state with `连接 AI` and `本机工具`; `操作显示` card on a running Task; `本机工具` drawer; group panel/sheets when opened from 设备与群组; `清除发布测试任务 (N)` with inline scope and result when ended test records exist. | The thread is read-only. No chat input, no user-message bubbles, no pause/approval/takeover/end/cancel/retry control. A remote machine's thread is read-only with a remote note. |
 | **AI 接入** (`#settings/access`) | One-button **连接 AI** (zero inputs) → connection code auto-copied + QR; `已连接的 AI` merged list with name, plain status (`已连接` / `等待连接` / `最近使用 HH:MM`), scope (`仅这台电脑` / `N 台电脑`), lifetime, permission, `断开`; **高级选项** (closed): 30-min read-only connection, manual MCP facts, approval/emergency-stop note. | Joined: mints a this-machine, long-lived, operating fleet token; standalone: `/api/local/connect` → local install schema. No client name/scope/lifetime/profile/endpoint/token-type inputs on the first level. No token rendered inline. Policy change requires re-issue. |
 | **更新** (`#settings/update`) | Current version; update check; restart (`host.restart`, confirmed); restore previous version with honest no-previous/same-version states. | Update check is `POST /api/panel/update` + re-read `/api/local/update`; restart is explicit and disruptive; rollback is per device and starts the verified previous build. No AI task control. |
 | **设备与群组** (`#settings/devices`) | Device card (name, version, group; machine ID/page URL/data dir folded under `技术信息`); group overview (online machines, my role; group name/ID/status/members/anchor folded under details); group sub-pages 总览/机器/活动; `群组管理` panel (invite, pending changes, recovery, promote/remove/rename/sync/pair/leave folded under `更多管理操作`). | Group pages appear only while joined; remote machine 本机 pages are read-only notices. Group activity is advisory/partial. Pending proposals show human titles/states and local times. No remote approve/pause/takeover/end. |
@@ -1651,7 +1653,7 @@ exit and the tray stop. The same group create/join remains reachable from the gr
 - **Footer:** only the single read-only explanation / tasks-column hint; no `复制任务 ID`, no
   `展开实时画面`, no legacy overlay entry from the thread.
 - **Recent tasks:** title, state dot+word, client name/version/time; explicit Tasks only; ambient
-  reads are not Tasks; `清除测试任务 (N)` appears conditionally; selected/pinned task persists.
+  reads are not Tasks; `清除发布测试任务 (N)` appears conditionally; selected/pinned task persists.
 - **Other-running indicator:** a clickable button that selects another running Task; when exactly
   one Task is running and it is not selected, topbar says `1 个任务运行中`; when selected, it says
   `AI 正在操作`.
@@ -3006,8 +3008,8 @@ retired console/hub-entry/2.1.0 procedure is reintroduced as current.
 | **高级** | `#settings/advanced`; tool catalogue, plugins, memory, processes, tokens, recent operations/logs, **旧版桌面视图（调试）** (`打开旧版视图`). |
 | **本机工具** | The right-side local-tools drawer: **终端 / 文件 / 运行 / 屏幕** (Terminal/Files/Runs/Screen); works with or without a Task, no address change. |
 | **操作显示** | The in-thread read-only live card on a running Task: action line, plan step, honest badge, newest real frame, `放大` dialog (`画面`/`终端`/`命令` tabs when several kinds). |
-| **Badges** | `实时` / `已暂停` / `已断开` / `正在重连` / `正在连接` / `暂不可用` / `已结束` / `等待中`; `最近一步失败`; topbar `AI 正在操作` / `AI 已暂停` / `AI 已断开` / `1 个任务运行中`. |
-| **清除测试任务 (N)** | Button in the Tasks column for ended release/acceptance probe Tasks; calls `POST /api/local/operator/tasks/clear-tests {}`; never clears running/real Tasks; audit stays. |
+| **Badges** | `实时` / `已暂停` / `已断开` / `正在重连` / `正在连接` / `暂不可用` / `已结束` / `等待中`; `最近一步失败`; `进行中 · 有失败步骤` on running rows/chips; topbar `AI 正在操作` / `AI 已暂停` / `AI 已断开` / `1 个任务运行中` / `当前任务有失败步骤` / `N 个任务运行中 · 有失败步骤`. Running rows and the thread chip show `已暂停` while the local operator pause is active; remote tasks keep their own state. |
+| **清除发布测试任务 (N)** | Button in the Tasks column for ended release/acceptance probe Tasks; calls `POST /api/local/operator/tasks/clear-tests {}`; inline scope + `测试` row tag + success counts; never clears running/real Tasks; audit stays. |
 | **`approval_ui=0`** | The page's `/events` declaration that this viewer has no approval card; with only such viewers, an Ask fails fast `approval_unavailable` (`no_approval_surface`). |
 | **`/mcp`** | Local AI door; install token (`<data>/token`, 64 hex); stateful MCP 2025-06-18; this machine. |
 | **`/mcp/all`** | Group AI door; fleet token (`srm_…`) only; stateless between calls; one direct mesh hop; target verifies. |
