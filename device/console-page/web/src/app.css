@@ -448,6 +448,10 @@ button.primary:disabled { background: var(--panel-2); border-color: var(--line-s
 input[type="radio"] { accent-color: var(--accent); }
 button.chip { min-height: var(--control-h); }
 .error { color: var(--error); font-size: var(--fs-base); }
+/* The machine's raw answer is a visible disclosure under the page's sentence, never hover-only. */
+.error-answer { margin: var(--sp-1) 0 0; font-size: var(--fs-sm); color: var(--ink-muted); }
+.error-answer summary { cursor: pointer; display: inline-flex; align-items: center; min-height: var(--control-h); }
+.error-answer p { margin: var(--sp-1) 0 0; color: var(--ink); overflow-wrap: anywhere; white-space: pre-wrap; }
 /* D8: a control the device refused is marked invalid, not only coloured red below it. */
 input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--error); }
 input[aria-invalid="true"]:focus, select[aria-invalid="true"]:focus, textarea[aria-invalid="true"]:focus { outline-color: var(--error); }

@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FileDiffPane } from "./FileDiffPane";
 import { resetDeviceLocalBootstrapForTest } from "./deviceLocal";
+import { resetLocaleForTest } from "./local/locale";
 
 type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -52,6 +53,7 @@ async function showChange(session: string) {
 
 beforeEach(() => {
   resetDeviceLocalBootstrapForTest();
+  resetLocaleForTest("en");
 });
 
 afterEach(() => {
@@ -94,7 +96,7 @@ describe("FileDiffPane in device-local context", () => {
     expect(headers["x-summrise-panel"]).toBe("panel-secret");
   });
 
-  it("says no baseline for a foreign session, in the pane's own sentence (the detail is never echoed)", async () => {
+  it("says no baseline for a foreign session with the next step, and shows the machine's answer visibly", async () => {
     const detail =
       "there is no baseline for this session in this boot; write the file in this session and retry";
     const fetchFn = loopbackFetch(() => answer(false, { error: "no_baseline", detail }));
@@ -103,11 +105,47 @@ describe("FileDiffPane in device-local context", () => {
 
     await waitFor(() =>
       expect(screen.getByRole("status")).toHaveTextContent(
-        "Diff refused: no baseline exists for this session in this boot."
+        "Diff refused: There is no write baseline for this file in this boot. Save the file once in this session, then show the change again."
       )
     );
     expect(container.querySelector(".files-diff-text")).toBeNull();
-    expect(document.body.textContent).not.toContain(detail);
+    // The endpoint's detail is a fixed next-action word with no host path; it is visible in a
+    // disclosure, reachable without hovering.
+    const answerBlock = container.querySelector('details[data-lf-diff-answer="true"]');
+    expect(answerBlock).not.toBeNull();
+    expect(answerBlock).toHaveTextContent("The machine's answer");
+    expect(answerBlock?.querySelector("p")).toHaveTextContent(detail);
+  });
+
+  it("treats a named 4xx refusal as the machine answering, not a bad connection", async () => {
+    const fetchFn = loopbackFetch(() =>
+      answer(false, { error: "host_not_allowed", detail: "use the local page on this machine" })
+    );
+    const { container } = render(<FileDiffPane path="notes.txt" fetchFn={fetchFn} />);
+    await showChange("w-1");
+
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "The machine refused the diff (host_not_allowed). Check the path and session, then try again."
+      )
+    );
+    expect(container.textContent).not.toContain("Check that the machine is online");
+    expect(container.querySelector('details[data-lf-diff-answer="true"]')?.textContent).toContain(
+      "use the local page on this machine"
+    );
+  });
+
+  it("speaks Chinese in the Chinese Files page", async () => {
+    resetLocaleForTest("zh");
+    const fetchFn = loopbackFetch(() => answer(true, diffView()));
+    render(<FileDiffPane path="notes.txt" fetchFn={fetchFn} />);
+    expect(await screen.findByText("本次会话的更改")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "查看更改" })).toBeInTheDocument();
+    fireEvent.change(screen.getByDisplayValue("machine"), { target: { value: "w-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "查看更改" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("差异已就绪。"));
+    expect(screen.getByRole("button", { name: "关闭" })).toBeInTheDocument();
+    expect(screen.getByLabelText("工作区差异文本")).toBeInTheDocument();
   });
 
   it("names a truncated window as partial", async () => {
@@ -151,7 +189,7 @@ describe("FileDiffPane in device-local context", () => {
 
     await waitFor(() =>
       expect(screen.getByRole("status")).toHaveTextContent(
-        "Diff refused: the file is not UTF-8 text."
+        "Diff refused: The file is not UTF-8 text, so it cannot be diffed. Use a text file and try again."
       )
     );
   });
@@ -163,7 +201,7 @@ describe("FileDiffPane in device-local context", () => {
 
     await waitFor(() =>
       expect(screen.getByRole("status")).toHaveTextContent(
-        "Diff could not be loaded: the device returned an invalid answer."
+        "Diff could not be loaded: the machine returned an invalid answer. Try again shortly."
       )
     );
     expect(container.querySelector(".files-diff-text")).toBeNull();

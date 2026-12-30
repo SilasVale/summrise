@@ -390,7 +390,7 @@ export function RunsPage({
           {t(`正在读取运行 ${detailId}…`, `Reading run ${detailId}…`)}
         </p>
       )}
-      {detailError && <p className="error" role="alert" title={detailError.detail}>{detailError.text}</p>}
+      {detailError && <ErrorLine title={detailError.detail}>{detailError.text}</ErrorLine>}
 
       <div className="runs-workarea">
         <section className="runs-history-pane" aria-label={t("最近的运行", "Recent runs")}>

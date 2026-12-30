@@ -2602,16 +2602,12 @@ export function TerminalWorkspace({
           )}
         />
       )}
-      {status && (
-        <p
-          className={
-            status.tone === "error" || status.text.startsWith("Could not") ? "error" : "hint"
-          }
-          title={status.detail}
-        >
-          {status.text}
-        </p>
-      )}
+      {status &&
+        (status.tone === "error" || status.text.startsWith("Could not") ? (
+          <ErrorLine title={status.detail}>{status.text}</ErrorLine>
+        ) : (
+          <p className="hint">{status.text}</p>
+        ))}
 
       {/* The jump's success or miss is the one answer here a screen reader must hear: it arrives
           after a click and has no other visible focus change. It is its own status region so the
@@ -2680,7 +2676,7 @@ export function TerminalWorkspace({
               </div>
             </div>
             {listError ? (
-              <p className="error" role="alert" title={listError.detail}>{listError.text}</p>
+              <ErrorLine title={listError.detail}>{listError.text}</ErrorLine>
             ) : available.length > 0 ? (
               <SessionPicker entries={available} onAttach={attachTo} tokenNames={tokenNames} />
             ) : listing ? (

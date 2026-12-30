@@ -58,8 +58,8 @@ export function ScreenPage({
    * The helper captures only its own session's desktop; a session whose state is not `active` or
    * `connected` has no displayed desktop, and the device's answer is Windows' refusal (`os error 5`
    * when the capture thread cannot attach to the input desktop) rather than a picture. This is the
-   * fact the Machine tab already draws as `Helper session 2` and `#2 disconnected`, said here before
-   * the press. `undefined`/null is "the device did not say", and a state this page does not know is
+   * fact 设置 → 高级 → 机器事实 already draws as `Helper session 2` and `#2 disconnected`, said here
+   * before the press. `undefined`/null is "the device did not say", and a state this page does not know is
    * left to the device's answer: no state is invented.
    */
   helperSession?: number | null;
@@ -135,13 +135,22 @@ export function ScreenPage({
         cause instanceof ToolError &&
         !cause.fromDevice &&
         (cause.delivery === "outcome_unknown" || cause.delivery === "not_sent");
+      const helperIssue =
+        /per-user helper|input desktop|could not attach|session is locked|not being displayed|os error 5|access is denied|拒绝访问/i.test(
+          sentence
+        );
       setError({
         text: transport
           ? sentence
-          : t(
-              "无法截取屏幕。请在“机器”标签页检查辅助程序的会话，然后重试。",
-              "The screen could not be captured. Check the helper's session on the Machine tab, then try again."
-            ),
+          : helperIssue
+            ? t(
+                "无法截取屏幕：机器没有可用的桌面画面。请在“设置 → 高级 → 机器事实”查看启动助手与会话状态，或按下面的下一步处理后重试。",
+                "The screen could not be captured. The machine has no usable desktop picture. Check the launch helper and its session under Settings → Advanced → Machine facts, or follow the next step below, then try again."
+              )
+            : t(
+                "无法截取屏幕。请查看下面的机器答复；如与启动助手有关，可到“设置 → 高级 → 机器事实”查看状态后重试。",
+                "The screen could not be captured. Read the machine's answer below; if it concerns the launch helper, check its state under Settings → Advanced → Machine facts, then try again."
+              ),
         detail: transport ? undefined : sentence
       });
     } finally {
@@ -296,15 +305,15 @@ export function ScreenPage({
             {helperMissing && (
               <p className="hint screen-capture-reason" id="screen-helper-missing">
                 {t(
-                  "截取已关闭：用户级辅助程序尚未注册，因此截取会被拒绝。它会在已登录用户的桌面会话中启动；“机器”标签页会显示其状态。",
-                  "Capture is off: the per-user helper has not registered, so a capture will be refused. It starts in the signed-in user's desktop session; the Machine tab shows its state."
+                  "截取已关闭：用户级辅助程序尚未注册，因此截取会被拒绝。它会在已登录用户的桌面会话中启动；“设置 → 高级 → 机器事实”的“启动助手”会显示其状态。",
+                  "Capture is off: the per-user helper has not registered, so a capture will be refused. It starts in the signed-in user's desktop session; Launch helper under Settings → Advanced → Machine facts shows its state."
                 )}
               </p>
             )}
 
             {/* THE SESSION ROW IS THE OTHER HALF OF THE SAME INVITATION. A helper registered in a
                 disconnected or idle session cannot reach an input desktop, and the device answers
-                with Windows' `os error 5`; the Machine tab's `Helper session 2` and `#2 disconnected`
+                with Windows' `os error 5`; 机器事实's `Helper session 2` and `#2 disconnected`
                 are already the explanation. Say it with the way out, and disable the press: this is
                 not a poll-old hint like registration, it is the session the helper is in. The fleet
                 polls every five seconds, so connecting the session re-enables the button. */}
