@@ -2907,11 +2907,17 @@ async fn clear_tests_route_removes_only_ended_release_and_r3_probes() {
     let base = device_base(&device);
     let origin = device_origin(&device);
 
-    // Ended test tasks: a `Release …` title, an `R-3 … probe` title, and a release-probe client
-    // whose title does not look like a probe. The real ended task and the running Release task
-    // must survive a clear.
-    let (mut release_client, release_id) =
-        clear_tests_begin(&device, "Release probe 2.2.19", None).await;
+    // Ended test tasks: the release-probe client (with a title that does not look like a probe),
+    // a probe-client task with a `Release probe …` title, and an `R-3 … probe` title run under a
+    // real client. A real ended task that merely starts with `Release`, a title-only
+    // `Release probe …` with no probe client, the unrelated real task and a running probe must
+    // all survive a clear.
+    let (mut release_client, release_id) = clear_tests_begin(
+        &device,
+        "Release probe 2.2.19",
+        Some("Summrise Release Probe 2.2.19"),
+    )
+    .await;
     clear_tests_end(&mut release_client, &release_id).await;
     let (mut r3_client, r3_id) = clear_tests_begin(
         &device,
@@ -2929,8 +2935,18 @@ async fn clear_tests_route_removes_only_ended_release_and_r3_probes() {
     clear_tests_end(&mut attributed_client, &attributed_id).await;
     let (mut real_client, real_id) = clear_tests_begin(&device, "TAPD 文档上传F盘", None).await;
     clear_tests_end(&mut real_client, &real_id).await;
-    let (_running_client, running_id) =
-        clear_tests_begin(&device, "Release live probe 2.2.19", None).await;
+    let (mut release_notes_client, release_notes_id) =
+        clear_tests_begin(&device, "Release notes 2.2.22", None).await;
+    clear_tests_end(&mut release_notes_client, &release_notes_id).await;
+    let (mut title_only_client, title_only_id) =
+        clear_tests_begin(&device, "Release probe 2.2.19", None).await;
+    clear_tests_end(&mut title_only_client, &title_only_id).await;
+    let (_running_client, running_id) = clear_tests_begin(
+        &device,
+        "Release live probe 2.2.19",
+        Some("Summrise Release Probe 2.2.19"),
+    )
+    .await;
 
     // The route is loopback + same-origin and takes exactly `{}`.
     let (status, refused) = http_post(
@@ -2990,6 +3006,14 @@ async fn clear_tests_route_removes_only_ended_release_and_r3_probes() {
         );
     }
     assert!(listed.contains(&real_id.as_str()), "real task kept: {list}");
+    assert!(
+        listed.contains(&release_notes_id.as_str()),
+        "real Release… task kept: {list}"
+    );
+    assert!(
+        listed.contains(&title_only_id.as_str()),
+        "unattributed Release probe title kept: {list}"
+    );
     assert!(
         listed.contains(&running_id.as_str()),
         "running Release probe kept: {list}"

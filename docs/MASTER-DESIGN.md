@@ -716,10 +716,11 @@ plumbed through the direct-target executor so channel close cancels then drains 
 
 **Clear test tasks (2.2.19).** `POST /api/local/operator/tasks/clear-tests {}` removes only *ended*
 release/acceptance probe Tasks from this boot's retained Task list and recent call cards. A test
-Task is an explicit (`api`) Task whose client name starts with `Summrise Release Probe`, whose title
-starts with `Release`, or whose title is an `R-3 … probe`; running probes are kept and counted in
-`kept_running`; real/operator Tasks are never touched; the Task's audit rows and transaction record
-stay. Core removes ended IDs and returns `{v:1, ok:true, cleared, task_ids, kept_running, at_ms}`.
+Task is an explicit (`api`) Task whose client name starts with `Summrise Release Probe` or whose
+title is an `R-3 … probe`; a bare `Release…` title is not a probe marker (real Tasks can start with
+that word and are kept). Running probes are kept and counted in `kept_running`; real/operator Tasks
+are never touched; the Task's audit rows and transaction record stay. Core removes ended IDs and
+returns `{v:1, ok:true, cleared, task_ids, kept_running, at_ms}`.
 Audit row: `operator.tasks_cleared` with count/task_ids/kept_running. The page exposes
 `清除测试任务 (N)` in the Tasks column; `summrise-ops release-cleanup` calls the same route after
 ending its running probes. Running Tasks and operator work are never cleared.

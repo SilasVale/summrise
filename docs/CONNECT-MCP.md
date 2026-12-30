@@ -521,8 +521,9 @@ remote Tasks read-only and cannot act on them.
   (`task.ended_by_operator`). Page-only, audited.
 - **Clear test tasks (2.2.19).** `POST /api/local/operator/tasks/clear-tests {}` removes only
   *ended* release/acceptance probe tasks (explicit `api` tasks with the `Summrise Release Probe…`
-  client, a `Release…` title or an `R-3 … probe` title) from this boot's retained task list and
-  recent call cards; running probes, real tasks, audit rows and transactions stay. The page's
+  client or an `R-3 … probe` title; a bare `Release…` title is not a marker, so a real task that
+  starts with that word stays) from this boot's retained task list and recent call cards;
+  running probes, real tasks, audit rows and transactions stay. The page's
   `清除测试任务 (N)` button and `summrise-ops release-cleanup` use it; audited as
   `operator.tasks_cleared`.
 - **Page reads and events.** One live channel: `GET /events` SSE (self-only, loopback). Events:

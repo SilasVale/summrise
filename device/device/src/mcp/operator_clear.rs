@@ -17,9 +17,10 @@ impl DeviceServer {
     /// `POST /api/local/operator/tasks/clear-tests`: remove ended release/acceptance probe tasks
     /// from this boot's retained task list and audit `operator.tasks_cleared`.
     ///
-    /// Only `origin=api` tasks that are already ended and whose client is the release probe
-    /// (`Summrise Release Probe …`), whose title starts with `Release`, or whose title is an
-    /// `R-3 … probe`, are removed. Running tasks, operator work and automatic-task records stay
+    /// Only `origin=api` tasks that are already ended and carry an explicit probe marker — the
+    /// release-probe client (`Summrise Release Probe …`) or an `R-3 … probe` title — are removed.
+    /// A real task that merely happens to start with `Release` is kept. Running tasks, operator
+    /// work and automatic-task records stay
     /// untouched. The task's audit rows and its transaction record are kept; only the page-facing
     /// task record and its recent call cards go.
     pub(crate) async fn operator_clear_test_tasks(&self) -> Result<Value, OperatorError> {
@@ -60,8 +61,9 @@ impl DeviceServer {
 }
 
 /// Whether a task is a release/acceptance probe: an explicit (`api`) task with the release probe
-/// client, a title starting with `Release`, or an `R-3 … probe` title. The clear route may remove
-/// only the ended ones; a running probe is counted and kept.
+/// client or an `R-3 … probe` title. A bare `Release…` title is not a marker — a real task can
+/// legitimately start with that word, so it is kept. The clear route may remove only the ended
+/// ones; a running probe is counted and kept.
 fn is_test_task(task: &Task) -> bool {
     if task.origin != TaskOrigin::Api {
         return false;
@@ -74,6 +76,5 @@ fn is_test_task(task: &Task) -> bool {
         return true;
     }
     let title = task.title.trim();
-    title.starts_with("Release")
-        || (title.starts_with("R-3 ") && title.to_ascii_lowercase().contains("probe"))
+    title.starts_with("R-3 ") && title.to_ascii_lowercase().contains("probe")
 }

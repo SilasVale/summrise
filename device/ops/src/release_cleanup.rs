@@ -8,8 +8,8 @@
 //! `POST /api/local/operator/tasks/ID/end {"outcome":"completed","reason":"release_cleanup"}`.
 //! Then it calls `POST /api/local/operator/tasks/clear-tests {}`, which drops the *ended*
 //! release/acceptance probe tasks (explicit `api` tasks whose client starts with `Summrise
-//! Release Probe`, whose title starts with `Release`, or whose title is an `R-3 … probe`) from the
-//! page's retained task list without touching running tasks, operator work or real records.
+//! Release Probe`, or whose title is an `R-3 … probe`) from the page's retained task list without
+//! touching running tasks, operator work or real records.
 //! Matching for the running end step follows the old cleanup's rule plus the same probe rule:
 //! `origin=auto` tasks started at or after `--cutoff-ms`, and `origin=api` probe tasks started at
 //! or after the cutoff. Unrelated tasks are never touched.
@@ -82,12 +82,12 @@ fn encode_path_segment(segment: &str) -> String {
     out
 }
 
-/// Whether a task title is a release/acceptance probe: `Release…`, or an `R-3 … probe`. The
-/// release-cleanup rule is version-agnostic so a rollout never needs a code edit to clean up its
-/// own probe tasks.
+/// Whether a task title is a release/acceptance probe: an `R-3 … probe`. A bare `Release…` title is
+/// not a marker — a real task can start with that word — so probe tasks created by the release
+/// scripts are matched by their client attribution instead. The rule is version-agnostic so a
+/// rollout never needs a code edit to clean up its own probe tasks.
 fn is_probe_title(title: &str) -> bool {
-    title.starts_with("Release")
-        || (title.starts_with("R-3 ") && title.to_ascii_lowercase().contains("probe"))
+    title.starts_with("R-3 ") && title.to_ascii_lowercase().contains("probe")
 }
 
 /// Whether a task summary carries the release-probe client attribution (`Summrise Release Probe…`).
@@ -99,9 +99,9 @@ fn is_probe_client(task: &Value) -> bool {
 }
 
 /// Whether a task summary is one the cleanup owns: `origin=auto` at/after the cutoff, or an
-/// `origin=api` release/acceptance probe (probe client, `title` starts with `Release`, or an
-/// `R-3 … probe`) at/after the cutoff. The rule is version-agnostic so a rollout never needs a
-/// code edit to clean up its own probe tasks.
+/// `origin=api` release/acceptance probe (probe client or an `R-3 … probe` title) at/after the
+/// cutoff. A real `Release…` task with no probe marker is never a target. The rule is
+/// version-agnostic so a rollout never needs a code edit to clean up its own probe tasks.
 pub fn is_cleanup_target(task: &Value, cutoff_ms: u64) -> bool {
     let started = task
         .get("started_at_ms")
@@ -441,6 +441,17 @@ mod tests {
         })
     }
 
+    fn probe_task(id: &str, title: &str, state: &str, started: u64) -> Value {
+        json!({
+            "task_id": id,
+            "origin": "api",
+            "title": title,
+            "client": { "name": "Summrise Release Probe 2.2.19" },
+            "state": state,
+            "started_at_ms": started,
+        })
+    }
+
     #[test]
     fn matching_follows_the_old_cleanup_rule() {
         let cutoff = 1_000u64;
@@ -448,10 +459,10 @@ mod tests {
             "tasks": [
                 task("auto-new", "auto", "anything", "running", 1_500),
                 task("auto-old", "auto", "anything", "running", 500),
-                task("probe-new", "api", "Release probe 2.2.16", "running", 1_500),
+                probe_task("probe-new", "Release probe 2.2.16", "running", 1_500),
                 task("probe-nonrelease", "api", "Other 2.2.16", "running", 1_500),
-                task("probe-any-version", "api", "Release probe 2.2.15", "running", 1_500),
-                task("probe-old", "api", "Release probe 2.2.16", "running", 500),
+                probe_task("probe-any-version", "Release probe 2.2.15", "running", 1_500),
+                probe_task("probe-old", "Release probe 2.2.16", "running", 500),
                 task("r3-new", "api", "R-3 2026-12-29 real DSH attribution probe (2.2.19)", "running", 1_500),
                 task("r3-old", "api", "R-3 2026-12-29 real DSH attribution probe (2.2.18)", "running", 500),
                 task("r3-not-probe", "api", "R-3 2026-12-29 report", "running", 1_500),
@@ -463,6 +474,8 @@ mod tests {
                     "state": "running",
                     "started_at_ms": 1_500,
                 }),
+                // A real task whose title happens to start with "Release" is never a probe.
+                task("real-release-title", "api", "Release notes 2.2.21", "running", 1_500),
                 json!({
                     "task_id": "real-client",
                     "origin": "api",
@@ -489,14 +502,16 @@ mod tests {
             ]
         );
         // The same predicate, applied to an ended task, identifies the clear-tests targets.
-        let ended = task(
-            "ended-probe",
+        let ended = probe_task("ended-probe", "Release probe 2.2.19", "completed", 1_500);
+        assert!(is_cleanup_target(&ended, cutoff));
+        let ended_real = task(
+            "ended-real-release",
             "api",
-            "Release probe 2.2.19",
+            "Release notes 2.2.21",
             "completed",
             1_500,
         );
-        assert!(is_cleanup_target(&ended, cutoff));
+        assert!(!is_cleanup_target(&ended_real, cutoff));
     }
 
     #[test]

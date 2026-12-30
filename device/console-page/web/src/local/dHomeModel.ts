@@ -228,15 +228,15 @@ const ENDED_TASK_STATES: ReadonlySet<AiTask["state"]> = new Set(["completed", "a
 
 /**
  * The device's release/acceptance probe rule for `clear-tests`, mirrored exactly: an explicit
- * (`api`) task only, with the release probe client, a trimmed title starting with `Release`, or
- * an `R-3 … probe` title (case-insensitive "probe"). Real operator work and automatic records
- * never match, and running probes still match the test predicate but are not ended.
+ * (`api`) task only, with the release probe client or an `R-3 … probe` title (case-insensitive
+ * "probe"). A real task whose title merely starts with `Release` does not match, and neither do
+ * real operator work or automatic records. Running probes still match the test predicate but are
+ * not ended.
  */
 export function isTestTask(task: Pick<AiTask, "origin" | "title" | "client">): boolean {
   if (task.origin !== "api") return false;
   if (task.client !== null && task.client.name.startsWith("Summrise Release Probe")) return true;
   const title = task.title.trim();
-  if (title.startsWith("Release")) return true;
   return title.startsWith("R-3 ") && title.toLowerCase().includes("probe");
 }
 

@@ -452,13 +452,18 @@ function releaseTask(state) {
   };
 }
 
-/** An ended real operator task with lifecycle rows, a handback action and a runs.exec call. */
+/**
+ * An ended real operator task with lifecycle rows, a handback action and a runs.exec call. Its
+ * title deliberately starts with `Release`: that word alone is not a probe marker, so the
+ * clear-tests fixture proves a real `Release…` task survives while the probe client is what marks
+ * the ended probe for removal.
+ */
 function realEndedTask(state) {
   const day = state.dayBase;
   const endedAt = day - 20_000;
   const started = day - 30_000;
   const calls = [
-    { trace: 'tr-rb', task_id: REAL_ENDED_ID, tool: 'task.begin', plan_step: 0, title: 'Start task', args_summary: '核对 checkout 页面', state: 'done', started_at_ms: started, ended_at_ms: started + 100, ms: 100 },
+    { trace: 'tr-rb', task_id: REAL_ENDED_ID, tool: 'task.begin', plan_step: 0, title: 'Start task', args_summary: 'Release notes 2.2.22', state: 'done', started_at_ms: started, ended_at_ms: started + 100, ms: 100 },
     { trace: 'tr-rh', task_id: REAL_ENDED_ID, tool: 'task.handback', plan_step: 0, title: '交还任务', args_summary: 'all', state: 'done', started_at_ms: started + 500, ended_at_ms: started + 700, ms: 200 },
     { trace: 'tr-rx', task_id: REAL_ENDED_ID, tool: 'runs.exec', plan_step: 1, title: 'npm test', args_summary: commandArgs('npm', ['test']), state: 'done', started_at_ms: started + 1_000, ended_at_ms: started + 2_000, ms: 1_000, run_id: 'run-real-1', session_id: 'run:run-real-1' },
     { trace: 'tr-rf', task_id: REAL_ENDED_ID, tool: 'files.read', plan_step: 1, title: '读取 checkout 页面', args_summary: 'src/pages/checkout/index.tsx', state: 'done', started_at_ms: started + 2_500, ended_at_ms: started + 2_700, ms: 200 },
@@ -466,7 +471,7 @@ function realEndedTask(state) {
   ];
   const sessions = [{ session_id: 'run:run-real-1', kind: 'run', tool: 'runs.exec', state: 'closed', target: 'run-real-1', call: 'tr-rx', started_at_ms: started + 1_000 }];
   return {
-    task_id: REAL_ENDED_ID, title: '核对 checkout 页面', state: 'completed', origin: 'api', plan: null,
+    task_id: REAL_ENDED_ID, title: 'Release notes 2.2.22', state: 'completed', origin: 'api', plan: null,
     started_at_ms: started, updated_at_ms: endedAt, last_activity_ms: endedAt,
     ended_at_ms: endedAt, duration_ms: endedAt - started,
     paused: false, ai_detached: false, current_step: null,
@@ -517,7 +522,7 @@ function isTestTask(task) {
   if (task.origin !== 'api') return false;
   if (typeof task.client?.name === 'string' && task.client.name.startsWith('Summrise Release Probe')) return true;
   const title = String(task.title ?? '').trim();
-  return title.startsWith('Release') || (title.startsWith('R-3 ') && title.toLowerCase().includes('probe'));
+  return title.startsWith('R-3 ') && title.toLowerCase().includes('probe');
 }
 
 function isEndedTask(task) {

@@ -188,15 +188,17 @@ describe("the home status matrix", () => {
 });
 
 describe("release test task detection (mirrors the device clear-tests rule)", () => {
-  it("matches the probe client, Release titles and R-3 probe titles, only for api-origin tasks", () => {
+  it("matches the probe client and R-3 probe titles, only for api-origin tasks", () => {
     const probeClient = { name: "Summrise Release Probe 2.2.19", version: "2.2.19" };
     expect(isTestTask(task({ client: probeClient, title: "核对 checkout 页面" }))).toBe(true);
     expect(isTestTask(task({ client: { name: "Summrise Release Probe", version: "" } }))).toBe(true);
     expect(isTestTask(task({ client: { name: "Summrise Release Probe Extra", version: "" } }))).toBe(true);
     expect(isTestTask(task({ client: { name: "Summrise Release", version: "" } }))).toBe(false);
     expect(isTestTask(task({ client: { name: "summrise release probe", version: "" } }))).toBe(false);
-    expect(isTestTask(task({ title: "Release probe 2.2.19" }))).toBe(true);
-    expect(isTestTask(task({ title: "  Release acceptance run" }))).toBe(true);
+    // A bare Release… title is not an explicit probe marker: a real task can start with it.
+    expect(isTestTask(task({ title: "Release probe 2.2.19" }))).toBe(false);
+    expect(isTestTask(task({ title: "  Release acceptance run" }))).toBe(false);
+    expect(isTestTask(task({ title: "Release notes 2.2.22" }))).toBe(false);
     expect(isTestTask(task({ title: "release probe 2.2.19" }))).toBe(false);
     expect(isTestTask(task({ title: "R-3 probe 2.2.19" }))).toBe(true);
     expect(isTestTask(task({ title: "R-3 acceptance PROBE" }))).toBe(true);
@@ -214,11 +216,12 @@ describe("release test task detection (mirrors the device clear-tests rule)", ()
   it("selects only ended test tasks and excludes running/handed-over probes and real records", () => {
     const tasks = [
       task({ id: "ended-client", state: "completed", title: "任意标题", client: { name: "Summrise Release Probe 2.2.19", version: "2.2.19" } }),
-      task({ id: "ended-release", state: "aborted", title: "Release probe 2.2.19" }),
+      task({ id: "ended-release", state: "aborted", title: "Release probe 2.2.19", client: { name: "Summrise Release Probe", version: "" } }),
       task({ id: "ended-r3", state: "expired", title: "R-3 probe 2.2.19" }),
-      task({ id: "running-probe", state: "running", title: "Release live probe 2.2.19" }),
-      task({ id: "handed-over-probe", state: "handed_over", title: "Release handed over probe" }),
+      task({ id: "running-probe", state: "running", title: "Release live probe 2.2.19", client: { name: "Summrise Release Probe", version: "" } }),
+      task({ id: "handed-over-probe", state: "handed_over", title: "Release handed over probe", client: { name: "Summrise Release Probe", version: "" } }),
       task({ id: "auto-release", state: "completed", origin: "auto", title: "Release probe 2.2.19" }),
+      task({ id: "real-release-title", state: "completed", title: "Release notes 2.2.22" }),
       task({ id: "real-ended", state: "completed", title: "核对 checkout 页面" }),
       task({ id: "real-running", state: "running", title: "修复 checkout 布局" })
     ];

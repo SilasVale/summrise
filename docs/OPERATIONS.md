@@ -279,7 +279,8 @@ summrise-ops release-cleanup --cutoff-ms <rollout-start-ms> --label <label> \
 
 `--port` defaults to 18080. The command waits ~12 s, probes `/`, `/api/panel` and
 `/api/local/tasks`, ends only matching auto tasks at/after the cutoff and release probe tasks
-(`Release…`, `Summrise Release Probe…` client, `R-3 … probe`), then calls
+(the `Summrise Release Probe…` client or an `R-3 … probe` title; a bare `Release…` title is not a
+marker), then calls
 `POST /api/local/operator/tasks/clear-tests {}` (clears only *ended* test records; running tasks,
 real tasks and audit rows stay), posts the result JSON to the receiver, and unregisters its
 cleanup task if present; it never deletes `summrise-ops.exe`. 2.2.21: 9VH cleared 4
