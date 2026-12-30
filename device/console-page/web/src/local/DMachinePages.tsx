@@ -266,15 +266,6 @@ function MachineRemoteNotice(props: {
 
 // ── Tool catalogue metadata ──────────────────────────────────────────────────────────────────
 
-/** The tools whose default policy asks before the call (the same set as `DAccess.tsx`). */
-const DEFAULT_ASK_TOOLS: ReadonlySet<string> = new Set([
-  "terminal.write",
-  "runs.exec",
-  "files.write",
-  "files.mkdir",
-  "host.restart"
-]);
-
 type CapabilityMeta = { key: string; zh: string; en: string };
 
 /** Capability group order and bilingual labels on the 工具 page. */
@@ -390,11 +381,14 @@ const TOOL_ZH: Readonly<Record<string, string>> = {
   "journal.day": "按入口统计某一天的调用与失败"
 };
 
-type ToolTagKind = "ask" | "write" | "read" | "unknown";
+type ToolTagKind = "write" | "read" | "unknown";
 
-/** The row's default-policy tag: 需确认 beats 修改 beats 只读; an unread flag is 未标注. */
+/**
+ * The row's action tag, from the registry's destructive annotation only. It deliberately says
+ * nothing about approval: the runtime default policy has an empty `ask_tools`, and this page has
+ * no approval surface, so "需确认" was a promise the product does not keep.
+ */
 function toolTagKind(tool: CatalogueTool): ToolTagKind {
-  if (DEFAULT_ASK_TOOLS.has(tool.name)) return "ask";
   if (tool.destructive === true) return "write";
   if (tool.destructive === false) return "read";
   return "unknown";
@@ -402,8 +396,6 @@ function toolTagKind(tool: CatalogueTool): ToolTagKind {
 
 function toolTagLabel(kind: ToolTagKind, tr: Tr): string {
   switch (kind) {
-    case "ask":
-      return tr("需确认", "Needs approval");
     case "write":
       return tr("修改", "Modifies");
     case "read":
@@ -641,8 +633,8 @@ function ToolsCatalogueCard({ catalogue }: { catalogue: ReturnType<typeof useToo
 
       <p className="d-machine-footnote" data-lf-tools-footnote="true">
         {tr(
-          "标签为默认策略下的典型动作：只读 / 修改 / 需确认（默认询问 terminal.write、runs.exec、files.write、files.mkdir、host.restart；浏览器动作默认允许）。core 38 个默认下发，full 另加 19 个管理工具；实际以「AI 接入」为准。",
-          "Tags are typical actions under the default policy: read-only / modify / needs approval (by default the page asks for terminal.write, runs.exec, files.write, files.mkdir and host.restart; browser actions are allowed by default). Core ships 38 by default and full adds 19 management tools; the actual policy in AI access applies."
+          "标签只表示动作类别（只读 / 修改 / 未标注），不是审批要求。此版本默认策略不要求逐次确认：AI 会直接执行这些工具；页面没有逐次确认入口，需要确认的调用会直接失败。要停止 AI，请用桌面托盘 Stop AI Work；要断开一条 AI 连接，请到「AI 接入」。core 38 个默认下发，full 另加 19 个管理工具。",
+          "Tags describe the action class only (read-only / modifies / unlabeled); they are not approval requirements. The default policy in this version asks for nothing per call: the AI runs these tools directly, and this page has no approval surface, so a call that requires confirmation fails instead. To stop the AI use the desktop tray Stop AI Work; to disconnect an AI client open AI access. Core ships 38 by default and full adds 19 management tools."
         )}
       </p>
     </section>
@@ -697,6 +689,8 @@ function PluginsCard({ device }: { device: Device }) {
   const [addOpen, setAddOpen] = useState(false);
   const [addPath, setAddPath] = useState("");
   const [addError, setAddError] = useState<string | null>(null);
+  const [addPreview, setAddPreview] = useState<PluginSummary | null>(null);
+  const [checkingAdd, setCheckingAdd] = useState(false);
   const [adding, setAdding] = useState(false);
 
   const [busy, setBusy] = useState<{ namespace: string; action: "restart" | "remove" } | null>(null);
@@ -734,6 +728,8 @@ function PluginsCard({ device }: { device: Device }) {
     setAddOpen(false);
     setAddPath("");
     setAddError(null);
+    setAddPreview(null);
+    setCheckingAdd(false);
     setAdding(false);
     setBusy(null);
     setConfirmRemove(null);
@@ -752,7 +748,7 @@ function PluginsCard({ device }: { device: Device }) {
   }, [reload]);
 
   const refresh = () => {
-    if (busy !== null || adding) return;
+    if (busy !== null || adding || checkingAdd) return;
     detailTicket.current += 1;
     setDetail(null);
     setActionError(null);
@@ -817,26 +813,44 @@ function PluginsCard({ device }: { device: Device }) {
   };
 
   const openAdd = () => {
-    if (adding) return;
+    if (adding || checkingAdd) return;
     setAddError(null);
+    setAddPreview(null);
     setAddOpen((open) => !open);
   };
 
   const cancelAdd = () => {
-    if (adding) return;
+    if (adding || checkingAdd) return;
     setAddOpen(false);
     setAddPath("");
     setAddError(null);
+    setAddPreview(null);
   };
 
   const submitAdd = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const path = addPath.trim();
-    if (path === "" || adding || busy !== null) return;
+    if (path === "" || adding || checkingAdd || busy !== null) return;
     const mine = life.current;
-    setAdding(true);
     setAddError(null);
     setNotice(null);
+    // Installing runs unsandboxed code, so the first submit only reads the manifest; the plugin
+    // is installed after the operator sees what it is and confirms.
+    if (addPreview === null) {
+      setCheckingAdd(true);
+      try {
+        const summary = await inspectPlugin(device.id, path);
+        if (mine !== life.current) return;
+        setCheckingAdd(false);
+        setAddPreview(summary);
+      } catch (cause) {
+        if (mine !== life.current) return;
+        setCheckingAdd(false);
+        setAddError(pluginFailure(cause).message);
+      }
+      return;
+    }
+    setAdding(true);
     try {
       const added = await addPlugin(device.id, path);
       if (mine !== life.current) return;
@@ -844,6 +858,7 @@ function PluginsCard({ device }: { device: Device }) {
       setAddOpen(false);
       setAddPath("");
       setAddError(null);
+      setAddPreview(null);
       const name = added.plugin.name || added.plugin.namespace || path;
       setNotice(
         tr(
@@ -947,17 +962,44 @@ function PluginsCard({ device }: { device: Device }) {
               placeholder={tr("插件目录路径", "Plugin directory path")}
               aria-label={tr("插件目录路径", "Plugin directory path")}
               value={addPath}
-              disabled={adding}
-              onChange={(event) => setAddPath(event.target.value)}
+              disabled={adding || checkingAdd}
+              onChange={(event) => {
+                setAddPath(event.target.value);
+                setAddPreview(null);
+                setAddError(null);
+              }}
               data-lf-plugin-add-input="true"
             />
           </div>
           <p className="d-machine-warn" data-lf-plugin-add-warning="true">
             {tr(
-              "插件以设备用户身份运行未沙箱代码（服务以 SYSTEM 运行时即 SYSTEM）；只从你信任的目录安装，添加前会说明来源与工具。",
-              "Plugins run unsandboxed code as the device user (SYSTEM when the service runs as SYSTEM); install only from directories you trust — the source and tools are described before it is added."
+              "插件以设备用户身份运行未沙箱代码（服务以 SYSTEM 运行时即 SYSTEM）；只从你信任的目录安装。点「检查插件」先读取名称、版本与说明，确认后才会安装并立即运行。",
+              "Plugins run unsandboxed code as the device user (SYSTEM when the service runs as SYSTEM); install only from directories you trust. Check the plugin first to read its name, version and description — nothing is installed until you confirm."
             )}
           </p>
+          {addPreview !== null && !adding && (
+            <div className="d-machine-confirm" data-lf-plugin-add-preview="true">
+              <p>
+                <b data-lf-plugin-add-preview-name="true">{addPreview.name || addPreview.namespace}</b>
+                {addPreview.version !== "" && ` v${addPreview.version}`}
+                {" · "}
+                {addPreview.namespace}
+              </p>
+              {addPreview.description !== "" && (
+                <p data-lf-plugin-add-preview-description="true">{addPreview.description}</p>
+              )}
+              <p data-lf-plugin-add-preview-source="true">
+                {tr("来源路径：", "Source path: ")}
+                {addPath.trim()}
+              </p>
+              <p className="d-machine-warn">
+                {tr(
+                  "确认后会立即安装并运行这个插件、注册它的工具。只在你信任这个目录时继续。",
+                  "Confirming installs and runs this plugin immediately and registers its tools. Continue only if you trust this directory."
+                )}
+              </p>
+            </div>
+          )}
           {addError !== null && (
             <p className="d-machine-inline-error" role="alert" data-lf-plugin-add-error="true">
               {tr("添加失败：", "Add failed: ")}
@@ -969,15 +1011,21 @@ function PluginsCard({ device }: { device: Device }) {
               type="submit"
               className="d-machine-btn primary"
               data-lf-plugin-add-submit="true"
-              disabled={adding || addPath.trim() === "" || busy !== null}
+              disabled={adding || checkingAdd || addPath.trim() === "" || busy !== null}
             >
-              {adding ? tr("正在添加…", "Adding…") : tr("添加", "Add")}
+              {adding
+                ? tr("正在添加…", "Adding…")
+                : checkingAdd
+                  ? tr("正在读取清单…", "Reading manifest…")
+                  : addPreview !== null
+                    ? tr("确认安装", "Install")
+                    : tr("检查插件", "Check plugin")}
             </button>
             <button
               type="button"
               className="d-machine-btn"
               data-lf-plugin-add-cancel="true"
-              disabled={adding}
+              disabled={adding || checkingAdd}
               onClick={cancelAdd}
             >
               {tr("取消", "Cancel")}

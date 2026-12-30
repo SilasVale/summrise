@@ -327,6 +327,9 @@ function makeServer(initial: Mode = "local", initialRole: "admin" | "member" = "
     if (url === "/api/group/recovery") {
       return reply(200, { needed: role === "admin" && mode === "deadlock", reason: mode === "deadlock" ? "admin_conflict" : null, anchor: { configured: true, pubkey: ANCHOR, fingerprint: "sha256:abcd1234" }, head: { fence_id: FENCE, generation: 5, epoch: 2, group_id: "grp-hostless-0001", group_name: "home", verified: true }, conflict: null, pending: null, last_recovery: null });
     }
+    if (url === "/api/group/recovery/import") {
+      return reply(200, { applied: true, fence_id: FENCE, needs_acceptance_from: [] });
+    }
     if (url === "/api/group/proposals") {
       return reply(200, {
         proposals: [],
@@ -702,6 +705,40 @@ describe("the one-task workbench shell", () => {
     await waitFor(() => expect(panel.querySelector('[data-lf-panel-view="recovery"]')).toBeTruthy());
     await waitFor(() => expect(panel.querySelector("[data-lf-recovery-facts]")).toBeTruthy());
     expect(panel.querySelector('[data-lf-recovery-needed="true"]')).toBeTruthy();
+  });
+
+  it("confirms before applying a recovery import, defaults focus to Cancel, and posts only on confirm", async () => {
+    seedOnboarded();
+    const server = makeServer("deadlock", "admin");
+    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
+    await waitChip("Group: home · 待同步");
+    fireEvent.click(document.querySelector('[data-lf-banner-action="recovery"]') as HTMLButtonElement);
+    const panel = await screen.findByRole("dialog");
+    await waitFor(() => expect(panel.querySelector("[data-lf-recovery-facts]")).toBeTruthy());
+    expect(panel.querySelector('[data-lf-panel-view="recovery"]')).toBeTruthy();
+    expect(panel.textContent ?? "").toContain("锚点恢复");
+    const input = panel.querySelector('[data-lf-recovery-input="true"]') as HTMLTextAreaElement;
+    // An empty paste cannot be submitted; the button says so by staying disabled.
+    expect((panel.querySelector('[data-lf-recovery-import-submit="true"]') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(input, { target: { value: '{"snapshot":{"fence_id":"f","generation":5}}' } });
+    expect((panel.querySelector('[data-lf-recovery-import-submit="true"]') as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(panel.querySelector('[data-lf-recovery-import-submit="true"]') as HTMLButtonElement);
+    // The first click only opens the consequence panel; nothing is posted yet and focus defaults
+    // to Cancel.
+    expect(panel.querySelector('[data-lf-recovery-confirm="true"]')).toBeTruthy();
+    const warning = panel.querySelector('[data-lf-recovery-confirm-warning="true"]')?.textContent ?? "";
+    for (const needle of ["重置群组成员与管理员", "重新接纳", "轮换恢复锚点", "重新签发", "撤回"]) {
+      expect(warning).toContain(needle);
+    }
+    expect(server.paths()).not.toContain("/api/group/recovery/import");
+    expect(document.activeElement).toBe(panel.querySelector("[data-lf-recovery-import-cancel]"));
+    fireEvent.click(panel.querySelector('[data-lf-recovery-import-cancel="true"]') as HTMLButtonElement);
+    expect(panel.querySelector('[data-lf-recovery-confirm="true"]')).toBeNull();
+    expect(server.paths()).not.toContain("/api/group/recovery/import");
+
+    fireEvent.click(panel.querySelector('[data-lf-recovery-import-submit="true"]') as HTMLButtonElement);
+    fireEvent.click(panel.querySelector('[data-lf-recovery-import-confirm="true"]') as HTMLButtonElement);
+    await waitFor(() => expect(server.paths()).toContain("/api/group/recovery/import"));
   });
 
   it("keeps cached facts on a failed status read, sends no Fleet read, and recovers on 重试", async () => {

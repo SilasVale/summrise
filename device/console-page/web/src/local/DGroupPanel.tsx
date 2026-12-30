@@ -180,7 +180,7 @@ export function DGroupPanel(props: DGroupPanelProps) {
     rename: tr("重命名群组", "Rename group"),
     remove: tr("移除机器", "Remove machine"),
     proposals: tr("待处理变更", "Pending changes"),
-    recovery: tr("恢复", "Recovery"),
+    recovery: tr("锚点恢复", "Anchor recovery"),
     leave: tr("离开群组", "Leave group")
   };
   const [sub, setSub] = useState<PanelView>(props.view);
@@ -213,6 +213,7 @@ export function DGroupPanel(props: DGroupPanelProps) {
   const [recoveryExport, setRecoveryExport] = useState<RecoveryExport | null>(null);
   const [recoveryInput, setRecoveryInput] = useState("");
   const [recoveryResult, setRecoveryResult] = useState<string | null>(null);
+  const [recoveryConfirm, setRecoveryConfirm] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const alive = useRef(true);
   const closeRef = useRef<HTMLButtonElement | null>(null);
@@ -329,6 +330,7 @@ export function DGroupPanel(props: DGroupPanelProps) {
   const go = (next: PanelView) => {
     setError(null);
     setNotice(null);
+    setRecoveryConfirm(false);
     setSub(next);
   };
   const refresh = async (): Promise<boolean> => {
@@ -888,7 +890,7 @@ export function DGroupPanel(props: DGroupPanelProps) {
                 {tr("待处理变更", "Pending changes")}
               </button>
               <button type="button" className="d-mini" data-lf-group-recovery="true" onClick={() => go("recovery")}>
-                {tr("恢复", "Recovery")}
+                {tr("锚点恢复", "Anchor recovery")}
               </button>
               <details className="d-group-more" data-lf-panel-more-actions="true">
                 <summary>{tr("更多管理操作", "More actions")}</summary>
@@ -923,7 +925,7 @@ export function DGroupPanel(props: DGroupPanelProps) {
                 {tr("待处理变更", "Pending changes")}
               </button>
               <button type="button" className="d-mini" data-lf-group-recovery="true" onClick={() => go("recovery")}>
-                {tr("恢复", "Recovery")}
+                {tr("锚点恢复", "Anchor recovery")}
               </button>
               <details className="d-group-more" data-lf-panel-more-actions="true">
                 <summary>{tr("更多操作", "More actions")}</summary>
@@ -946,12 +948,16 @@ export function DGroupPanel(props: DGroupPanelProps) {
     );
   };
 
-  const createView = () => (
+  const createView = () => {
+    // Windows-friendly example: a concrete path with no `<…>` placeholder (PowerShell treats `<`
+    // as redirection). Copy copies exactly this line; the hint tells the user what to change.
+    const anchorCommand = "summrise-device hostless-genesis anchor-keygen --out D:\\summrise-anchor";
+    return (
     <>
       <p className="d-muted">
         {tr(
-          "创建群组后，这台电脑就是第一位管理员。开始前需要一把离线恢复密钥：先在这台电脑上用下面的命令生成，私钥留在离线目录，只把公钥填在下面。只是让 AI 操作这台电脑的话，不需要创建群组。",
-          "After you create a group, this computer is the first admin. You need an offline recovery key first: run the command below on this computer, keep the private key in the offline directory, and enter only the public key here. If you only want AI to work on this computer, you do not need a group."
+          "创建群组后，这台电脑就是第一位管理员。开始前需要一把离线恢复密钥：请在另一台离线电脑或离线介质上生成（不要在这台运行 Summrise 的电脑上生成或保存私钥），只把公钥填在下面。只是让 AI 操作这台电脑的话，不需要创建群组。",
+          "After you create a group, this computer is the first admin. You need an offline recovery key first: generate it on another offline computer or offline medium (do not generate or keep the private key on this computer running Summrise), and enter only the public key here. If you only want AI to work on this computer, you do not need a group."
         )}
       </p>
       <form
@@ -979,17 +985,17 @@ export function DGroupPanel(props: DGroupPanelProps) {
         </label>
         <p className="d-muted d-group-hint">
           {tr(
-            "在这台电脑上运行下面的命令生成恢复密钥。私钥留在离线目录，这里只填 64 位十六进制的公钥。",
-            "Run the command below on this computer to generate the recovery key. Keep the private key in the offline directory and enter only the 64-character hex public key here."
+            "在离线电脑上运行下面的命令（那台电脑需要有 Summrise 的 summrise-device 可执行文件；示例写入 D:\\summrise-anchor，改成你的离线目录时不要带 < >，PowerShell 会把它当重定向）。运行后会生成 anchor.seed（私钥，留在离线介质）和 anchor.pub（64 位十六进制公钥，粘贴到上面）。",
+            "Run the command below on the offline computer (it needs Summrise's summrise-device executable; the example writes to D:\\summrise-anchor — when changing it to your offline directory do not use < >, which PowerShell treats as redirection). It writes anchor.seed (the private key, kept on the offline medium) and anchor.pub (the 64-character hex public key to paste above)."
           )}
         </p>
         <div className="d-group-command">
-          <code>summrise-device hostless-genesis anchor-keygen --out &lt;offline-dir&gt;</code>
+          <code data-lf-create-anchor-command="true">{anchorCommand}</code>
           <button
             type="button"
             className="d-mini"
             data-lf-create-anchor-command-copy="true"
-            onClick={() => void copy("anchor-command", "summrise-device hostless-genesis anchor-keygen --out <offline-dir>")}
+            onClick={() => void copy("anchor-command", anchorCommand)}
           >
             {copied === "anchor-command" ? tr("已复制", "Copied") : tr("复制命令", "Copy command")}
           </button>
@@ -1004,7 +1010,8 @@ export function DGroupPanel(props: DGroupPanelProps) {
         </div>
       </form>
     </>
-  );
+    );
+  };
 
   const joinView = () => (
     <>
@@ -1276,8 +1283,8 @@ export function DGroupPanel(props: DGroupPanelProps) {
       <>
         <p className="d-muted">
           {tr(
-            "恢复用于管理员冲突、管理员机器丢失等无法用常规共同签署解决的情况：导出恢复头，在离线锚点机签名，再导入已签名的恢复内容；需要时由各机器接受。锚点私钥从不进入页面。",
-            "Recovery is for admin conflicts, lost admin machines and other cases that regular co-signing cannot resolve: export the recovery head, sign it on the offline Anchor machine, then import the signed recovery; machines accept it when needed. The Anchor private key never enters the page."
+            "锚点恢复用于管理员冲突、管理员机器丢失等无法用常规共同签署解决的情况：导出恢复头，在离线锚点机签名，再导入已签名的恢复内容；需要时由各机器接受。导入并应用恢复会重置群组成员与管理员、重新接纳此前被移除的机器，并轮换恢复锚点；现有群组令牌需要重新签发。锚点私钥从不进入页面。",
+            "Anchor recovery is for admin conflicts, lost admin machines and other cases that regular co-signing cannot resolve: export the recovery head, sign it on the offline Anchor machine, then import the signed recovery; machines accept it when needed. Importing and applying recovery resets group members and admins, re-admits previously removed machines, and rotates the recovery anchor; existing fleet tokens must be reissued. The Anchor private key never enters the page."
           )}
         </p>
         {err !== null && (
@@ -1384,17 +1391,58 @@ export function DGroupPanel(props: DGroupPanelProps) {
               rows={4}
               spellCheck={false}
               placeholder={tr("粘贴 anchor-sign / anchor-verify 输出的 JSON 或 base64url blob", "Paste the JSON or base64url blob output by anchor-sign / anchor-verify")}
-              onChange={(event) => setRecoveryInput(event.target.value)}
+              onChange={(event) => {
+                setRecoveryInput(event.target.value);
+                setRecoveryConfirm(false);
+              }}
               disabled={busy !== null}
             />
             <div className="d-access-row">
-              <button type="button" className="d-btn primary" data-lf-recovery-import-submit="true" disabled={busy !== null} onClick={() => void doImport()}>
+              <button
+                type="button"
+                className="d-btn primary"
+                data-lf-recovery-import-submit="true"
+                disabled={busy !== null || recoveryInput.trim() === ""}
+                onClick={() => setRecoveryConfirm(true)}
+              >
                 {busy === "recovery-import" ? tr("正在导入…", "Importing…") : tr("导入恢复", "Import recovery")}
               </button>
               <button type="button" className="d-mini" onClick={() => setRecoveryTick((value) => value + 1)}>
                 {tr("重新读取", "Reload")}
               </button>
             </div>
+            {recoveryConfirm && busy === null && (
+              <div className="d-machine-confirm" role="status" aria-live="polite" data-lf-recovery-confirm="true">
+                <p className="d-machine-warn" data-lf-recovery-confirm-warning="true">
+                  {tr(
+                    "将导入并应用这份已签名的恢复：重置群组成员与管理员、重新接纳此前被移除的机器，并轮换恢复锚点；现有群组令牌需要重新签发。此操作不能通过常规管理员流程撤回。",
+                    "Importing and applying this signed recovery resets group members and admins, re-admits previously removed machines, and rotates the recovery anchor; existing fleet tokens must be reissued. It cannot be undone through normal admin flows."
+                  )}
+                </p>
+                <div className="d-machine-actions">
+                  <button
+                    type="button"
+                    className="d-btn danger"
+                    data-lf-recovery-import-confirm="true"
+                    onClick={() => {
+                      setRecoveryConfirm(false);
+                      void doImport();
+                    }}
+                  >
+                    {tr("确认导入并应用恢复", "Import and apply recovery")}
+                  </button>
+                  <button
+                    type="button"
+                    className="d-btn"
+                    data-lf-recovery-import-cancel="true"
+                    autoFocus
+                    onClick={() => setRecoveryConfirm(false)}
+                  >
+                    {tr("取消", "Cancel")}
+                  </button>
+                </div>
+              </div>
+            )}
             {recoveryResult !== null && <p className="d-access-note">{recoveryResult}</p>}
           </div>
         </div>

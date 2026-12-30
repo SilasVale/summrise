@@ -1701,7 +1701,14 @@ async function runLocalLeg(browser, html, evidenceDir) {
     await page.click('[data-lf-onboard-create]');
     await waitFor(async () => (await page.locator('[data-lf-create-name]').count()) === 1, { label: 'create group sheet' });
     const createText = await page.locator('[data-lf-group-panel]').innerText();
-    for (const needle of ['恢复密钥', 'anchor-keygen', '复制命令', '不需要创建群组']) assert(createText.includes(needle), `create group guidance ${needle}`);
+    for (const needle of ['恢复密钥', 'anchor-keygen', '复制命令', '不需要创建群组', '离线电脑', 'anchor.seed', 'anchor.pub']) assert(createText.includes(needle), `create group guidance ${needle}`);
+    // The command is copy-pasteable on Windows: a concrete path, no `<placeholder>` (PowerShell
+    // treats `<` as redirection), and the copy button carries the same string.
+    const anchorCommand = await page.locator('[data-lf-create-anchor-command="true"]').innerText();
+    assert(anchorCommand.includes('--out D:\\summrise-anchor'), `anchor command example: ${anchorCommand}`);
+    assert(!anchorCommand.includes('<'), `anchor command has no angle-bracket placeholder: ${anchorCommand}`);
+    assert(!createText.includes('<offline-dir>'), 'create guidance has no <offline-dir> placeholder');
+    assert(!createText.includes('在这台电脑上运行下面的命令'), 'anchor key is generated off this computer');
     assert(!createText.includes('64-hex anchor public key'), 'anchor placeholder is localized');
     assertEqual(await page.locator('[data-lf-create-anchor-command-copy]').count(), 1, 'anchor command copy button');
     await settle(page);

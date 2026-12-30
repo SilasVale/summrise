@@ -372,7 +372,15 @@ describe("DMachineToolsPage", () => {
     const ask = byAttr('[data-lf-tool-row="terminal.write"]');
     expect(askRow).toBeNull();
     expect(ask?.textContent).toContain("向终端写入命令或输入");
-    expect(ask?.textContent).toContain("需确认");
+    // The tag is the action class only: the default policy asks for nothing and the page has no
+    // approval surface, so "需确认" must not appear anywhere in the catalogue.
+    expect(ask?.textContent).toContain("修改");
+    expect(document.body.textContent).not.toContain("需确认");
+    expect(document.body.textContent).not.toContain("默认询问");
+    const footnote = byAttr('[data-lf-tools-footnote="true"]')?.textContent ?? "";
+    expect(footnote).toContain("不是审批要求");
+    expect(footnote).toContain("不要求逐次确认");
+    expect(footnote).toContain("Stop AI Work");
     expect(byAttr('[data-lf-tool-row="browser.navigate"]')?.textContent).toContain("修改");
     expect(byAttr('[data-lf-tool-row="browser.open"]')?.textContent).toContain("只读");
     click('[data-lf-tool-group-toggle="custom"]');
@@ -442,6 +450,7 @@ describe("DMachineToolsPage", () => {
 
   it("adds, restarts and confirmed-removes plugins", async () => {
     mocks.listPlugins.mockResolvedValue([plugin]);
+    mocks.inspectPlugin.mockResolvedValue(inspected);
     mocks.addPlugin.mockResolvedValue({ plugin: { ...plugin, namespace: "demo", name: "demo" }, tools: 1 });
     mocks.restartPlugin.mockResolvedValue(plugin);
     mocks.removePlugin.mockResolvedValue(undefined);
@@ -474,6 +483,15 @@ describe("DMachineToolsPage", () => {
     const input = byAttr('[data-lf-plugin-add-input="true"]') as HTMLInputElement;
     fireEvent.change(input, { target: { value: "  /opt/plugins/demo  " } });
     fireEvent.submit(input.closest("form")!);
+    await waitFor(() => expect(mocks.inspectPlugin).toHaveBeenCalledWith("dev-1", "/opt/plugins/demo"));
+    // Nothing runs before the preview is confirmed: the manifest is read first.
+    expect(mocks.addPlugin).not.toHaveBeenCalled();
+    await waitFor(() => expect(byAttr('[data-lf-plugin-add-preview="true"]')).not.toBeNull());
+    expect(byAttr('[data-lf-plugin-add-preview-name="true"]')?.textContent).toBe("git-tools");
+    expect(byAttr('[data-lf-plugin-add-preview-description="true"]')?.textContent).toBe("Git helpers");
+    expect(byAttr('[data-lf-plugin-add-preview-source="true"]')?.textContent).toContain("/opt/plugins/demo");
+    expect(byAttr('[data-lf-plugin-add-submit="true"]')?.textContent).toBe("确认安装");
+    fireEvent.submit(input.closest("form")!);
     await waitFor(() => expect(mocks.addPlugin).toHaveBeenCalledWith("dev-1", "/opt/plugins/demo"));
     await waitFor(() => expect(byAttr('[data-lf-plugin-add-form="true"]')).toBeNull());
     await waitFor(() => expect(byAttr('[data-lf-plugins-notice="true"]')?.textContent).toContain("已添加插件 demo"));
@@ -482,7 +500,7 @@ describe("DMachineToolsPage", () => {
   it("shows plugin add and action failures inline", async () => {
     mocks.listPlugins.mockResolvedValue([plugin]);
     mocks.restartPlugin.mockRejectedValue(new Error("插件没有响应"));
-    mocks.addPlugin.mockRejectedValue(
+    mocks.inspectPlugin.mockRejectedValue(
       new Error(JSON.stringify({ code: "bad_plugin", message: "不是插件目录", action: "检查路径" }))
     );
     render(toolsPage());
@@ -500,6 +518,24 @@ describe("DMachineToolsPage", () => {
     await waitFor(() =>
       expect(byAttr('[data-lf-plugin-add-error="true"]')?.textContent).toContain("不是插件目录")
     );
+    expect(byAttr('[data-lf-plugin-add-form="true"]')).not.toBeNull();
+    expect(byAttr('[data-lf-plugin-add-preview="true"]')).toBeNull();
+    expect(mocks.addPlugin).not.toHaveBeenCalled();
+
+    // A manifest that reads fine can still fail to install; the error stays next to the form and
+    // the preview remains so the operator can retry.
+    mocks.inspectPlugin.mockResolvedValueOnce(inspected);
+    mocks.addPlugin.mockRejectedValueOnce(
+      new Error(JSON.stringify({ code: "plugin_start_failed", message: "插件启动失败", action: "查看日志" }))
+    );
+    fireEvent.change(input, { target: { value: "/opt/plugins/demo" } });
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => expect(byAttr('[data-lf-plugin-add-preview="true"]')).not.toBeNull());
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() =>
+      expect(byAttr('[data-lf-plugin-add-error="true"]')?.textContent).toContain("插件启动失败")
+    );
+    expect(byAttr('[data-lf-plugin-add-preview="true"]')).not.toBeNull();
     expect(byAttr('[data-lf-plugin-add-form="true"]')).not.toBeNull();
   });
 
