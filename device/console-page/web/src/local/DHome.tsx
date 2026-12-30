@@ -205,8 +205,11 @@ export function DHome(props: DHomeProps) {
   const disconnected = selectedTask !== null && selectedTask.state === "running" && selectedTask.aiDetached;
   // Frames are never persisted: a past task opened fresh has no final frame to keep. When a
   // watched local task ends, the retained frame stays in the card in a terminal `已结束` state.
+  // A remote running Task also gets the read-only card from the remote observation stream; a
+  // remote ended Task does not keep a final-frame card here.
   const retainedFinalFrame = history && Object.keys(liveSignals(observation)).length > 0;
-  const showLiveDisplay = selectedTask !== null && !remote && (selectedTask.state === "running" || retainedFinalFrame);
+  const showLiveDisplay =
+    selectedTask !== null && (selectedTask.state === "running" || (!remote && retainedFinalFrame));
   const connectedIdle = tasks.length === 0 && !remote && connectedClients !== null && connectedClients > 0;
 
   const toggle = (key: string) => setExpanded((current) => ({ ...current, [key]: !current[key] }));
@@ -646,7 +649,8 @@ export function DHome(props: DHomeProps) {
               observation={observation}
               paused={paused}
               disconnected={disconnected}
-              feedLive={props.feedLive}
+              feedLive={remote ? true : props.feedLive}
+              remote={remote}
             />
           )}
 

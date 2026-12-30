@@ -271,6 +271,19 @@ describe("DLiveDisplay card", () => {
     expect(container.querySelector("[data-lf-live-action]")!.textContent).toBe("连接中断，正在重连");
   });
 
+  it("shows a remote task read-only and points Stop AI at that computer, never at this page", () => {
+    const { container } = render(<DLiveDisplay {...props({ remote: true })} />);
+    const card = container.querySelector('[data-lf-live-display="true"]')!;
+    expect(card.getAttribute("data-lf-live-badge")).toBe("live");
+    expect(card.textContent).toContain("任务所在电脑上右键点击屏幕右下角任务栏的 Summrise 图标");
+    expect(card.textContent).not.toContain("停止 AI：");
+    fireEvent.click(container.querySelector("[data-lf-live-expand]")!);
+    const dialog = screen.getByRole("dialog", { name: /操作显示/ });
+    expect(dialog.textContent).toContain("不能暂停或结束远程任务");
+    expect(dialog.textContent).toContain("任务所在电脑上右键点击屏幕右下角任务栏的 Summrise 图标");
+    expect(within(dialog).getByRole("button", { name: "关闭" })).toBeTruthy();
+  });
+
   it("says the last step failed instead of inventing a running action", () => {
     const failingTask = task({
       calls: [call({ trace: "tr-f", planStep: 0, tool: "runs.exec", title: "端到端测试", rawState: "failed", reason: "exit_1", outcome: "failed" })]

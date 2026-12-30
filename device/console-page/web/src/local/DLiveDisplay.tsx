@@ -24,6 +24,8 @@ export type DLiveDisplayProps = {
   paused: boolean;
   disconnected: boolean;
   feedLive: boolean;
+  /** A group machine's Task: read-only here, and stopping it happens on that computer. */
+  remote?: boolean;
 };
 
 const CARD_TAIL_LINES = 10;
@@ -124,7 +126,7 @@ function LiveStage(props: {
 }
 
 export function DLiveDisplay(props: DLiveDisplayProps): ReactNode {
-  const { task, view, observation, paused, disconnected, feedLive } = props;
+  const { task, view, observation, paused, disconnected, feedLive, remote = false } = props;
   const tr = useTr();
   const [expanded, setExpanded] = useState(false);
   const [pinnedKind, setPinnedKind] = useState<LiveKind | null>(null);
@@ -344,6 +346,16 @@ export function DLiveDisplay(props: DLiveDisplayProps): ReactNode {
         <div className="dh-live-foot">
           {ended ? (
             <span>{tr("只读记录；任务已结束。", "Read-only record; the task has ended.")}</span>
+          ) : remote ? (
+            <>
+              <span>{tr("只读查看，不会打断 AI。", "Read-only; it never interrupts the AI.")}</span>
+              <span>
+                {tr(
+                  `要停止 AI，请在任务所在电脑上${trayStop(tr)}。`,
+                  `To stop the AI on that computer: ${trayStop(tr)}.`
+                )}
+              </span>
+            </>
           ) : (
             <>
               <span>{tr("只读查看，不会打断 AI。", "Read-only; it never interrupts the AI.")}</span>
@@ -455,6 +467,13 @@ export function DLiveDisplay(props: DLiveDisplayProps): ReactNode {
             <footer className="dh-live-panel-foot">
               {ended ? (
                 <span>{tr("只读记录；任务已结束。", "Read-only record; the task has ended.")}</span>
+              ) : remote ? (
+                <span>
+                  {tr(
+                    `只读查看，不会打断 AI。本页不能暂停或结束远程任务；要停止 AI，请在任务所在电脑上${trayStop(tr)}。`,
+                    `Read-only; it never interrupts the AI. This page cannot pause or end a remote task; to stop the AI on that computer: ${trayStop(tr)}.`
+                  )}
+                </span>
               ) : (
                 <span>
                   {tr(

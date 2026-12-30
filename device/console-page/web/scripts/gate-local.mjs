@@ -2993,6 +2993,21 @@ async function runDevicesLeg(browser, html, evidenceDir) {
     assert(remoteMeta.includes('客户端 remote-agent 2.0'), 'remote client');
     const remoteNote = await page.locator('[data-lf-readonly-note]').innerText();
     assert(remoteNote.includes('只能只读查看') && remoteNote.includes('屏幕右下角任务栏的 Summrise 图标') && !remoteNote.includes('scripts/operator-stop'), `remote read-only note: ${remoteNote}`);
+    // The remote running task gets the read-only live card from the group observation stream,
+    // and its stop instruction names that computer instead of pretending this page can stop it.
+    await waitFor(async () => (await page.locator('[data-lf-live-display]').count()) === 1, { label: 'remote live card' });
+    assertEqual(await page.locator('[data-lf-live-display]').getAttribute('data-lf-live-kind'), 'terminal', 'remote live card follows the remote running call');
+    assertEqual(await page.locator('[data-lf-live-display]').getAttribute('data-lf-live-badge'), 'live', 'remote live card badge');
+    assert((await page.locator('[data-lf-live-action]').innerText()).includes('AI 正在：查看远程终端'), 'remote live action line');
+    assert((await page.locator('[data-lf-live-display]').innerText()).includes('任务所在电脑上'), 'remote live card points stop at that computer');
+    assert(!(await page.locator('[data-lf-live-display]').innerText()).includes('停止 AI：'), 'remote live card has no local stop instruction');
+    await page.click('[data-lf-live-display] [data-lf-live-expand]');
+    await waitFor(async () => (await page.locator('[data-lf-live-panel]').count()) === 1, { label: 'remote live panel open' });
+    const remotePanelText = await page.locator('[data-lf-live-panel]').innerText();
+    assert(remotePanelText.includes('不能暂停或结束远程任务'), 'remote live panel is explicitly read-only');
+    assert(remotePanelText.includes('任务所在电脑上'), 'remote live panel points stop at that computer');
+    await page.keyboard.press('Escape');
+    await waitFor(async () => (await page.locator('[data-lf-live-overlay]').count()) === 0, { label: 'remote live panel closed' });
     await waitFor(async () => (await page.locator('[data-lf-thread-entry="tr-r2"] [data-lf-thread-output]').count()) === 1, { label: 'remote terminal output' });
     assert((await page.locator('[data-lf-thread-entry="tr-r2"] [data-lf-thread-output]').innerText()).includes('git status'), 'remote terminal text');
     await waitFor(async () => (await page.locator('[data-lf-thread-entry="tr-r3"] [data-lf-thread-image]').count()) === 1, { label: 'remote browser screenshot' });
@@ -3008,6 +3023,7 @@ async function runDevicesLeg(browser, html, evidenceDir) {
     assertEqual(await page.evaluate(() => document.activeElement?.getAttribute('data-lf-thread-image')), 'tr-r3', 'lightbox restores focus to the thumbnail');
     await assertNoHumanControls(page, state, 'remote thread');
     assert(state.requests.some((r) => r.path === '/api/group/observe'), 'remote observe stream used');
+    await scrollThreadTop(page);
     await settle(page);
     await shot(page, evidenceDir, 'home-remote-readonly.png');
 

@@ -276,6 +276,74 @@ describe("DHome: running task state truth", () => {
     expect(document.querySelector("[data-lf-home-paused]")).toBeNull();
   });
 
+  it("shows the read-only live card for a running remote task and points Stop AI at that computer", () => {
+    const remoteTask = task({
+      id: "task-remote",
+      title: "远端发布检查",
+      state: "running",
+      endedAtMs: null,
+      calls: [
+        call({
+          trace: "tr-remote",
+          taskId: "task-remote",
+          tool: "terminal.write",
+          title: "查看远程终端",
+          rawState: "running",
+          sessionId: "remote-term-1",
+          window: "terminal",
+          endedAtMs: null,
+          ms: null
+        })
+      ]
+    });
+    let observation = emptyObserveState();
+    observation = observeApplyReady(observation, {
+      source: "group",
+      deviceId: "dev-remote",
+      taskId: "task-remote",
+      state: "running",
+      paused: false,
+      sessions: [
+        {
+          sessionId: "remote-term-1",
+          kind: "terminal",
+          tool: "terminal.write",
+          call: "tr-remote",
+          client: null,
+          state: "running"
+        }
+      ],
+      pendingApprovals: 0,
+      fps: 2,
+      maxFrameBytes: 524_288
+    });
+    observation = observeApplyFrame(
+      observation,
+      {
+        taskId: "task-remote",
+        sessionId: "remote-term-1",
+        kind: "terminal",
+        tool: "terminal.write",
+        call: "tr-remote",
+        client: null,
+        state: "running",
+        seq: 1,
+        atMs: NOW,
+        frame: { format: "text", text: "remote output", lines: 1, bytes: 13, truncated: false }
+      },
+      NOW
+    );
+    renderHome({ tasks: [remoteTask], selected: remoteTask, remote: true, observation });
+    const card = document.querySelector('[data-lf-live-display="true"]');
+    expect(card).not.toBeNull();
+    expect(card?.getAttribute("data-lf-live-kind")).toBe("terminal");
+    expect(card?.getAttribute("data-lf-live-badge")).toBe("live");
+    expect(document.querySelector("[data-lf-live-action]")?.textContent).toBe("AI 正在：查看远程终端");
+    expect(document.querySelector('[data-lf-live-output="terminal"]')?.textContent).toContain("remote output");
+    expect(card?.textContent).toContain("任务所在电脑上右键点击屏幕右下角任务栏的 Summrise 图标");
+    expect(card?.textContent).not.toContain("停止 AI：");
+  });
+
   it("marks a running task with a failed step in its row and title chip, and names it in the topbar", () => {
     const failedTask = task({
       id: "task-failed",
