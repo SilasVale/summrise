@@ -116,8 +116,8 @@ describe("the home status matrix", () => {
     expect(homeStatus({ ...base, tasks: [running, ended], selected: null, locale: "en" }).text).toBe("AI is working");
     expect(homeStatus({ ...base, tasks: [running, ended], selected: ended, operatorPaused: false }).kind).toBe("running");
     const failedRunning = task({ id: "task-fail", calls: [call({ trace: "tf", tool: "runs.exec", rawState: "failed" })] });
-    expect(homeStatus({ ...base, tasks: [failedRunning, ended], selected: ended }).text).toBe("1 个任务运行中");
-    expect(homeStatus({ ...base, tasks: [failedRunning], selected: failedRunning }).text).toContain("最近运行失败");
+    expect(homeStatus({ ...base, tasks: [failedRunning, ended], selected: ended }).text).toBe("1 个任务运行中 · 有失败步骤");
+    expect(homeStatus({ ...base, tasks: [failedRunning], selected: failedRunning }).text).toBe("当前任务有失败步骤");
 
     expect(homeStatus({ ...base, tasks: [running], selected: running, operatorPaused: true })).toEqual({ kind: "paused", tone: "warn", text: "AI 已暂停" });
     expect(homeStatus({ ...base, tasks: [task({ paused: true })], selected: null }).kind).toBe("paused");
@@ -125,8 +125,16 @@ describe("the home status matrix", () => {
     const failed = task({ calls: [call({ trace: "t1", tool: "runs.exec", rawState: "failed" })] });
     const failedStatus = homeStatus({ ...base, tasks: [failed], selected: failed });
     expect(failedStatus.kind).toBe("failed");
-    expect(failedStatus.text).toContain("最近运行失败");
+    expect(failedStatus.text).toBe("当前任务有失败步骤");
     expect(failedStatus.tone).toBe("warn");
+    // A failure on a task the operator is not looking at is still surfaced without claiming it
+    // is the selected record; two running tasks keep the count and the failure fact.
+    expect(homeStatus({ ...base, tasks: [failedRunning, running], selected: running }).text).toBe("2 个任务运行中 · 有失败步骤");
+    expect(homeStatus({ ...base, tasks: [failedRunning, running], selected: running }).kind).toBe("failed");
+    expect(homeStatus({ ...base, tasks: [failedRunning], selected: failedRunning, operatorPaused: true }).text).toBe("AI 已暂停");
+    expect(
+      homeStatus({ ...base, tasks: [failedRunning, task({ id: "task-other" }), task({ id: "task-more" })], selected: null }).text
+    ).toBe("3 个任务运行中 · 有失败步骤");
 
     const detached = task({ aiDetached: true });
     expect(homeStatus({ ...base, tasks: [detached], selected: detached })).toEqual({ kind: "disconnected", tone: "warn", text: "AI 已断开" });
@@ -171,7 +179,7 @@ describe("the home status matrix", () => {
     expect(homeStatus({ ...base, remote: true, tasks: [remoteFailed], selected: remoteFailed })).toEqual({
       kind: "failed",
       tone: "warn",
-      text: "只读观察 · 1 个任务运行中 · 最近运行失败"
+      text: "只读观察 · 1 个任务运行中 · 有失败步骤"
     });
     expect(homeStatus({ ...base, remote: true, tasksState: "failed", selected: null }).text).toBe("只读任务列表读取失败");
   });
@@ -245,6 +253,14 @@ describe("thread and task formatting", () => {
 
     expect(taskStateLabel(task()).label).toBe("进行中");
     expect(taskStateLabel(task({ paused: true }))).toEqual({ label: "已暂停", tone: "warn" });
+    expect(taskStateLabel(task(), "zh", { globalPaused: true })).toEqual({ label: "已暂停", tone: "warn" });
+    expect(taskStateLabel(task(), "en", { globalPaused: true })).toEqual({ label: "Paused", tone: "warn" });
+    expect(taskStateLabel(task(), "zh", { failed: true })).toEqual({ label: "进行中 · 有失败步骤", tone: "warn" });
+    expect(taskStateLabel(task(), "en", { failed: true })).toEqual({ label: "Running · a step failed", tone: "warn" });
+    // The failure suffix belongs to a running task; an ended task keeps its own state word.
+    expect(taskStateLabel(task({ state: "completed" }), "zh", { failed: true })).toEqual({ label: "已完成", tone: "ok" });
+    // A remote task's own paused flag still wins without the local pause.
+    expect(taskStateLabel(task({ paused: true }), "zh", { globalPaused: false })).toEqual({ label: "已暂停", tone: "warn" });
     expect(taskStateLabel(task({ state: "aborted" })).label).toBe("已中止");
     expect(taskStateLabel(task({ state: "completed" }), "en").label).toBe("Completed");
 

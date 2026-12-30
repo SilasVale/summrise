@@ -2262,9 +2262,13 @@ async function runHomeLeg(browser, html, evidenceDir) {
       await waitFor(async () => (await page.locator('[data-lf-clear-test-tasks]').count()) === 1, { label: 'clear test tasks action' });
       await noHorizontalOverflow(page, 'clear scenario 1878');
       const clearButton = page.locator('[data-lf-clear-test-tasks]');
-      assertEqual(await clearButton.innerText(), '清除测试任务 (1)', 'clear action counts only ended probes');
+      assertEqual(await clearButton.innerText(), '清除发布测试任务 (1)', 'clear action counts only ended probes');
       const clearTitle = (await clearButton.getAttribute('title')) ?? '';
-      for (const needle of ['已结束', '不会中断', '真实记录']) assert(clearTitle.includes(needle), `clear tooltip ${needle}: ${clearTitle}`);
+      for (const needle of ['已结束', '不会中断', '真实任务或记录']) assert(clearTitle.includes(needle), `clear tooltip ${needle}: ${clearTitle}`);
+      const clearScope = await page.locator('[data-lf-clear-test-scope]').innerText();
+      for (const needle of ['已结束的发布验证测试任务', '另有 1 条运行中的测试任务会保留']) {
+        assert(clearScope.includes(needle), `clear scope ${needle}: ${clearScope}`);
+      }
       assertEqual(await page.locator('[data-lf-recent-task]').count(), 4, 'four fixture tasks before clear');
       // The new action fits the narrow drawer too (390) without horizontal overflow or clipping.
       await page.setViewportSize({ width: 390, height: 844 });
@@ -2288,6 +2292,10 @@ async function runHomeLeg(browser, html, evidenceDir) {
       await clearButton.click();
       await waitFor(async () => (await page.locator('[data-lf-clear-test-tasks]').count()) === 0, { label: 'clear action gone after clearing' });
       await waitFor(async () => (await page.locator('[data-lf-thread-task]').getAttribute('data-lf-thread-task')) === MAIN_ID, { label: 'selection falls back to the remaining running task' });
+      const clearNotice = await page.locator('[data-lf-clear-test-notice]').innerText();
+      for (const needle of ['已清除 1 条发布验证测试任务', '另有 1 条运行中的测试任务保留', '原选中的测试任务已清除']) {
+        assert(clearNotice.includes(needle), `clear notice ${needle}: ${clearNotice}`);
+      }
       assertEqual(state.clearBodies.length, 1, 'one clear POST');
       assertEqual(JSON.stringify(state.clearBodies[0]), '{}', 'clear request body is {}');
       assertEqual(state.requests.filter((r) => r.method === 'POST' && r.path === '/api/local/operator/tasks/clear-tests').length, 1, 'clear route hit once');
@@ -2331,7 +2339,7 @@ async function runStatesLeg(browser, html, evidenceDir) {
       const entry = page.locator('[data-lf-thread-entry="tr-r5"]');
       assertEqual(await entry.getAttribute('data-lf-thread-entry-state'), 'failed', 'failed call state');
       assert((await entry.innerText()).includes('失败'), 'failed entry word');
-      assert((await page.locator('[data-lf-home-status]').innerText()).includes('最近运行失败'), 'failed status text');
+      assert((await page.locator('[data-lf-home-status]').innerText()).includes('有失败步骤'), 'failed status text');
       assertEqual(await page.locator('[data-lf-home-others]').count(), 0, 'single failure task has no others count');
       assertEqual(await page.locator('[data-lf-home-paused]').count(), 0, 'failed is not paused');
       await waitFor(async () => (await page.locator('[data-lf-live-output="run"]').innerText().catch(() => '')).includes('Error: expected URL'), { label: 'failure live tail' });

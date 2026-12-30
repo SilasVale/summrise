@@ -83,6 +83,7 @@ function renderHome(options: {
   remote?: boolean;
   clearTestBusy?: boolean;
   clearTestError?: string | null;
+  clearTestResult?: { cleared: number; keptRunning: number; selectedCleared: boolean } | null;
   tasksState?: "connecting" | "ok" | "failed";
   tasksReadDetail?: string | null;
   onRetryTasks?: () => void;
@@ -116,6 +117,7 @@ function renderHome(options: {
       onClearTestTasks={onClearTestTasks}
       clearTestBusy={options.clearTestBusy}
       clearTestError={options.clearTestError}
+      clearTestResult={options.clearTestResult}
       tasksState={options.tasksState}
       tasksReadDetail={options.tasksReadDetail}
       onRetryTasks={options.onRetryTasks}
@@ -143,11 +145,18 @@ describe("DHome: clear test tasks action", () => {
     const { onClearTestTasks } = renderHome({ tasks: [running(), probe(), task()], selected: task() });
     const button = document.querySelector("[data-lf-clear-test-tasks]") as HTMLButtonElement;
     expect(button).toBeTruthy();
-    expect(button.textContent).toBe("清除测试任务 (1)");
+    expect(button.textContent).toBe("清除发布测试任务 (1)");
     expect(button.disabled).toBe(false);
     expect(button.getAttribute("title") ?? "").toContain("已结束");
     expect(button.getAttribute("title") ?? "").toContain("不会中断");
-    expect(button.getAttribute("title") ?? "").toContain("真实记录");
+    expect(button.getAttribute("title") ?? "").toContain("真实任务或记录");
+    // Scope is readable without hovering; the probe row itself is marked as a test task.
+    const scope = document.querySelector("[data-lf-clear-test-scope]");
+    expect(scope?.textContent).toBe("将清除 1 条已结束的发布验证测试任务；正在运行的任务会保留。");
+    expect(document.querySelector('[data-lf-recent-task="task-probe"] [data-lf-test-task-tag]')?.textContent).toBe(
+      "测试"
+    );
+    expect(document.querySelector('[data-lf-recent-task="task-real"] [data-lf-test-task-tag]')).toBeNull();
     fireEvent.click(button);
     expect(onClearTestTasks).toHaveBeenCalledTimes(1);
     expect(confirmSpy).not.toHaveBeenCalled();
@@ -157,10 +166,16 @@ describe("DHome: clear test tasks action", () => {
     resetLocaleForTest("en");
     renderHome({ tasks: [running(), probe(), task()], selected: task() });
     const button = document.querySelector("[data-lf-clear-test-tasks]") as HTMLButtonElement;
-    expect(button.textContent).toBe("Clear test tasks (1)");
-    expect(button.getAttribute("title") ?? "").toContain("ended release test tasks");
+    expect(button.textContent).toBe("Clear release test tasks (1)");
+    expect(button.getAttribute("title") ?? "").toContain("ended release-check test tasks");
     expect(button.getAttribute("title") ?? "").toContain("never interrupts running tasks");
-    expect(button.getAttribute("title") ?? "").toContain("real records");
+    expect(button.getAttribute("title") ?? "").toContain("real tasks or records");
+    expect(document.querySelector("[data-lf-clear-test-scope]")?.textContent).toBe(
+      "Clears 1 ended release-check test task; running tasks are kept."
+    );
+    expect(document.querySelector('[data-lf-recent-task="task-probe"] [data-lf-test-task-tag]')?.textContent).toBe(
+      "Test"
+    );
     cleanup();
     renderHome({ tasks: [running(), probe(), task()], selected: task(), clearTestBusy: true });
     expect(document.querySelector("[data-lf-clear-test-tasks]")?.textContent).toBe("Clearing…");
@@ -175,20 +190,115 @@ describe("DHome: clear test tasks action", () => {
   });
 
   it("disables the action while busy, shows the clearing label, and renders a plain inline error", () => {
-    const busy = renderHome({ tasks: [running(), probe(), task()], selected: task(), clearTestBusy: true, clearTestError: "清除测试任务失败：任务不存在或已失效" });
+    const busy = renderHome({ tasks: [running(), probe(), task()], selected: task(), clearTestBusy: true, clearTestError: "清除发布测试任务失败：任务不存在或已失效" });
     const busyButton = busy.container.querySelector("[data-lf-clear-test-tasks]") as HTMLButtonElement;
     expect(busyButton.disabled).toBe(true);
     expect(busyButton.textContent).toBe("正在清除…");
     fireEvent.click(busyButton);
     expect(busy.onClearTestTasks).not.toHaveBeenCalled();
-    expect(busy.container.textContent ?? "").toContain("清除测试任务失败：任务不存在或已失效");
+    expect(busy.container.textContent ?? "").toContain("清除发布测试任务失败：任务不存在或已失效");
 
     busy.unmount();
     renderHome({ tasks: [running(), probe(), task()], selected: task(), clearTestError: "清除失败" });
     const button = document.querySelector("[data-lf-clear-test-tasks]") as HTMLButtonElement;
     expect(button.disabled).toBe(false);
-    expect(button.textContent).toBe("清除测试任务 (1)");
+    expect(button.textContent).toBe("清除发布测试任务 (1)");
     expect(document.body.textContent ?? "").toContain("清除失败");
+  });
+
+  it("counts running test tasks in the scope and reports what was cleared or kept", () => {
+    const runningProbe = task({
+      id: "task-probe-run",
+      title: "Release probe 2.2.20",
+      state: "running",
+      endedAtMs: null,
+      lastActivityMs: 2_500,
+      client: { name: "Summrise Release Probe 2.2.20", version: "2.2.20" }
+    });
+    const first = renderHome({ tasks: [runningProbe, probe(), task()], selected: task() });
+    expect(document.querySelector("[data-lf-clear-test-scope]")?.textContent).toBe(
+      "将清除 1 条已结束的发布验证测试任务；另有 1 条运行中的测试任务会保留。"
+    );
+    expect(document.querySelectorAll("[data-lf-test-task-tag]")).toHaveLength(2);
+    first.unmount();
+
+    const second = renderHome({
+      tasks: [runningProbe, task()],
+      selected: task(),
+      clearTestResult: { cleared: 1, keptRunning: 1, selectedCleared: true }
+    });
+    expect(second.container.querySelector("[data-lf-clear-test-tasks]")).toBeNull();
+    expect(second.container.querySelector("[data-lf-clear-test-notice]")?.textContent).toBe(
+      "已清除 1 条发布验证测试任务；另有 1 条运行中的测试任务保留。原选中的测试任务已清除，页面已切换到剩余任务或空状态。"
+    );
+    second.unmount();
+
+    resetLocaleForTest("en");
+    renderHome({
+      tasks: [task()],
+      selected: task(),
+      clearTestResult: { cleared: 1, keptRunning: 1, selectedCleared: true }
+    });
+    expect(document.querySelector("[data-lf-clear-test-notice]")?.textContent).toBe(
+      "Cleared 1 release-check test task; 1 running test task kept. The selected test task was removed; the view moved to a remaining task or the empty state."
+    );
+  });
+});
+
+describe("DHome: running task state truth", () => {
+  beforeEach(() => {
+    resetLocaleForTest("zh");
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    resetLocaleForTest("zh");
+  });
+
+  it("shows the local pause on running task rows and the title chip", () => {
+    const active = running();
+    renderHome({ tasks: [active], selected: active, operatorPaused: true });
+    const row = document.querySelector('[data-lf-recent-task="task-run"]') as HTMLElement;
+    expect(row.textContent).toContain("已暂停");
+    expect(row.getAttribute("data-lf-recent-tone")).toBe("warn");
+    const chip = document.querySelector("[data-lf-thread-state-tag]") as HTMLElement;
+    expect(chip.textContent).toContain("已暂停");
+    expect(chip.className).toContain("is-warn");
+    expect(document.querySelector("[data-lf-home-paused]")).not.toBeNull();
+  });
+
+  it("does not apply the local pause to a remote task's row or title chip", () => {
+    const remoteRunning = task({ id: "task-remote", title: "远端发布检查", state: "running", endedAtMs: null });
+    renderHome({ tasks: [remoteRunning], selected: remoteRunning, remote: true, operatorPaused: true });
+    expect(document.querySelector('[data-lf-recent-task="task-remote"]')?.textContent).toContain("进行中");
+    expect(document.querySelector("[data-lf-thread-state-tag]")?.textContent).toContain("进行中");
+    expect(document.querySelector("[data-lf-home-paused]")).toBeNull();
+  });
+
+  it("marks a running task with a failed step in its row and title chip, and names it in the topbar", () => {
+    const failedTask = task({
+      id: "task-failed",
+      title: "发布前检查",
+      state: "running",
+      endedAtMs: null,
+      calls: [
+        call({
+          trace: "tr-fail",
+          tool: "runs.exec",
+          rawState: "failed",
+          startedAtMs: 1_000,
+          endedAtMs: 1_100,
+          ms: 100
+        })
+      ]
+    });
+    renderHome({ tasks: [failedTask], selected: failedTask, detailState: "ok" });
+    const row = document.querySelector('[data-lf-recent-task="task-failed"]') as HTMLElement;
+    expect(row.textContent).toContain("进行中 · 有失败步骤");
+    expect(row.getAttribute("data-lf-recent-tone")).toBe("warn");
+    expect(row.getAttribute("data-lf-recent-has-failure")).toBe("true");
+    expect(document.querySelector("[data-lf-thread-state-tag]")?.textContent).toContain("进行中 · 有失败步骤");
+    expect(document.querySelector("[data-lf-thread-has-failure]")).not.toBeNull();
   });
 });
 
@@ -380,7 +490,7 @@ describe("DHome: truthful states for a zero-knowledge operator", () => {
     const { onClearTestTasks } = renderHome({
       tasks: [running(), probe(), task()],
       selected: task(),
-      clearTestError: "清除测试任务失败：本机服务没有响应"
+      clearTestError: "清除发布测试任务失败：本机服务没有响应"
     });
     const retry = document.querySelector("[data-lf-clear-test-retry]");
     expect(retry).toBeTruthy();

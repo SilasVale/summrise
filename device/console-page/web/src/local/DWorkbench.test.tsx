@@ -787,7 +787,7 @@ describe("the 2.2.14 desktop workbench", () => {
     await waitFor(() => expect(document.querySelector('[data-lf-main-window="runs"][data-lf-failure="true"]')).toBeTruthy(), { timeout: 4_000 });
     await waitFor(() => expect(textOf('[data-lf-main-window="runs"]')).toContain("退出码 1"), { timeout: 4_000 });
     await waitFor(() => expect(textOf("[data-lf-run-tail]")).toContain("Error: expected URL /checkout/success"), { timeout: 4_000 });
-    await waitFor(() => expect(textOf("[data-lf-live-chip]")).toContain("1 个任务运行中 · 最近运行失败"), { timeout: 4_000 });
+    await waitFor(() => expect(textOf("[data-lf-live-chip]")).toContain("有失败步骤"), { timeout: 4_000 });
 
     expect(attrOf("[data-lf-live-chip]", "data-lf-live-tone")).toBe("warn");
     expect(attrOf("[data-lf-ops]", "data-lf-ops-state")).toBe("failure");

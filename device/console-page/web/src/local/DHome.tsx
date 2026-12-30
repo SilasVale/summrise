@@ -16,10 +16,12 @@ import { useAiCopy } from "./localAiCopy";
 import type { AiTask, AiTaskView } from "./localAiModel";
 import type { ObserveState } from "./observeState";
 import { DLiveDisplay } from "./DLiveDisplay";
+import { desktopTaskHasFailure } from "./dDesktopModel";
 import {
   endedTestTaskCount,
   formatClock,
   formatDuration,
+  isTestTask,
   otherRunningTasks,
   recentTaskMeta,
   taskOriginLabel,
@@ -50,6 +52,8 @@ export type DHomeProps = {
   clearTestBusy?: boolean;
   /** Plain small failure line for the clear action; null/empty when there is nothing to say. */
   clearTestError?: string | null;
+  /** What the last successful clear did, so the page can say what was removed and what stayed. */
+  clearTestResult?: { cleared: number; keptRunning: number; selectedCleared: boolean } | null;
   /** Task-list read state; a failed/loading read must not pretend there are zero tasks. */
   tasksState?: "connecting" | "ok" | "failed";
   /** Short, real detail for a failed task-list read (local-service failure or server reason). */
@@ -169,8 +173,11 @@ export function DHome(props: DHomeProps) {
   const otherTasks = otherRunningTasks(tasks, selectedTask?.id ?? null);
   const others = otherTasks.length;
   const clearable = endedTestTaskCount(tasks);
+  const runningTestTasks = tasks.filter((task) => isTestTask(task) && task.state === "running").length;
   const clearBusy = props.clearTestBusy === true;
   const clearError = props.clearTestError ?? "";
+  const clearResult = props.clearTestResult ?? null;
+  const listPaused = !remote && props.operatorPaused;
   // The local pause governs only this machine; a remote task's own paused flag still shows.
   const paused = selectedTask !== null && (selectedTask.paused || (!remote && props.operatorPaused));
   const history = selectedTask !== null && selectedTask.state !== "running" && selectedTask.state !== "handed_over";
@@ -185,7 +192,7 @@ export function DHome(props: DHomeProps) {
         <span>{tr("任务", "Tasks")}</span>
         <span className="n">{tr(`${tasks.length} 条`, `${tasks.length} total`)}</span>
       </div>
-      {!remote && (clearable > 0 || clearError !== "") && (
+      {!remote && (clearable > 0 || clearError !== "" || clearResult !== null) && (
         <div className="dh-tasks-clear">
           {clearable > 0 && (
             <button
@@ -194,15 +201,49 @@ export function DHome(props: DHomeProps) {
               data-lf-clear-test-tasks="true"
               disabled={clearBusy}
               title={tr(
-                "只清除已结束的发布测试任务；不会中断正在运行的任务，也不会删除真实记录。",
-                "Removes only ended release test tasks; it never interrupts running tasks or removes real records."
+                "只清除已结束的发布验证测试任务；不会中断正在运行的任务，也不会删除真实任务或记录。",
+                "Removes only ended release-check test tasks; it never interrupts running tasks or removes real tasks or records."
               )}
               onClick={() => props.onClearTestTasks?.()}
             >
               {clearBusy
                 ? tr("正在清除…", "Clearing…")
-                : tr(`清除测试任务 (${clearable})`, `Clear test tasks (${clearable})`)}
+                : tr(`清除发布测试任务 (${clearable})`, `Clear release test tasks (${clearable})`)}
             </button>
+          )}
+          {clearable > 0 && (
+            <p className="dh-clear-scope" data-lf-clear-test-scope="true">
+              {tr(
+                runningTestTasks > 0
+                  ? `将清除 ${clearable} 条已结束的发布验证测试任务；另有 ${runningTestTasks} 条运行中的测试任务会保留。`
+                  : `将清除 ${clearable} 条已结束的发布验证测试任务；正在运行的任务会保留。`,
+                runningTestTasks > 0
+                  ? `Clears ${clearable} ended release-check test ${clearable === 1 ? "task" : "tasks"}; ${runningTestTasks} running test ${runningTestTasks === 1 ? "task" : "tasks"} will be kept.`
+                  : `Clears ${clearable} ended release-check test ${clearable === 1 ? "task" : "tasks"}; running tasks are kept.`
+              )}
+            </p>
+          )}
+          {clearResult !== null && (
+            <p className="dh-clear-notice" role="status" data-lf-clear-test-notice="true">
+              {tr(
+                `已清除 ${clearResult.cleared} 条发布验证测试任务${
+                  clearResult.keptRunning > 0 ? `；另有 ${clearResult.keptRunning} 条运行中的测试任务保留` : ""
+                }。${
+                  clearResult.selectedCleared
+                    ? "原选中的测试任务已清除，页面已切换到剩余任务或空状态。"
+                    : ""
+                }`,
+                `Cleared ${clearResult.cleared} release-check test ${clearResult.cleared === 1 ? "task" : "tasks"}${
+                  clearResult.keptRunning > 0
+                    ? `; ${clearResult.keptRunning} running test ${clearResult.keptRunning === 1 ? "task" : "tasks"} kept`
+                    : ""
+                }. ${
+                  clearResult.selectedCleared
+                    ? "The selected test task was removed; the view moved to a remaining task or the empty state."
+                    : ""
+                }`.trim()
+              )}
+            </p>
           )}
           {clearError !== "" && (
             <div className="dh-clear-error-wrap">
@@ -263,7 +304,8 @@ export function DHome(props: DHomeProps) {
       ) : (
         <ul className="dh-task-list" data-lf-recent-list="true">
           {tasks.slice(0, 40).map((task) => {
-            const state = taskStateLabel(task, locale);
+            const failed = task.state === "running" && desktopTaskHasFailure(task);
+            const state = taskStateLabel(task, locale, { globalPaused: listPaused, failed });
             const on = selectedTask !== null && task.id === selectedTask.id;
             return (
               <li key={task.id}>
@@ -273,6 +315,7 @@ export function DHome(props: DHomeProps) {
                   data-lf-recent-task={task.id}
                   data-lf-recent-state={task.state}
                   data-lf-recent-tone={state.tone}
+                  data-lf-recent-has-failure={failed ? "true" : undefined}
                   aria-current={on ? "true" : undefined}
                   onClick={() => props.onSelectTask(task.id)}
                 >
@@ -280,6 +323,11 @@ export function DHome(props: DHomeProps) {
                   <span className="dh-task-meta">
                     <i className={"dh-dot is-" + state.tone} aria-hidden="true" />
                     {state.label} · {recentTaskMeta(task, nowMs, locale)}
+                    {isTestTask(task) && (
+                      <span className="dh-task-tag" data-lf-test-task-tag="true">
+                        {tr("测试", "Test")}
+                      </span>
+                    )}
                   </span>
                 </button>
               </li>
@@ -439,7 +487,8 @@ export function DHome(props: DHomeProps) {
     );
   }
 
-  const state = taskStateLabel(selectedTask, locale);
+  const failed = selectedTask.state === "running" && desktopTaskHasFailure(selectedTask);
+  const state = taskStateLabel(selectedTask, locale, { globalPaused: listPaused, failed });
   const origin = taskOriginLabel(selectedTask, locale, remote, props.machineName);
   const started = formatClock(selectedTask.startedAtMs);
   const plan = selectedView.hasPlan ? selectedView.steps : [];
@@ -457,6 +506,7 @@ export function DHome(props: DHomeProps) {
           data-lf-thread-state={selectedTask.state}
           data-lf-thread-history={history ? "true" : undefined}
           data-lf-thread-paused={paused && !history ? "true" : undefined}
+          data-lf-thread-has-failure={failed ? "true" : undefined}
           data-lf-thread-disconnected={disconnected ? "true" : undefined}
           aria-labelledby="dh-thread-title"
         >

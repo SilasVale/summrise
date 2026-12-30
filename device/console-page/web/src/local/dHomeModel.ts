@@ -82,11 +82,13 @@ export function homeStatus(input: {
   }
   if (running.length > 0) {
     const count = running.length;
+    const failing = running.filter(desktopTaskHasFailure);
+    const selectedFailing = selected !== null && failing.some((task) => task.id === selected.id);
     if (remote) {
-      if (running.some(desktopTaskHasFailure)) {
+      if (failing.length > 0) {
         const text = en
-          ? `Read-only · ${count} ${count === 1 ? "task" : "tasks"} running · recent run failed`
-          : `只读观察 · ${count} 个任务运行中 · 最近运行失败`;
+          ? `Read-only · ${count} ${count === 1 ? "task" : "tasks"} running · a step failed`
+          : `只读观察 · ${count} 个任务运行中 · 有失败步骤`;
         return { kind: "failed", tone: "warn", text };
       }
       return {
@@ -95,20 +97,19 @@ export function homeStatus(input: {
         text: en ? `Read-only · ${count} ${count === 1 ? "task" : "tasks"} running` : `只读观察 · ${count} 个任务运行中`
       };
     }
+    if (failing.length > 0) {
+      const text = selectedFailing
+        ? t("当前任务有失败步骤", "Current task has a failed step")
+        : count === 1
+          ? t("1 个任务运行中 · 有失败步骤", "1 task running · a step failed")
+          : t(`${count} 个任务运行中 · 有失败步骤`, `${count} tasks running · a step failed`);
+      return { kind: "failed", tone: "warn", text };
+    }
     if (count === 1 && selected !== null && selected.id !== running[0]!.id) {
       // Viewing a history record while another task is still running is not "AI is working on
       // what you see": name the running task count instead. With no selection, or the selected
       // task being that one running task, the original wording stays.
       return { kind: "running", tone: "operating", text: t("1 个任务运行中", "1 task running") };
-    }
-    if (running.some(desktopTaskHasFailure)) {
-      const text =
-        count === 1
-          ? t("1 个任务运行中 · 最近运行失败", "1 task running · recent run failed")
-          : en
-            ? `${count} tasks running · recent run failed`
-            : `${count} 个任务运行中 · 最近运行失败`;
-      return { kind: "failed", tone: "warn", text };
     }
     if (count === 1) return { kind: "running", tone: "operating", text: t("AI 正在操作", "AI is working") };
     return { kind: "running", tone: "operating", text: en ? `${count} tasks running` : `${count} 个任务运行中` };
@@ -160,10 +161,16 @@ export function formatDuration(ms: number | null | undefined): string | null {
 /** The state word for a task: the paused flag wins over the wire state. */
 export function taskStateLabel(
   task: Pick<AiTask, "state" | "paused">,
-  locale: HomeLocale = "zh"
+  locale: HomeLocale = "zh",
+  context: { globalPaused?: boolean; failed?: boolean } = {}
 ): { label: string; tone: "ok" | "warn" | "muted" | "bad" } {
   const en = locale === "en";
-  if (task.paused && task.state === "running") return { label: en ? "Paused" : "已暂停", tone: "warn" };
+  if ((task.paused || context.globalPaused === true) && task.state === "running") {
+    return { label: en ? "Paused" : "已暂停", tone: "warn" };
+  }
+  if (task.state === "running" && context.failed === true) {
+    return { label: en ? "Running · a step failed" : "进行中 · 有失败步骤", tone: "warn" };
+  }
   switch (task.state) {
     case "running":
       return { label: en ? "Running" : "进行中", tone: "ok" };

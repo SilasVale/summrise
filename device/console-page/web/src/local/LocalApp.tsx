@@ -552,6 +552,11 @@ export function LocalApp({
   const [pauseError, setPauseError] = useState<string | null>(null);
   const [clearTestBusy, setClearTestBusy] = useState(false);
   const [clearTestError, setClearTestError] = useState<string | null>(null);
+  const [clearTestResult, setClearTestResult] = useState<{
+    cleared: number;
+    keptRunning: number;
+    selectedCleared: boolean;
+  } | null>(null);
   const [opsOpen, setOpsOpen] = useState(true);
   // Follow selects the main stage task automatically (3s hysteresis, busy hold). An explicit
   // selection (live-strip card, task picker) pins the task and turns follow off; `恢复跟随` or
@@ -1604,17 +1609,20 @@ export function LocalApp({
     if (clearTestBusy || selected.remote) return;
     setClearTestBusy(true);
     setClearTestError(null);
+    setClearTestResult(null);
     const result = await clearTestTasks(fetchFn);
     if (!mountedRef.current) return;
     if (result.kind !== "ok") {
       setClearTestBusy(false);
       const detail = aiFailureDetail(result, locale);
-      setClearTestError(tr(`清除测试任务失败：${detail}`, `Could not clear test tasks: ${detail}`));
+      setClearTestError(tr(`清除发布测试任务失败：${detail}`, `Could not clear release test tasks: ${detail}`));
       return;
     }
     const ids = result.value.taskIds;
+    const selectedCleared = selectedTaskIdRef.current !== null && ids.includes(selectedTaskIdRef.current);
     applyAi((state) => aiRemoveTasks(state, ids));
-    if (selectedTaskIdRef.current !== null && ids.includes(selectedTaskIdRef.current)) {
+    setClearTestResult({ cleared: result.value.cleared, keptRunning: result.value.keptRunning, selectedCleared });
+    if (selectedCleared) {
       // The selected record was removed: invalidate its in-flight detail/approval reads, clear
       // the pin and return to following so a remaining task (or the empty state) shows cleanly.
       taskDetailSeq.current += 1;
@@ -2148,6 +2156,7 @@ export function LocalApp({
       onClearTestTasks={() => void onClearTestTasks()}
       clearTestBusy={clearTestBusy}
       clearTestError={clearTestError}
+      clearTestResult={clearTestResult}
       tasksState={desktopTasksState}
       tasksReadDetail={selected.remote ? remote.tasksError : tasksRead.detail}
       onRetryTasks={retryPageTasks}
