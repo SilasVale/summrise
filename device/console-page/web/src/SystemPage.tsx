@@ -17,6 +17,11 @@ import { ServicesWatched } from "./ServicesWatched";
 import { DeviceSelfView } from "./DeviceSelfView";
 import { DeviceEnrollForm } from "./DeviceEnrollForm";
 import { hostFactsFailure, readHostFacts } from "./hostFactsApi";
+import {
+  legacyAnsweredFailure,
+  legacyMachineAnswer,
+  legacyTransportFailure
+} from "./legacyReadFailure";
 import { Modal } from "./Modal";
 import { useRequestGate } from "./requests";
 import { fetchWithTimeout } from "./net/timeouts";
@@ -719,10 +724,15 @@ export function SystemPage({
         // The rows stay as they were: a refresh that fails should not blank a list the operator can
         // still read, and the sentence says what the device refused.
         if (!listed.current) setNote("The machine's process list could not be read.");
-        setListError({
-          text: "The process list could not be read. Refresh the list, or check that the machine is online.",
-          detail: message(cause)
-        });
+        const answered = legacyMachineAnswer(cause);
+        setListError(
+          answered !== null
+            ? legacyAnsweredFailure("The process list", answered)
+            : legacyTransportFailure(
+                "The process list could not be read. Refresh the list, or check that the machine is online.",
+                message(cause)
+              )
+        );
       } finally {
         if (!listGate.stale(ticket)) setLoading(false);
       }

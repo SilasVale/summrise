@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isLocalScope } from "./deviceLocal";
 import { addWatch, monitorFailure, probeNow, readMonitors, removeWatch, type MonitorTarget } from "./monitorApi";
+import {
+  legacyAnsweredFailure,
+  legacyMachineAnswer,
+  legacyTransportFailure
+} from "./legacyReadFailure";
 import type { Grant } from "./terminal";
 import { Notice } from "./ui/Notice";
 
@@ -115,11 +120,18 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
       setFailed(null);
     } catch (error) {
       if (generation.current !== mine) return;
-      const detail = monitorFailure(error).replace(/^The services could not be read(?: — )?/, "");
-      setFailed({
-        text: "The watch list could not be read. Retry, or check that the machine is online.",
-        detail: detail === "" ? undefined : detail
-      });
+      const answered = legacyMachineAnswer(error);
+      if (answered !== null) {
+        setFailed(legacyAnsweredFailure("The watch list", answered));
+      } else {
+        const detail = monitorFailure(error).replace(/^The services could not be read(?: — )?/, "");
+        setFailed(
+          legacyTransportFailure(
+            "The watch list could not be read. Retry, or check that the machine is online.",
+            detail
+          )
+        );
+      }
       setTargets(null);
     } finally {
       if (generation.current === mine) setReading(false);

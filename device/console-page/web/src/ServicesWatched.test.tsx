@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ServicesWatched } from "./ServicesWatched";
-import { callTool, type Grant } from "./terminal";
+import { callTool, ToolError, type Grant } from "./terminal";
 
 vi.mock("./terminal", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./terminal")>();
@@ -107,11 +107,20 @@ describe("ServicesWatched — what the device probes", () => {
     mocked.mockResolvedValueOnce(JSON.stringify({ ok: false, error: "the watch list is unreadable" }));
     render(<ServicesWatched grant={GRANT} />);
     const notice = await screen.findByText(
+      "The watch list could not be read; the machine answered: the watch list is unreadable"
+    );
+    // The machine answered; the sentence quotes it visibly instead of blaming the network.
+    expect(notice.closest(".notice")?.textContent ?? "").not.toContain("online");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("keeps the online sentence for a failed link to the watch list", async () => {
+    mocked.mockRejectedValueOnce(new ToolError("Failed to fetch", 0));
+    render(<ServicesWatched grant={GRANT} />);
+    const notice = await screen.findByText(
       "The watch list could not be read. Retry, or check that the machine is online."
     );
-    // The device's own words are the notice's title, not its sentence.
-    expect(notice.closest(".notice")).toHaveAttribute("title", "the watch list is unreadable");
-    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(notice.closest(".notice")).toHaveAttribute("title", "Failed to fetch");
   });
 
   it("adds a watch through the device, and says where the watch lives", async () => {

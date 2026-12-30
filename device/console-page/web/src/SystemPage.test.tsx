@@ -1579,6 +1579,21 @@ describe("SystemPage", () => {
     expect(within(screen.getByRole("table")).getByText("sshd")).toBeInTheDocument();
   });
 
+  it("quotes a process-list refusal from the machine instead of blaming the network", async () => {
+    device((name) => {
+      if (name === "system.process_list") {
+        throw new ToolError("system.process_list: the process table is unavailable", 200, null, true);
+      }
+      return machineRead(name);
+    });
+    render(<SystemPage grant={GRANT} />);
+    const line = await screen.findByText(
+      "The process list could not be read; the machine answered: system.process_list: the process table is unavailable"
+    );
+    expect(line.textContent ?? "").not.toContain("online");
+    expect(screen.getByRole("button", { name: "Refresh list" })).toBeEnabled();
+  });
+
   it("does not offer Kill for an operating-system process", async () => {
     const system = { pid: 4, name: "System", memory_kb: 0 };
     device((name) => {

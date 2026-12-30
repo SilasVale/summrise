@@ -174,6 +174,28 @@ describe("PluginList", () => {
     expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
   });
 
+  it("quotes a machine refusal and its action instead of blaming the network", async () => {
+    mocks.list.mockRejectedValue(
+      new ToolError(
+        JSON.stringify({
+          code: "denied",
+          message: "this machine refused the plugin read",
+          action: "Check the machine's data directory, then retry"
+        }),
+        200,
+        null,
+        true
+      )
+    );
+    draw();
+
+    const notice = await screen.findByText(
+      "The plugin list could not be read; the machine answered: this machine refused the plugin read · Check the machine's data directory, then retry"
+    );
+    expect(notice.closest(".notice")?.textContent ?? "").not.toContain("online");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+  });
+
   it("does not repeat an offline machine's state inside the plugin section", () => {
     draw({ offline: true, device: { ...workshop, online: false } });
 

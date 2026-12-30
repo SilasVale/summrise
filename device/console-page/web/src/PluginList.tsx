@@ -14,6 +14,7 @@ import {
   type PluginSummary
 } from "./pluginApi";
 import { Sheet } from "./Sheet";
+import { legacyAnsweredFailure, legacyMachineAnswer } from "./legacyReadFailure";
 import {
   pluginFailureText,
   pluginStateClass as stateClass,
@@ -47,7 +48,7 @@ function olderBuildRefusal(error: string | null): boolean {
 function usePlugins(deviceId: string | null, enabled: boolean) {
   const [plugins, setPlugins] = useState<PluginRecord[]>([]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ message: string; action: string | null; answered: boolean } | null>(null);
   const [ownerDeviceId, setOwnerDeviceId] = useState<string | null>(null);
   const ticket = useRef(0);
 
@@ -55,17 +56,24 @@ function usePlugins(deviceId: string | null, enabled: boolean) {
     if (deviceId === null || !enabled) {
       setPlugins([]);
       setLoading(false);
-      setError(null);
+      setFailure(null);
       return;
     }
     const mine = ++ticket.current;
     setLoading(true);
-    setError(null);
+    setFailure(null);
     try {
       const answer = await listPlugins(deviceId);
       if (mine === ticket.current) setPlugins(answer);
     } catch (cause) {
-      if (mine === ticket.current) setError(pluginFailure(cause).message);
+      if (mine === ticket.current) {
+        const parsed = pluginFailure(cause);
+        setFailure({
+          message: parsed.message,
+          action: parsed.action,
+          answered: legacyMachineAnswer(cause) !== null
+        });
+      }
     } finally {
       if (mine === ticket.current) setLoading(false);
     }
@@ -86,7 +94,9 @@ function usePlugins(deviceId: string | null, enabled: boolean) {
   return {
     plugins: owned ? plugins : [],
     loading: owned ? loading : enabled,
-    error: owned ? error : null,
+    error: owned ? failure?.message ?? null : null,
+    errorAnswered: owned ? failure?.answered ?? false : false,
+    errorAction: owned ? failure?.action ?? null : null,
     ownerDeviceId,
     reload
   };
@@ -204,8 +214,13 @@ export function PluginList({
         <EmptyState title="Older build" sentence="This machine needs a newer Summrise to host plugins."
           action={<button type="button" onClick={onMachine}>Open Machine</button>} />
       ) : remote.error !== null ? (
-        <Notice title={remote.error} action={<button type="button" onClick={() => void remote.reload()}>Retry</button>}>
-          The plugin list could not be read. Retry, or check that the machine is online.
+        <Notice
+          title={remote.errorAnswered ? undefined : remote.error}
+          action={<button type="button" onClick={() => void remote.reload()}>Retry</button>}
+        >
+          {remote.errorAnswered
+            ? `${legacyAnsweredFailure("The plugin list", remote.error).text}${remote.errorAction ? ` · ${remote.errorAction}` : ""}`
+            : "The plugin list could not be read. Retry, or check that the machine is online."}
         </Notice>
       ) : remote.plugins.length === 0 ? (
         <EmptyState sentence="No plugins yet. Add one when a built-in cannot do the job."

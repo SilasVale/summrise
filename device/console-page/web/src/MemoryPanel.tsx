@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { PageHeading } from "./PageHeading";
 import { memoryFailure, readMemory, type MemoryEntry } from "./memoryApi";
+import {
+  legacyAnsweredFailure,
+  legacyMachineAnswer,
+  legacyTransportFailure
+} from "./legacyReadFailure";
 import { useRequestGate } from "./requests";
 import type { Grant } from "./terminal";
 import { Notice } from "./ui/Notice";
@@ -45,10 +50,8 @@ export function MemoryPanel(props: { grant: Grant; deviceOnline?: boolean }) {
         const answer = await readMemory(props.grant, question);
         if (gate.stale(ticket)) return;
         if (!answer.ok) {
-          setFailed({
-            text: "The memory list could not be read. Retry, or check that the machine is online.",
-            detail: answer.error ?? undefined
-          });
+          // `{ok:false,error}` is the machine's own refusal over a delivered answer: quote it.
+          setFailed(legacyAnsweredFailure("The memory list", answer.error));
           setEntries(null);
         } else {
           setEntries(answer.entries);
@@ -58,11 +61,18 @@ export function MemoryPanel(props: { grant: Grant; deviceOnline?: boolean }) {
         }
       } catch (error) {
         if (gate.stale(ticket)) return;
-        const detail = memoryFailure(error).replace(/^The memory list could not be read(?: — )?/, "");
-        setFailed({
-          text: "The memory list could not be read. Retry, or check that the machine is online.",
-          detail: detail === "" ? undefined : detail
-        });
+        const answered = legacyMachineAnswer(error);
+        if (answered !== null) {
+          setFailed(legacyAnsweredFailure("The memory list", answered));
+        } else {
+          const detail = memoryFailure(error).replace(/^The memory list could not be read(?: — )?/, "");
+          setFailed(
+            legacyTransportFailure(
+              "The memory list could not be read. Retry, or check that the machine is online.",
+              detail
+            )
+          );
+        }
         setEntries(null);
       } finally {
         if (!gate.stale(ticket)) setReading(false);

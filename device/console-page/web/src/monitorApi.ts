@@ -62,11 +62,11 @@ export async function readMonitors(grant: Grant): Promise<MonitorRead> {
     // A bare array is one of the two shapes (see below), so it is kept as an array and read by `Array.isArray` there.
     answer = (parsed !== null && typeof parsed === "object" ? parsed : {}) as Record<string, unknown>;
   } catch {
-    throw new Error("the machine answered with text, not a list of services");
+    throw new ToolError("the machine answered with text, not a list of services", 200, null, true);
   }
   if (answer.ok === false) {
     const refusal = typeof answer.error === "string" ? answer.error : "";
-    throw new Error(refusal !== "" ? refusal : "the machine refused the read");
+    throw new ToolError(refusal !== "" ? refusal : "the machine refused the read", 200, null, true);
   }
   // **TWO SHAPES, AND THE DEVICE SAYS WHICH BY ANSWERING.** Measured on the LIVE fleet 2026-11-12: `monitor.list` on
   // DESKTOP-9VH92BJ (0.3.292) answers **`[]`** — a bare array — while the newer source in this tree answers
@@ -79,7 +79,7 @@ export async function readMonitors(grant: Grant): Promise<MonitorRead> {
       ? answer.targets
       : null;
   if (list === null) {
-    throw new Error("the machine answered monitor.list without a list");
+    throw new ToolError("the machine answered monitor.list without a list", 200, null, true);
   }
   const targets = list.flatMap((value): MonitorTarget[] => {
     const raw = (value !== null && typeof value === "object" ? value : {}) as Record<string, unknown>;

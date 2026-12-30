@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryPanel } from "./MemoryPanel";
-import { callTool, type Grant } from "./terminal";
+import { callTool, ToolError, type Grant } from "./terminal";
 
 vi.mock("./terminal", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./terminal")>();
@@ -140,11 +140,27 @@ describe("MemoryPanel — the machine's memory, read", () => {
     mocked.mockResolvedValueOnce(JSON.stringify({ ok: false, error: "the memory store is unusable" }));
     render(<MemoryPanel grant={GRANT} />);
     const notice = await screen.findByText(
+      "The memory list could not be read; the machine answered: the memory store is unusable"
+    );
+    // The machine answered; the sentence quotes it visibly instead of blaming the network.
+    expect(notice.closest(".notice")?.textContent ?? "").not.toContain("online");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("distinguishes a thrown machine refusal from a lost link", async () => {
+    mocked.mockRejectedValueOnce(new ToolError("memory.list: the memory store is locked", 200, null, true));
+    const view = render(<MemoryPanel grant={GRANT} />);
+    expect(
+      await screen.findByText("The memory list could not be read; the machine answered: memory.list: the memory store is locked")
+    ).toBeInTheDocument();
+    view.unmount();
+
+    mocked.mockRejectedValueOnce(new ToolError("Failed to fetch", 0));
+    render(<MemoryPanel grant={GRANT} />);
+    const notice = await screen.findByText(
       "The memory list could not be read. Retry, or check that the machine is online."
     );
-    // The device's own words are the notice's title, not its sentence.
-    expect(notice.closest(".notice")).toHaveAttribute("title", "the memory store is unusable");
-    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(notice.closest(".notice")).toHaveAttribute("title", "Failed to fetch");
   });
 
   it("drops a record it cannot name, rather than drawing an empty row", async () => {

@@ -94,7 +94,7 @@ recorded. The living docs are now the 2.2.21 set and the old doc tree is removed
 | Hub and group | Hub switched to **2.2.21** `role: node` (health `2.2.21`); group `Local` **3/3** online as observed at the hub; oracle target moved `100.85.163.159:48477` → `59730`; backup `/var/backups/summrise-pre-2.2.21-20261230T031545Z`. | `hub-switch.log`; `hub-health-after.json`; `hub-fleet-after.json`; `hub-stage.log` |
 | Rollout and live checks | **9VH and 84T both on 2.2.21** (`ROLLOUT_OK`; previous 2.2.20). **D2 PASS** (9VH 18.66 s / 84T 26.84 s; 62 calls each); **Files live PASS** (9VH 247; 84T **1168** = 1129 files + 39 folders, 2 pages, Files tab rows=1168; diagnosed case was 1167 = 1129 + 38); **LIVE_VERIFY PASS** (hub 2.2.21 role node; hard contract; A1/A2/A3; group 3/3; policy `member_page_destructive=false`). **Rollback drills on both devices PASS** (`DEVICE_ROLLBACK_DRILL PASS`): 9VH 2.2.21→2.2.20→2.2.21, roll-forward 52.8 s; 84T 2.2.21→2.2.20→2.2.21, rollback POST transport error `0x80072EE2` (~39.8 s) while health confirmed 2.2.20, roll-forward 115.8 s. **R-3 rerun (target-authoritative merge): PASS** — DSH exit 0, task `task-fe209fc2c119e368-626b4c-7`, 19 calls, 0 refusals; standard fanout was partial (`rows=20 r3=19 task_rows=0 target=0 gaps=5 verdict=FAIL`) at the 1.5 s peer budget, while the direct 84T local-audit merge is `rows=20 r3=19 task_rows=18 target=18 gaps=0`, 14/14 checks PASS. **Cleanup/revoke complete:** 9VH cleared 4, tasks_after 0; 84T cleared 4 and preserved one unrelated real work task `task-fe209fc2c119e368-626b4c-6`; hub loopback cleared 6; probe token `release-probe-221` revoked (HTTP 200, file removed); cleanup receiver stopped; no MCP target call after cleanup. | `EVIDENCE.md`; `rollout.log`; `d2-browser-221.log`; `files-live-221.log`; `live-verify.log`; `device-rollback-221.log`; `r3-audit-direct.log`; `cleanup.log` |
 | Docs | The operator decision is a 12-file living set (`README.md`, `AGENTS.md`, `docs/README.md`, `docs/MASTER-DESIGN.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/RELEASE.md`, `docs/OPERATIONS.md`, `docs/CONNECT-MCP.md`, `docs/QUICKSTART.md`, `docs/PROTOCOL-REFERENCE.md`, `docs/PLUGINS.md`); the old `docs/design/`, `docs/history/`, `docs/operations/`, `docs/MAINTENANCE.md`, `docs/mcp-endpoint.md` and `docs/PILOT.md` were removed from the current tree in the 2.2.21 docs closeout (git history preserves them). The living docs carry the **2.2.21** current block; the 2.2.21 release `EVIDENCE.md` (191 lines) and the fix evidence in `2.2.21-local-tools/EVIDENCE.md` are complete. | `docs/README.md`; `docs/RELEASE.md`; `EVIDENCE.md`; `2.2.21-local-tools/EVIDENCE.md` |
-| Page | Rail **工作台 / 设置**; 设置 tabs **AI 接入 / 更新 / 设备与群组 / 高级**; one-task task thread + read-only **`操作显示`** card + **`本机工具`** drawer; 2.2.14 desktop workbench only under **高级 → 旧版桌面视图（调试）**; no pause/approval/takeover/end control; `approval_ui=0`; bundle `dist/index.html` 11,315.49 kB. | `docs/MASTER-DESIGN.md §4.3, §5.1`; `device/console-page/web/dist/index.html` |
+| Page | Rail **工作台 / 设置**; 设置 tabs **AI 接入 / 更新 / 设备与群组 / 高级**; one-task task thread + read-only **`操作显示`** card + **`本机工具`** drawer; 2.2.14 desktop workbench only under **高级 → 旧版桌面视图（调试）**; no pause/approval/takeover/end control; `approval_ui=0`; bundle `dist/index.html` 11,316.20 kB. | `docs/MASTER-DESIGN.md §4.3, §5.1`; `device/console-page/web/dist/index.html` |
 | AI doors and contract | `POST /mcp` (install token) and `POST /mcp/all` (fleet token); hard contract enforced: `X-Summrise-Client-Id` + `X-Summrise-Client-Name` on every `tools/call` and a running task for non-ambient work (`client_identity_required` / `task_required`); AI surface **38 core + 19 full = 57 advertised + 7 operator-only/internal** (64-tool registry). | `docs/CONNECT-MCP.md`; `docs/MASTER-DESIGN.md §3.2–3.4`; `device/device/src/operator/access.rs` |
 | Trust | **E2a internal-trust Authenticode only** (root SHA-256 `6b67429e20201ba7a214cde0497c001898d3afc2d31084ad8331993d745adc40`; 7 payload files + Setup signed/verified in installer CI; root installed on 9VH/84T). **Not public trust**; E2b is OWNER/open; SmartScreen may still warn on machines without the root. | `docs/MASTER-DESIGN.md §5.6`; `release-body-2.2.21.md` |
 | Acceptance | **Accepted canary, PARTIAL / WAIVED**, signed 2026-12-20; not a full `R-1`..`R-6` PASS. `R-3` NOT RUN on 2026-12-20; later R-3 reruns (2.2.18/2.2.19/2.2.20) are recorded separately and do not convert that row. `R-1` visual/serial, `R-5` scale, `S5.2` pilot and `B4` external pilot remain waived/pending; E2b public trust, E1 landing deploy, E3 macOS and E4 cadence remain OWNER/open. The 2.2.21 release is not a new sign-off. | `docs/RELEASE.md`; `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md` |
@@ -1108,6 +1108,14 @@ zero-based `offset` (minimum 0) and the paged envelope:
   permissions; `-32603` names an internal machine error. Unknown codes keep the machine's sentence.
 - **Transport failure:** the machine could not be reached; the visible sentence keeps the old
   `... check that the machine is online` wording.
+- **Legacy console panels:** a machine answer (a tool refusal, `{ok:false,error}` over a delivered
+  answer, or a JSON-RPC error) is quoted visibly in the failure line instead of only in a tooltip;
+  the "check that the machine is online" sentence is reserved for transport failures. Shared copy
+  lives in `legacyReadFailure.ts`.
+
+Runs, Screen, Terminal (`jsonRpcFailure.ts`), and the legacy console panels that the local page does
+not mount (`MemoryPanel`, `PluginList`, `ServicesWatched`, `SystemPage` via `legacyReadFailure.ts`)
+apply the same machine-answer / transport split.
 - **Folder over the page bound:** `此文件夹有 <total> 个条目，超过页面可显示的 5000 个。请使用终端浏览，或打开子文件夹。`
   (English: `This folder has <total> entries, more than the page lists (5000). Use the terminal to
   browse it, or open a subfolder.`). No `title`; the count is the action.
@@ -2841,8 +2849,10 @@ cap/limit above and the evidence, not an inferred service-level target.
   a conversation; the original user question is not recorded/displayed.
 - **Legacy components remain** (DWorkbench, DDesktopOps, DDesktopStage, DAccess, DFleet,
   LocalGroup*, the hub-entry/old-mode code, and the `check-no-console` allowlist exemptions). They
-  are retained for compatibility/rollback/legacy viewers; one of them carries the stale default-ask
-  footnote. The retirement gates are recorded in the 2026-12-28 legacy-retirement record (git
+  are retained for compatibility/rollback/legacy viewers. `DAccess` has no production reference in
+  the served local page; it keeps the old approval-policy editor for legacy viewers, so its
+  `DEFAULT_ASK_TOOLS` list is an editor convenience, not a current default-policy claim. The
+  retirement gates are recorded in the 2026-12-28 legacy-retirement record (git
   history); it is not a current-tree document.
 - **Page bound:** folders over 5000 entries are not fully listed by the page; the terminal/subfolder
   is the route. Files >1 MiB cannot be opened/downloaded by the page (or `files.read`); no delete/
