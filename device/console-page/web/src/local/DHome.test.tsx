@@ -93,6 +93,8 @@ function renderHome(options: {
   connectedClients?: number | null;
   operatorPaused?: boolean;
   feedLive?: boolean;
+  feedConnecting?: boolean;
+  feedEverLive?: boolean;
   observation?: ObserveState;
 } = {}) {
   const tasks = options.tasks ?? [task()];
@@ -110,6 +112,8 @@ function renderHome(options: {
       onSelectTask={onSelectTask}
       observation={options.observation ?? emptyObserveState()}
       feedLive={options.feedLive ?? true}
+      feedConnecting={options.feedConnecting}
+      feedEverLive={options.feedEverLive}
       operatorPaused={options.operatorPaused ?? false}
       remote={options.remote === true}
       nowMs={NOW}
@@ -484,6 +488,49 @@ describe("DHome: truthful states for a zero-knowledge operator", () => {
     expect(text).toContain("正在读取任务…");
     expect(text).not.toContain("还没有任务");
     expect(text).not.toContain("让 AI 可以操作这台电脑");
+  });
+
+  it("does not call the first pending live connection a lost connection", () => {
+    const view = renderHome({ feedLive: false, feedEverLive: false, feedConnecting: true });
+    expect(document.querySelector("[data-lf-home-reconnect]")).toBeNull();
+    expect(document.querySelector("[data-lf-home-feed-pending]")).toBeNull();
+    view.unmount();
+
+    renderHome({ feedLive: false, feedEverLive: false, feedConnecting: false });
+    expect(document.querySelector("[data-lf-home-reconnect]")).toBeNull();
+    expect(document.querySelector("[data-lf-home-feed-pending]")?.textContent ?? "").toContain("实时连接尚未建立");
+    cleanup();
+  });
+
+  it("keeps the reconnect banner once the feed has been live", () => {
+    renderHome({ feedLive: false, feedEverLive: true });
+    expect(document.querySelector("[data-lf-home-reconnect]")?.textContent ?? "").toContain("实时连接中断");
+    expect(document.querySelector("[data-lf-home-feed-pending]")).toBeNull();
+  });
+
+  it("names a failed remote task-list read as the target machine's, not the local service", () => {
+    renderHome({
+      tasks: [],
+      selected: null,
+      remote: true,
+      tasksState: "failed",
+      tasksReadDetail: "群组任务读取失败（HTTP 503）",
+      onRetryTasks: vi.fn()
+    });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("远程任务列表读取失败");
+    expect(text).toContain("目标机器");
+    expect(text).toContain("群组任务读取失败（HTTP 503）");
+    expect(text).toContain("请确认目标机器在线，然后重试");
+    expect(text).not.toContain("本机服务");
+  });
+
+  it("says it is reading the target machine's tasks while a remote list is pending", () => {
+    renderHome({ tasks: [], selected: null, remote: true, tasksState: "connecting" });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("正在读取远程只读任务");
+    expect(text).toContain("正在向目标机器读取任务列表");
+    expect(text).not.toContain("正在向本机服务读取");
   });
 
   it("keeps the last rows but marks them stale when a later list read fails", () => {

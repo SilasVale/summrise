@@ -117,7 +117,7 @@ describe("FileDiffPane in device-local context", () => {
     expect(answerBlock?.querySelector("p")).toHaveTextContent(detail);
   });
 
-  it("treats a named 4xx refusal as the machine answering, not a bad connection", async () => {
+  it("maps host_not_allowed to the loopback local page and keeps the machine's answer", async () => {
     const fetchFn = loopbackFetch(() =>
       answer(false, { error: "host_not_allowed", detail: "use the local page on this machine" })
     );
@@ -126,12 +126,30 @@ describe("FileDiffPane in device-local context", () => {
 
     await waitFor(() =>
       expect(screen.getByRole("status")).toHaveTextContent(
-        "The machine refused the diff (host_not_allowed). Check the path and session, then try again."
+        "Diff refused: The local page accepts diff requests only over the loopback address (127.0.0.1 / localhost); open the local page on this machine and try again."
       )
     );
     expect(container.textContent).not.toContain("Check that the machine is online");
     expect(container.querySelector('details[data-lf-diff-answer="true"]')?.textContent).toContain(
       "use the local page on this machine"
+    );
+  });
+
+  it("treats an unknown named 4xx refusal as the machine answering, not a bad connection", async () => {
+    const fetchFn = loopbackFetch(() =>
+      answer(false, { error: "future_diff_refusal", detail: "update the machine and retry" })
+    );
+    const { container } = render(<FileDiffPane path="notes.txt" fetchFn={fetchFn} />);
+    await showChange("w-1");
+
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "The machine refused the diff (future_diff_refusal). Check the path and session, then try again."
+      )
+    );
+    expect(container.textContent).not.toContain("Check that the machine is online");
+    expect(container.querySelector('details[data-lf-diff-answer="true"]')?.textContent).toContain(
+      "update the machine and retry"
     );
   });
 

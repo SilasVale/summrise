@@ -139,6 +139,10 @@ describe("the home status matrix", () => {
     const detached = task({ aiDetached: true });
     expect(homeStatus({ ...base, tasks: [detached], selected: detached })).toEqual({ kind: "disconnected", tone: "warn", text: "AI 已断开" });
 
+    // Before the feed has ever been live, a pending connection is not a lost connection.
+    expect(homeStatus({ ...base, feedLive: false, feedEverLive: false, tasks: [running], selected: running })).toEqual({ kind: "connecting", tone: "muted", text: "连接中…" });
+    expect(homeStatus({ ...base, feedLive: false, feedEverLive: true, tasks: [running], selected: running })).toEqual({ kind: "reconnecting", tone: "stale", text: "实时连接中断 · 正在重连" });
+    // Existing callers that only pass feedLive keep the reconnect sentence.
     expect(homeStatus({ ...base, feedLive: false, tasks: [running], selected: running })).toEqual({ kind: "reconnecting", tone: "stale", text: "实时连接中断 · 正在重连" });
     expect(homeStatus({ ...base, feedLive: false, tasksState: "connecting" })).toEqual({ kind: "connecting", tone: "muted", text: "连接中…" });
     // A failed list read with no rows is a named error, not "waiting for a client".

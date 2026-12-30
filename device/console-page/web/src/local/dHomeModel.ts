@@ -44,26 +44,41 @@ export function homeStatus(input: {
   selected: AiTask | null;
   operatorPaused: boolean;
   feedLive: boolean;
+  /**
+   * Whether this feed ever reached `live`. When false, a not-yet-live feed is still connecting and
+   * must not be reported as a lost connection (only after a prior live period is that honest).
+   * Defaults true so existing callers keep the reconnect semantics.
+   */
+  feedEverLive?: boolean;
   tasksState: "connecting" | "ok" | "failed";
   remote?: boolean;
   connectedClients?: number | null;
   locale?: HomeLocale;
 }): HomeStatus {
-  const { tasks, selected, operatorPaused, feedLive, tasksState, remote = false, connectedClients = null } = input;
+  const {
+    tasks,
+    selected,
+    operatorPaused,
+    feedLive,
+    feedEverLive = true,
+    tasksState,
+    remote = false,
+    connectedClients = null
+  } = input;
   const en = input.locale === "en";
   const t = (zh: string, english: string): string => (en ? english : zh);
-  if (!feedLive && tasksState !== "connecting") {
-    return { kind: "reconnecting", tone: "stale", text: t("实时连接中断 · 正在重连", "Live connection lost · Reconnecting") };
-  }
-  if (tasksState === "connecting" && !feedLive) {
-    return { kind: "connecting", tone: "muted", text: t("连接中…", "Connecting…") };
-  }
   if (tasksState === "failed" && tasks.length === 0 && selected === null) {
     return {
       kind: "failed",
       tone: "warn",
       text: remote ? t("只读任务列表读取失败", "Could not read the remote task list") : t("任务列表读取失败", "Could not read the task list")
     };
+  }
+  if (!feedLive && (!feedEverLive || tasksState === "connecting")) {
+    return { kind: "connecting", tone: "muted", text: t("连接中…", "Connecting…") };
+  }
+  if (!feedLive) {
+    return { kind: "reconnecting", tone: "stale", text: t("实时连接中断 · 正在重连", "Live connection lost · Reconnecting") };
   }
   const known = selected !== null && !tasks.some((task) => task.id === selected.id) ? [...tasks, selected] : tasks;
   const running = desktopRunningTasks(known);

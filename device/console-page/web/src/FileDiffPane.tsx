@@ -55,6 +55,10 @@ const DIFF_REFUSALS: Readonly<Record<string, { zh: string; en: string }>> = {
     zh: "只能在运行这台机器的电脑上的本机页面查看差异。",
     en: "The diff is available only from the local page on this machine."
   },
+  host_not_allowed: {
+    zh: "本机页面只接受回环地址（127.0.0.1 / localhost）的差异请求；请在运行这台机器的电脑上打开本机页面后重试。",
+    en: "The local page accepts diff requests only over the loopback address (127.0.0.1 / localhost); open the local page on this machine and try again."
+  },
   bad_query: {
     zh: "会话名格式不正确。请使用简短的会话标识或 machine 后重试。",
     en: "The session name is malformed. Use a short session id or machine, then try again."

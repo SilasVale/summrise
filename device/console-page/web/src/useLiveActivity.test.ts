@@ -45,6 +45,35 @@ afterEach(() => {
 });
 
 describe("following the live activity", () => {
+  it("records a live period only after the first snapshot, and keeps it across a drop", () => {
+    const { result, rerender } = renderHook(({ enabled }) => useLiveActivity(enabled), {
+      initialProps: { enabled: true }
+    });
+    expect(result.current.state).toBe("connecting");
+    expect(result.current.everLive).toBe(false);
+    const source = FakeSource.instances[0];
+
+    act(() => {
+      source.onerror?.(new Event("error"));
+    });
+    expect(result.current.state).toBe("offline");
+    expect(result.current.everLive).toBe(false);
+
+    act(() => {
+      source.emit("snapshot", { lines: [] });
+    });
+    expect(result.current.everLive).toBe(true);
+
+    act(() => {
+      source.onerror?.(new Event("error"));
+    });
+    expect(result.current.state).toBe("offline");
+    expect(result.current.everLive).toBe(true);
+
+    rerender({ enabled: false });
+    expect(result.current.everLive).toBe(false);
+  });
+
   it("retires cached feed facts and queued callbacks when disabled without a replacement snapshot", async () => {
     let finish!: () => void;
     const reread = () => new Promise<void>((resolve) => { finish = resolve; });

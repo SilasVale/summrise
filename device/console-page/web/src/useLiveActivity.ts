@@ -37,6 +37,11 @@ export type LiveFeedState = {
    * must reread. The first snapshot opens the stream and does not count.
    */
   recoveries: number;
+  /**
+   * True once a snapshot or live event has arrived for the current stream. Initial boot shows
+   * `connecting` until this flips; only then can a drop honestly be called a lost connection.
+   */
+  everLive: boolean;
   /** Drop the connection and open it again (each connection opens with a fresh snapshot). */
   retry: () => void;
 };
@@ -77,6 +82,7 @@ export function useLiveActivity(
   const [lines, setLines] = useState<LiveLine[]>([]);
   const [running, setRunning] = useState<StartedCall[]>([]);
   const [state, setState] = useState<"connecting" | "live" | "offline">("connecting");
+  const [everLive, setEverLive] = useState(false);
   const [lagged, setLagged] = useState(0);
   const [recoveries, setRecoveries] = useState(0);
   const [attempt, setAttempt] = useState(0);
@@ -97,6 +103,7 @@ export function useLiveActivity(
     setLines([]);
     setRunning([]);
     setState("connecting");
+    setEverLive(false);
     setLagged(0);
     setRecoveries(0);
   }, [owner]);
@@ -160,6 +167,7 @@ export function useLiveActivity(
         setLines((held) => (sameJson(held, next) ? held : next));
         setRunning(inFlight ?? []);
         setState("live");
+        setEverLive(true);
       },
       activity: (line) => {
         if (!current()) return;
@@ -168,6 +176,7 @@ export function useLiveActivity(
         // its place the next time anything arrives, not only when the line above is drawn.
         setRunning((current) => runningAt(current, Date.now()));
         setState("live");
+        setEverLive(true);
       },
       started: (call) => {
         if (!current()) return;
@@ -178,6 +187,7 @@ export function useLiveActivity(
           )
         );
         setState("live");
+        setEverLive(true);
       },
       finished: (id) => {
         if (!current()) return;
@@ -194,10 +204,12 @@ export function useLiveActivity(
         const row = deviceLine(device, event);
         if (row === null) {
           setState("live");
+          setEverLive(true);
           return;
         }
         setLines((current) => [row, ...current].slice(0, LIVE_LIMIT));
         setState("live");
+        setEverLive(true);
       },
       lagged: noteGap,
       // A journal reset is a hole the stream cannot refill: the rows between this page's record and
@@ -233,6 +245,6 @@ export function useLiveActivity(
   }, [owner, attempt]);
 
   return enabled && dataOwner === owner
-    ? { lines, running, state, lagged, recoveries, retry }
-    : { lines: [], running: [], state: "connecting", lagged: 0, recoveries: 0, retry };
+    ? { lines, running, state, lagged, recoveries, everLive, retry }
+    : { lines: [], running: [], state: "connecting", lagged: 0, recoveries: 0, everLive: false, retry };
 }

@@ -42,6 +42,10 @@ export type DHomeProps = {
   onSelectTask: (id: string) => void;
   observation: ObserveState;
   feedLive: boolean;
+  /** True while the live feed is still opening for the first time; no lost-connection claim yet. */
+  feedConnecting?: boolean;
+  /** True once the live feed reached `live` at least once; a later drop is a real reconnect. */
+  feedEverLive?: boolean;
   operatorPaused: boolean;
   remote: boolean;
   nowMs: number;
@@ -159,6 +163,7 @@ export function DHome(props: DHomeProps) {
   const { tasks, selectedTask, selectedView, observation, remote, nowMs } = props;
   const tasksState = props.tasksState ?? "ok";
   const tasksReadDetail = props.tasksReadDetail ?? "";
+  const feedEverLive = props.feedEverLive ?? true;
   const detailState = props.detailState ?? "ok";
   const detailError = props.detailError ?? "";
   const connectedClients = props.connectedClients ?? null;
@@ -295,7 +300,9 @@ export function DHome(props: DHomeProps) {
       {tasksState === "failed" && (
         <div className="dh-tasks-error" data-lf-tasks-error="true" role="alert">
           <p className="dh-tasks-error-title">
-            {tr("任务列表读取失败", "Could not read the task list")}
+            {remote
+              ? C.remoteTasksFailed
+              : tr("任务列表读取失败", "Could not read the task list")}
           </p>
           {tasksReadDetail !== "" && (
             <p className="dh-clear-error" data-lf-tasks-error-detail="true">
@@ -388,12 +395,21 @@ export function DHome(props: DHomeProps) {
             {readFailed && noTasks ? (
               <>
                 <p className="dh-eyebrow">{tr("工作台", "Workbench")}</p>
-                <h1 id="dh-connect-title">{tr("任务列表读取失败", "Could not read the task list")}</h1>
+                <h1 id="dh-connect-title">
+                  {remote
+                    ? C.remoteTasksFailed
+                    : tr("任务列表读取失败", "Could not read the task list")}
+                </h1>
                 <p className="dh-lede">
-                  {tr(
-                    "页面没能从本机服务读到任务列表；这不代表没有任务。",
-                    "The page could not read the task list from the local service; this does not mean there are no tasks."
-                  )}
+                  {remote
+                    ? tr(
+                        "页面没能从目标机器读到任务列表；这不代表没有任务。",
+                        "The page could not read the task list from the target machine; this does not mean there are no tasks."
+                      )
+                    : tr(
+                        "页面没能从本机服务读到任务列表；这不代表没有任务。",
+                        "The page could not read the task list from the local service; this does not mean there are no tasks."
+                      )}
                 </p>
                 {tasksReadDetail !== "" && (
                   <p className="dh-failure" data-lf-tasks-error-detail="true">
@@ -413,18 +429,26 @@ export function DHome(props: DHomeProps) {
                   )}
                 </div>
                 <p className="dh-note">
-                  {tr(
-                    "如果重试仍然失败，本机服务可能正在重启；稍等片刻再试。",
-                    "If Retry still fails, the local service may be restarting; wait a moment and try again."
-                  )}
+                  {remote
+                    ? C.remoteTasksFailedHint
+                    : tr(
+                        "如果重试仍然失败，本机服务可能正在重启；稍等片刻再试。",
+                        "If Retry still fails, the local service may be restarting; wait a moment and try again."
+                      )}
                 </p>
               </>
             ) : reading && noTasks ? (
               <>
                 <p className="dh-eyebrow">{tr("工作台", "Workbench")}</p>
-                <h1 id="dh-connect-title">{tr("正在读取任务…", "Reading tasks…")}</h1>
+                <h1 id="dh-connect-title">
+                  {remote
+                    ? C.remoteTasksLoading
+                    : tr("正在读取任务…", "Reading tasks…")}
+                </h1>
                 <p className="dh-lede">
-                  {tr("正在向本机服务读取任务列表，请稍等。", "Reading the task list from the local service; one moment.")}
+                  {remote
+                    ? tr("正在向目标机器读取任务列表，请稍等。", "Reading the task list from the target machine; one moment.")
+                    : tr("正在向本机服务读取任务列表，请稍等。", "Reading the task list from the local service; one moment.")}
                 </p>
               </>
             ) : noTasks ? (
@@ -600,13 +624,26 @@ export function DHome(props: DHomeProps) {
                   )}
           </p>
 
-          {!props.feedLive && (
+          {!props.feedLive && feedEverLive && (
             <div className="dh-banner is-reconnect" role="status" data-lf-home-reconnect="true">
               <strong>{tr("实时连接中断 · 正在重连", "Live connection lost · Reconnecting")}</strong>
               <span>
                 {tr(
                   "下面显示的是断开前的内容；重连后会自动刷新。",
                   "Below is the content from before the connection dropped; it refreshes after reconnecting."
+                )}
+              </span>
+            </div>
+          )}
+          {!props.feedLive && !feedEverLive && props.feedConnecting === false && (
+            <div className="dh-banner is-reconnect" role="status" data-lf-home-feed-pending="true">
+              <strong>
+                {tr("实时连接尚未建立 · 正在重试", "Live connection not established · Retrying")}
+              </strong>
+              <span>
+                {tr(
+                  "下面显示的是任务记录；实时更新连上后会自动刷新。",
+                  "Below is the task record; it refreshes once the live connection opens."
                 )}
               </span>
             </div>

@@ -91,6 +91,7 @@ describe("BrowserPane", () => {
       expect(screen.queryByRole("heading", { name: "Takeover" })).toBeNull();
       expect(screen.queryByRole("button", { name: /take over browser/i })).toBeNull();
       expect(fetch).not.toHaveBeenCalled();
+      expect(document.querySelector(".browser-status p")).toHaveAttribute("role", "status");
     } finally {
       vi.unstubAllGlobals();
     }
@@ -612,6 +613,7 @@ describe("BrowserPane", () => {
 
     const failure = await screen.findByText("Navigate failed: the tab is gone");
     expect(failure).toHaveClass("error");
+    expect(failure).toHaveAttribute("role", "alert");
   });
 
   it("captures one live frame per 1.5 s and counts them", async () => {

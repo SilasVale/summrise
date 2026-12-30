@@ -784,6 +784,7 @@ export function BrowserPane({
             <h3>{t("浏览器状态", "Browser status")}</h3>
       <div className="browser-status">
         <p
+          role={rawAnswer !== null || statusIsError || status.includes("failed") ? "alert" : "status"}
           className={
             rawAnswer !== null || statusIsError || status.includes("failed") ? "error" : "hint"
           }

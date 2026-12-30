@@ -984,6 +984,8 @@ export function LocalApp({
   const liveStatus = aiLiveStatus(taskForPage, ai.operatorPaused, selected.remote);
   const pausedForTask = taskForPage !== null && (taskForPage.paused || (!selected.remote && ai.operatorPaused));
   const feedLive = live.state === "live";
+  const feedConnecting = live.state === "connecting";
+  const feedEverLive = live.everLive;
   const observeEnabled = onboarded && !selected.remote && observeWanted(taskForPage, false, true);
   const observe = useTaskObserve({ taskId: taskForPage?.id ?? null, enabled: observeEnabled });
   const pageObservation = selected.remote ? remote.observe : observe.state;
@@ -2145,6 +2147,8 @@ export function LocalApp({
       onSelectTask={(id) => selectTask(id)}
       observation={pageObservation}
       feedLive={feedLive}
+      feedConnecting={feedConnecting}
+      feedEverLive={feedEverLive}
       operatorPaused={ai.operatorPaused}
       remote={selected.remote}
       nowMs={nowMs}
@@ -2170,6 +2174,7 @@ export function LocalApp({
     selected: taskForPage,
     operatorPaused: ai.operatorPaused,
     feedLive,
+    feedEverLive,
     tasksState: desktopTasksState,
     remote: selected.remote,
     connectedClients,
