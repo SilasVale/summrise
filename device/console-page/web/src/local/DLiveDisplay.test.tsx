@@ -179,6 +179,30 @@ describe("DLiveDisplay card", () => {
     expect(container.querySelector("[data-lf-live-action]")!.textContent).toBe("最近一步失败，AI 正在继续处理");
     expect(container.querySelector("[data-lf-live-step]")).toBeNull();
   });
+
+  it("keeps the final frame in a terminal ended card and says the final frame is unavailable otherwise", () => {
+    const endedTask = task({
+      state: "completed",
+      endedAtMs: AT + 500,
+      calls: [call({ trace: "tr-b", planStep: 1, tool: "runs.exec", title: "端到端测试" })]
+    });
+    const endedView = aiTaskView(endedTask, { nowMs: AT + 1_000 });
+    const p = props({ task: endedTask, view: endedView });
+    const { container, rerender } = render(<DLiveDisplay {...p} />);
+    const card = container.querySelector('[data-lf-live-display="true"]')!;
+    expect(card.getAttribute("data-lf-live-badge")).toBe("ended");
+    expect(card.getAttribute("data-lf-live-ended")).toBe("true");
+    expect(container.querySelector("[data-lf-live-action]")!.textContent).toBe("任务已结束");
+    expect(container.querySelector("[data-lf-live-output=\"run\"]")!.textContent).toContain("line 3");
+    expect(container.querySelector("[data-lf-live-step]")).toBeNull();
+    expect(card.textContent).toContain("只读记录；任务已结束。");
+    expect(card.textContent).not.toContain("停止 AI");
+    expect(card.textContent).not.toContain("实时");
+
+    rerender(<DLiveDisplay {...props({ task: endedTask, view: endedView, observation: emptyObserveState() })} />);
+    expect(container.querySelector("[data-lf-live-placeholder]")!.textContent).toContain("没有可显示的末帧");
+    expect(container.querySelector(".dh-live-pulse")).toBeNull();
+  });
 });
 
 describe("DLiveDisplay expanded view", () => {
@@ -238,6 +262,45 @@ describe("DLiveDisplay expanded view", () => {
     expect(labels).toEqual(["关闭", "画面", "终端", "命令"]);
     fireEvent.click(overlay);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("traps Tab inside the expanded dialog and supports arrow, Home and End tab keys", () => {
+    const { container } = render(<DLiveDisplay {...multiProps()} />);
+    const expand = container.querySelector("[data-lf-live-expand]") as HTMLButtonElement;
+    expand.focus();
+    fireEvent.click(expand);
+    const dialog = screen.getByRole("dialog", { name: /操作显示/ });
+    const close = within(dialog).getByRole("button", { name: "关闭" });
+    const tabs = Array.from(dialog.querySelectorAll<HTMLButtonElement>("[data-lf-live-tab]"));
+    const panel = dialog.querySelector('[role="tabpanel"]')!;
+    expect(document.activeElement).toBe(close);
+    expect(tabs.map((tab) => tab.tabIndex)).toEqual([-1, -1, 0]);
+    expect(tabs[2]!.getAttribute("aria-controls")).toBe(panel.id);
+    expect(tabs[2]!.id).toBe(panel.getAttribute("aria-labelledby"));
+
+    // Focus wraps at both ends instead of escaping into the page behind the modal.
+    fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(tabs[2]);
+    fireEvent.keyDown(tabs[2]!, { key: "Tab" });
+    expect(document.activeElement).toBe(close);
+
+    // Arrow keys move both selection and focus; Home/End jump to the ends.
+    tabs[2]!.focus();
+    fireEvent.keyDown(tabs[2]!, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(tabs[1]);
+    expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
+    expect(tabs[1]!.tabIndex).toBe(0);
+    expect(tabs[2]!.tabIndex).toBe(-1);
+    fireEvent.keyDown(tabs[1]!, { key: "Home" });
+    expect(document.activeElement).toBe(tabs[0]);
+    expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(tabs[0]!, { key: "End" });
+    expect(document.activeElement).toBe(tabs[2]);
+    expect(tabs[2]!.getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(expand);
   });
 
   it("renders English copy for the en locale", () => {

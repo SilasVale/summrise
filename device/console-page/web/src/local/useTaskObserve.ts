@@ -4,12 +4,14 @@
  * a local streaming task is selected and the page is visible, closed on task end/handover,
  * task switch, hidden tab and unmount, and restarted with a fresh `observe.ready` on retry or
  * reconnect. Frames are latest-wins per session in `observeState.ts`; nothing is polled,
- * replayed or persisted, and no input path exists from frames to the backend.
+ * replayed or persisted, and no input path exists from frames to the backend. When the selected
+ * task ends, the stream closes but the frames already received are kept so the ended card can
+ * show the final frame; selecting another task clears them.
  *
  * The connection's automatic reconnect/backoff belongs to `observeApi.openObserve`; this hook
  * only mirrors its state into the D window badges/placeholders.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { openObserve } from "./observeApi";
 import {
   emptyObserveState,
@@ -46,6 +48,7 @@ export function useTaskObserve(options: { taskId: string | null; enabled: boolea
   const [visible, setVisible] = useState<boolean>(() => documentVisible());
   const [retryTick, setRetryTick] = useState(0);
   const [state, setState] = useState<ObserveState>(() => emptyObserveState());
+  const lastTaskRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -54,14 +57,18 @@ export function useTaskObserve(options: { taskId: string | null; enabled: boolea
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, []);
 
-  // Reset the displayed stream whenever the task changes or observation stops. The old
-  // EventSource is closed by the open effect's cleanup below.
+  // Reset only when the selected task changes. A disable caused by the task ending keeps the
+  // received frames for the terminal card; the old EventSource is closed by the open effect's
+  // cleanup below. Frames are never persisted, so a past task opened fresh starts empty.
   useEffect(() => {
-    if (!enabled || taskId === null || taskId === "") {
+    if (taskId === null || taskId === "") {
+      lastTaskRef.current = null;
       setState(emptyObserveState());
       return;
     }
-    setState(observeConnectingState());
+    if (lastTaskRef.current === taskId) return;
+    lastTaskRef.current = taskId;
+    setState(enabled ? observeConnectingState() : emptyObserveState());
   }, [enabled, taskId]);
 
   useEffect(() => {

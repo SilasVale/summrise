@@ -13,6 +13,7 @@ import { useTr } from "./locale";
 import type { AiTask, AiTaskView } from "./localAiModel";
 import type { ObserveState } from "./observeState";
 import { liveFacts, tailLines, type LiveKind, type LiveSignal } from "./dLiveModel";
+import { trapTabKey } from "./focusTrap";
 import "./dLiveDisplay.css";
 
 export type DLiveDisplayProps = {
@@ -85,13 +86,14 @@ function LiveStage(props: {
   signal: LiveSignal | undefined;
   mode: "card" | "panel";
   placeholder: string;
+  pulse?: boolean;
   tr: (zh: string, en: string) => string;
 }): ReactNode {
-  const { kind, signal, mode, placeholder, tr } = props;
+  const { kind, signal, mode, placeholder, pulse = true, tr } = props;
   if (kind === null || signal === undefined) {
     return (
       <div className="dh-live-placeholder" data-lf-live-placeholder="true">
-        <span className="dh-live-pulse" aria-hidden="true" />
+        {pulse && <span className="dh-live-pulse" aria-hidden="true" />}
         <p>{placeholder}</p>
       </div>
     );
@@ -116,10 +118,14 @@ export function DLiveDisplay(props: DLiveDisplayProps): ReactNode {
   const [expanded, setExpanded] = useState(false);
   const [pinnedKind, setPinnedKind] = useState<LiveKind | null>(null);
   const expandRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const wasOpen = useRef(false);
   const id = useId();
   const titleId = id + "-live-title";
   const eyebrowId = id + "-live-eyebrow";
+  const panelId = id + "-live-panel";
+  const tabId = (kind: LiveKind) => id + "-live-tab-" + kind;
+  const ended = task.state !== "running" && task.state !== "handed_over";
 
   useEffect(() => {
     setExpanded(false);
@@ -129,10 +135,13 @@ export function DLiveDisplay(props: DLiveDisplayProps): ReactNode {
   useEffect(() => {
     if (!expanded) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      setExpanded(false);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setExpanded(false);
+        return;
+      }
+      if (event.key === "Tab") trapTabKey(event, panelRef.current);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -155,6 +164,7 @@ export function DLiveDisplay(props: DLiveDisplayProps): ReactNode {
   const panelKind = pinnedKind !== null && facts.signals[pinnedKind] !== undefined ? pinnedKind : facts.primary;
 
   const badge = ((): { key: string; text: string; tone: "live" | "warn" | "muted" } => {
+    if (ended) return { key: "ended", text: tr("已结束", "Ended"), tone: "muted" };
     if (disconnected) return { key: "disconnected", text: tr("AI 已断开", "AI disconnected"), tone: "warn" };
     if (paused) return { key: "paused", text: tr("已暂停", "Paused"), tone: "warn" };
     if (!feedLive || observation.phase === "reconnecting") {
@@ -181,6 +191,7 @@ export function DLiveDisplay(props: DLiveDisplayProps): ReactNode {
     (lastCall.state === "failed" || lastCall.state === "denied" || lastCall.state === "refused" || lastCall.state === "expired");
 
   const action = ((): string => {
+    if (ended) return tr("任务已结束", "Task ended");
     if (disconnected) return tr("AI 已断开", "The AI disconnected");
     if (paused) return tr("AI 已暂停", "AI is paused");
     if (!feedLive || observation.phase === "reconnecting") return tr("连接中断，正在重连", "Connection lost; reconnecting");
@@ -193,11 +204,12 @@ export function DLiveDisplay(props: DLiveDisplayProps): ReactNode {
   })();
 
   const stepText =
-    facts.step !== null
+    !ended && facts.step !== null
       ? tr(`第 ${facts.step.n} 步 / 共 ${facts.step.total} 步 · ${facts.step.title}`, `Step ${facts.step.n} of ${facts.step.total} · ${facts.step.title}`)
       : null;
 
   const placeholder = ((): string => {
+    if (ended) return tr("任务已结束，没有可显示的末帧。", "The task ended; no final frame is available.");
     if (disconnected) return tr("AI 已断开；重连后这里会自动继续。", "The AI disconnected; the view continues after it reconnects.");
     if (paused) return tr("AI 已暂停；恢复后这里会继续显示画面。", "The AI is paused; the view resumes after you resume it.");
     if (!feedLive || observation.phase === "reconnecting") return tr("正在重连实时画面…", "Reconnecting to the live view…");
@@ -217,10 +229,11 @@ export function DLiveDisplay(props: DLiveDisplayProps): ReactNode {
   return (
     <>
       <section
-        className={"dh-live is-" + badge.tone}
+        className={"dh-live is-" + badge.tone + (ended ? " is-ended" : "")}
         data-lf-live-display="true"
         data-lf-live-kind={shownKind ?? "none"}
         data-lf-live-badge={badge.key}
+        data-lf-live-ended={ended ? "true" : undefined}
         aria-label={tr("操作显示", "Live view")}
       >
         <div className="dh-live-head">
@@ -252,7 +265,7 @@ export function DLiveDisplay(props: DLiveDisplayProps): ReactNode {
           className={"dh-live-stage" + (shownKind === null ? " is-empty" : shownKind === "browser" ? " is-image" : " is-text")}
           data-lf-live-stage="true"
         >
-          <LiveStage kind={shownKind} signal={shownSignal} mode="card" placeholder={placeholder} tr={tr} />
+          <LiveStage kind={shownKind} signal={shownSignal} mode="card" placeholder={placeholder} pulse={!ended} tr={tr} />
         </div>
         {cardClipped && (
           <p className="dh-live-more" data-lf-live-more="true">
@@ -260,8 +273,14 @@ export function DLiveDisplay(props: DLiveDisplayProps): ReactNode {
           </p>
         )}
         <div className="dh-live-foot">
-          <span>{tr("只读查看，不会打断 AI。", "Read-only; it never interrupts the AI.")}</span>
-          <span>{tr("停止 AI：桌面托盘 Stop AI Work", "Stop AI: desktop tray Stop AI Work")}</span>
+          {ended ? (
+            <span>{tr("只读记录；任务已结束。", "Read-only record; the task has ended.")}</span>
+          ) : (
+            <>
+              <span>{tr("只读查看，不会打断 AI。", "Read-only; it never interrupts the AI.")}</span>
+              <span>{tr("停止 AI：桌面托盘 Stop AI Work", "Stop AI: desktop tray Stop AI Work")}</span>
+            </>
+          )}
         </div>
       </section>
 
@@ -273,6 +292,7 @@ export function DLiveDisplay(props: DLiveDisplayProps): ReactNode {
         >
           <div
             className="dh-live-panel"
+            ref={panelRef}
             role="dialog"
             aria-modal="true"
             aria-labelledby={eyebrowId + " " + titleId}
@@ -304,15 +324,31 @@ export function DLiveDisplay(props: DLiveDisplayProps): ReactNode {
             </header>
             {showTabs && (
               <div className="dh-live-tabs" role="tablist" aria-label={tr("选择要看的实时内容", "Choose what to watch")}>
-                {facts.tabs.map((kind) => (
+                {facts.tabs.map((kind, index) => (
                   <button
                     key={kind}
                     type="button"
                     role="tab"
+                    id={tabId(kind)}
+                    aria-controls={panelId}
                     aria-selected={panelKind === kind}
+                    tabIndex={panelKind === kind ? 0 : -1}
                     className={"dh-live-tab" + (panelKind === kind ? " on" : "")}
                     data-lf-live-tab={kind}
                     onClick={() => setPinnedKind(kind)}
+                    onKeyDown={(event) => {
+                      const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+                      if (!keys.includes(event.key)) return;
+                      event.preventDefault();
+                      let next = index;
+                      if (event.key === "ArrowLeft") next = (index - 1 + facts.tabs.length) % facts.tabs.length;
+                      else if (event.key === "ArrowRight") next = (index + 1) % facts.tabs.length;
+                      else if (event.key === "Home") next = 0;
+                      else next = facts.tabs.length - 1;
+                      const target = facts.tabs[next]!;
+                      setPinnedKind(target);
+                      document.getElementById(tabId(target))?.focus();
+                    }}
                   >
                     {kindLabel(kind, tr)}
                   </button>
@@ -320,22 +356,28 @@ export function DLiveDisplay(props: DLiveDisplayProps): ReactNode {
               </div>
             )}
             <div
+              id={panelId}
               className={
                 "dh-live-panel-stage" + (panelKind === null ? " is-empty" : panelKind === "browser" ? " is-image" : " is-text")
               }
               data-lf-live-panel-stage="true"
               data-lf-live-panel-kind={panelKind ?? "none"}
               role="tabpanel"
+              aria-labelledby={showTabs && panelKind !== null ? tabId(panelKind) : titleId}
             >
-              <LiveStage kind={panelKind} signal={expandedSignal} mode="panel" placeholder={placeholder} tr={tr} />
+              <LiveStage kind={panelKind} signal={expandedSignal} mode="panel" placeholder={placeholder} pulse={!ended} tr={tr} />
             </div>
             <footer className="dh-live-panel-foot">
-              <span>
-                {tr(
-                  "只读查看，不会打断 AI。要停止 AI，请用桌面托盘 Stop AI Work。",
-                  "Read-only; it never interrupts the AI. To stop the AI, use the desktop tray Stop AI Work."
-                )}
-              </span>
+              {ended ? (
+                <span>{tr("只读记录；任务已结束。", "Read-only record; the task has ended.")}</span>
+              ) : (
+                <span>
+                  {tr(
+                    "只读查看，不会打断 AI。要停止 AI，请用桌面托盘 Stop AI Work。",
+                    "Read-only; it never interrupts the AI. To stop the AI, use the desktop tray Stop AI Work."
+                  )}
+                </span>
+              )}
               <span>
                 <kbd>Esc</kbd> {tr("关闭", "Close")}
               </span>

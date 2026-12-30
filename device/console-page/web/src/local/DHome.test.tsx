@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DHome } from "./DHome";
 import { resetLocaleForTest } from "./locale";
 import { aiTaskView, type AiCall, type AiTask } from "./localAiModel";
-import { emptyObserveState } from "./observeState";
+import { emptyObserveState, observeApplyFrame, observeApplyReady, type ObserveState } from "./observeState";
 
 function call(patch: Partial<AiCall> & { trace: string; tool: string }): AiCall {
   return {
@@ -93,6 +93,7 @@ function renderHome(options: {
   connectedClients?: number | null;
   operatorPaused?: boolean;
   feedLive?: boolean;
+  observation?: ObserveState;
 } = {}) {
   const tasks = options.tasks ?? [task()];
   const selected = options.selected === undefined ? tasks[0] ?? null : options.selected;
@@ -107,7 +108,7 @@ function renderHome(options: {
       selectedTask={selected}
       selectedView={selected !== null ? aiTaskView(selected, { nowMs: NOW }) : null}
       onSelectTask={onSelectTask}
-      observation={emptyObserveState()}
+      observation={options.observation ?? emptyObserveState()}
       feedLive={options.feedLive ?? true}
       operatorPaused={options.operatorPaused ?? false}
       remote={options.remote === true}
@@ -508,5 +509,128 @@ describe("DHome: truthful states for a zero-knowledge operator", () => {
     const banner = document.querySelector("[data-lf-home-paused]");
     expect(banner?.textContent ?? "").toContain("那台电脑的桌面托盘");
     expect(banner?.textContent ?? "").not.toContain("恢复：桌面托盘 Resume AI Work");
+  });
+});
+
+function retainedObservation(
+  taskId: string,
+  trace: string,
+  sessionId: string,
+  kind: "run" | "browser" = "browser"
+): ObserveState {
+  let state = emptyObserveState();
+  state = observeApplyReady(state, {
+    source: "local",
+    deviceId: "dev-this",
+    taskId,
+    state: "running",
+    paused: false,
+    sessions: [],
+    pendingApprovals: 0,
+    fps: 2,
+    maxFrameBytes: 524_288
+  });
+  state = observeApplyFrame(
+    state,
+    {
+      taskId,
+      sessionId,
+      kind,
+      tool: kind === "run" ? "runs.exec" : "browser.eval",
+      call: trace,
+      client: null,
+      state: "done",
+      seq: 1,
+      atMs: 1_500,
+      frame:
+        kind === "run"
+          ? { format: "run", tail: "final output line", lines: 1, bytes: 17, truncated: false }
+          : { format: "image", mime: "image/png", data: "aGVsbG8=", bytes: 5, width: 1, height: 1 }
+    },
+    5_000
+  );
+  return state;
+}
+
+describe("DHome: final frame and screenshot lightbox accessibility", () => {
+  beforeEach(() => {
+    resetLocaleForTest("zh");
+  });
+  afterEach(() => {
+    cleanup();
+    resetLocaleForTest("zh");
+  });
+
+  it("keeps the final frame in an ended card for a watched task and omits it for a past or remote task", () => {
+    const ended = task({
+      id: "task-ended",
+      state: "completed",
+      endedAtMs: 2_000,
+      calls: [
+        call({
+          trace: "tr-final",
+          taskId: "task-ended",
+          tool: "runs.exec",
+          rawState: "completed",
+          sessionId: "run-final",
+          runId: "run-final",
+          endedAtMs: 2_000,
+          ms: 1_000
+        })
+      ]
+    });
+    const observed = retainedObservation("task-ended", "tr-final", "run-final", "run");
+    renderHome({ tasks: [ended], selected: ended, observation: observed });
+    const card = document.querySelector('[data-lf-live-display="true"]');
+    expect(card).toBeTruthy();
+    expect(card?.getAttribute("data-lf-live-badge")).toBe("ended");
+    expect(card?.getAttribute("data-lf-live-ended")).toBe("true");
+    expect(document.querySelector("[data-lf-live-action]")?.textContent).toBe("任务已结束");
+    expect(document.querySelector('[data-lf-live-output="run"]')?.textContent).toContain("final output line");
+    expect(card?.textContent).toContain("只读记录；任务已结束。");
+
+    cleanup();
+    renderHome({ tasks: [ended], selected: ended });
+    expect(document.querySelector('[data-lf-live-display="true"]')).toBeNull();
+
+    cleanup();
+    renderHome({ tasks: [ended], selected: ended, observation: observed, remote: true });
+    expect(document.querySelector('[data-lf-live-display="true"]')).toBeNull();
+  });
+
+  it("focus-traps the screenshot lightbox and restores focus to the thumbnail", () => {
+    const shotTask = task({
+      id: "task-shot",
+      state: "completed",
+      endedAtMs: 2_000,
+      calls: [
+        call({
+          trace: "tr-shot",
+          taskId: "task-shot",
+          tool: "browser.eval",
+          rawState: "completed",
+          sessionId: "sess-shot",
+          endedAtMs: 2_000,
+          ms: 400
+        })
+      ]
+    });
+    const observed = retainedObservation("task-shot", "tr-shot", "sess-shot");
+    renderHome({ tasks: [shotTask], selected: shotTask, observation: observed });
+    const thumb = document.querySelector("[data-lf-thread-image]") as HTMLButtonElement;
+    expect(thumb).toBeTruthy();
+    thumb.focus();
+    fireEvent.click(thumb);
+    const dialog = document.querySelector('[data-lf-thread-image-large="true"]') as HTMLElement;
+    expect(dialog).toBeTruthy();
+    const close = dialog.querySelector("button") as HTMLButtonElement;
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(close, { key: "Tab" });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(close, { key: "Escape" });
+    expect(document.querySelector('[data-lf-thread-image-large="true"]')).toBeNull();
+    expect(document.activeElement).toBe(thumb);
   });
 });

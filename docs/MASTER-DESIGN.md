@@ -1642,9 +1642,12 @@ exit and the tray stop. The same group create/join remains reachable from the gr
   A failed step keeps the Task running and says `最近一步失败`, keeping failed output visible.
   Paused/disconnected keep the last frame and say so; no frame shows an honest placeholder. `放大`
   opens a read-only dialog labelled by `操作显示` + Task title; when several frame kinds exist, tabs
-  switch `画面` / `终端` / `命令`; a single-kind Task has no tab row; Esc/backdrop closes and returns
-  focus to `放大`; 390px has no clipped/overflowing content. **No pause/approval/takeover/end
-  control is added.**
+  switch `画面` / `终端` / `命令` (arrow keys and Home/End move selection and focus); a single-kind
+  Task has no tab row; Esc/backdrop closes and returns focus to `放大`; Tab/Shift+Tab are trapped in
+  the dialog; 390px has no clipped/overflowing content. The screenshot lightbox is equally
+  focus-trapped and returns focus to its thumbnail. When a watched local Task ends, the card stays
+  in `已结束` with its final observed frame; frames are never persisted, so a past Task opened fresh
+  has no final-frame card. **No pause/approval/takeover/end control is added.**
 - **Plan:** compact steps with state words (done/current/paused/pending); no plan → no fraction.
 - **Activity:** calls newest first or planned order; quiet thread (no `task.begin`/`task.update`/
   `task.status`/`task.end`/`task.list` rows; `runs.exec` shows the command once in the title, not
@@ -1658,8 +1661,9 @@ exit and the tray stop. The same group create/join remains reachable from the gr
   one Task is running and it is not selected, topbar says `1 个任务运行中`; when selected, it says
   `AI 正在操作`.
 - **Paused / disconnected / failed / ended:** the card and topbar carry honest badges; the last
-  frame stays; `最近一步失败` for a failed step; task state remains `运行中` with `含失败`; ended Task
-  keeps final frame and says `已结束`; a fresh load with no running Task is idle; disconnect freezes
+  frame stays; `最近一步失败` for a failed step; task state remains `运行中` with `含失败`; a watched
+  ended Task keeps its final frame and says `已结束` (frames are not persisted, so a past Task opened
+  fresh has no final-frame card); a fresh load with no running Task is idle; disconnect freezes
   timers, drops the live dot, shows `实时连接中断 · 正在重连` with the last-update age and
   `最后已知 N 个任务运行中`, and reconnects automatically.
 

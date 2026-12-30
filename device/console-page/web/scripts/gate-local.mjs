@@ -655,6 +655,17 @@ function emit(state, type, payload) {
   const frame = { device_event: { device: DEVICE_ID, event: { v: 1, plane: 'task', seq: state.seq, ts: new Date(state.now()).toISOString(), type, payload } } };
   for (const res of state.sse) res.write(`event: device\ndata: ${JSON.stringify(frame)}\n\n`);
 }
+/** End the main demo task once (used by the operator end route and the final-frame scenario). */
+function endDemoTask(state, outcome = 'completed', reason = null) {
+  const now = state.now();
+  state.taskState['task-demo'] = outcome;
+  state.paused['task-demo'] = false;
+  emit(state, 'task.ended_by_operator', { task_id: 'task-demo', state: outcome, outcome, ended_at_ms: now, reason });
+  for (const res of state.observe) res.write(`event: observe.end\ndata: ${JSON.stringify({ reason: 'task_ended', task_id: 'task-demo' })}\n\n`);
+  for (const res of [...state.observe]) { try { res.end(); } catch { /* gone */ } state.observe.delete(res); }
+  state.observeOpen = state.observe.size;
+  return { task_id: 'task-demo', state: outcome, ended_at_ms: now, reason };
+}
 function observeSend(state, event, data) {
   for (const res of state.observe) res.write(`event: observe.${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
@@ -1022,14 +1033,7 @@ function handle(state, req, res) {
   }
   if (method === 'POST' && /^\/api\/local\/operator\/tasks\/[^/]+\/end$/.test(pathname)) {
     const outcome = state.lastBody?.outcome === 'aborted' ? 'aborted' : 'completed';
-    const now = state.now();
-    state.taskState['task-demo'] = outcome;
-    state.paused['task-demo'] = false;
-    emit(state, 'task.ended_by_operator', { task_id: 'task-demo', state: outcome, outcome, ended_at_ms: now, reason: state.lastBody?.reason ?? null });
-    for (const res of state.observe) res.write(`event: observe.end\ndata: ${JSON.stringify({ reason: 'task_ended', task_id: 'task-demo' })}\n\n`);
-    for (const res of [...state.observe]) { try { res.end(); } catch { /* gone */ } state.observe.delete(res); }
-    state.observeOpen = 0;
-    return reply(200, { task_id: 'task-demo', state: outcome, ended_at_ms: now, reason: state.lastBody?.reason ?? null });
+    return reply(200, endDemoTask(state, outcome, state.lastBody?.reason ?? null));
   }
   if (method === 'POST' && /^\/api\/local\/operator\/calls\/[^/]+\/cancel$/.test(pathname)) {
     const trace = pathname.split('/')[5];
@@ -2238,6 +2242,22 @@ async function runHomeLeg(browser, html, evidenceDir) {
       assertEqual(await page.locator('[data-lf-live-panel] [role="tab"][aria-selected="true"]').getAttribute('data-lf-live-tab'), 'run', 'expanded view follows the current run');
       const tabsText = await page.locator('[data-lf-live-tabs], .dh-live-tabs').innerText();
       for (const needle of ['画面', '终端', '命令']) assert(tabsText.includes(needle), `live tab ${needle}`);
+      // Keyboard containment: the dialog opens on Close, Shift+Tab wraps to the last tab, Tab
+      // wraps back, and the tablist moves selection/focus with the arrow keys and Home.
+      assertEqual(await page.evaluate(() => document.activeElement?.getAttribute('data-lf-live-close')), 'true', 'live dialog opens on Close');
+      await page.keyboard.press('Shift+Tab');
+      assertEqual(await page.evaluate(() => document.activeElement?.getAttribute('data-lf-live-tab')), 'run', 'Shift+Tab wraps to the last tab');
+      await page.keyboard.press('Tab');
+      assertEqual(await page.evaluate(() => document.activeElement?.getAttribute('data-lf-live-close')), 'true', 'Tab wraps to Close');
+      await page.keyboard.press('Tab');
+      assertEqual(await page.evaluate(() => document.activeElement?.getAttribute('data-lf-live-tab')), 'run', 'Tab reaches the selected tab');
+      await page.keyboard.press('ArrowLeft');
+      assertEqual(await page.evaluate(() => document.activeElement?.getAttribute('data-lf-live-tab')), 'terminal', 'ArrowLeft focuses the previous tab');
+      assertEqual(await page.locator('[data-lf-live-tab="terminal"]').getAttribute('aria-selected'), 'true', 'ArrowLeft selects the previous tab');
+      assert((await page.locator('[data-lf-live-panel-stage]').innerText()).includes('npm run build'), 'ArrowLeft shows the terminal frame');
+      await page.keyboard.press('Home');
+      assertEqual(await page.evaluate(() => document.activeElement?.getAttribute('data-lf-live-tab')), 'browser', 'Home focuses the first tab');
+      assert((await page.locator('[data-lf-live-panel-stage] [data-lf-live-image]').count()) === 1, 'Home shows the screen frame');
       await page.click('[data-lf-live-tab="browser"]');
       await waitFor(async () => (await page.locator('[data-lf-live-panel-stage] [data-lf-live-image]').count()) === 1, { label: 'panel browser image' });
       const src = await page.locator('[data-lf-live-panel-stage] [data-lf-live-image]').getAttribute('src');
@@ -2369,6 +2389,40 @@ async function runStatesLeg(browser, html, evidenceDir) {
       await fixture.close();
     }
   }
+  // ── ended: a watched task keeps its final frame in a terminal 已结束 card ────────────────────
+  {
+    const state = createState({ joined: true, scenario: 'single' });
+    const fixture = await startFixture(state, html);
+    const { context, page } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
+    try {
+      await goto(page, fixture.base);
+      await waitFor(async () => (await page.locator('[data-lf-live-display]').getAttribute('data-lf-live-badge')) === 'live', { label: 'live card before task end' });
+      assert((await page.locator('[data-lf-live-output="run"]').innerText()).includes('等待跳转 /checkout/success'), 'live frame before the task ends');
+
+      endDemoTask(state, 'completed');
+      await waitFor(async () => (await page.locator('[data-lf-live-display]').getAttribute('data-lf-live-badge')) === 'ended', { label: 'ended badge after task end' });
+      const card = page.locator('[data-lf-live-display]');
+      assertEqual(await card.getAttribute('data-lf-live-ended'), 'true', 'ended marker');
+      assertEqual(await page.locator('[data-lf-live-action]').innerText(), '任务已结束', 'ended action copy');
+      assert((await card.innerText()).includes('已结束'), 'ended badge copy');
+      assert((await card.innerText()).includes('只读记录；任务已结束。'), 'ended card footer');
+      assert((await page.locator('[data-lf-live-output="run"]').innerText()).includes('等待跳转 /checkout/success'), 'final frame stays after the task ends');
+
+      // The read-only view still opens and keeps the retained final frame.
+      await page.click('[data-lf-live-expand]');
+      await waitFor(async () => (await page.locator('[data-lf-live-panel]').count()) === 1, { label: 'ended expand opens' });
+      assert((await page.locator('[data-lf-live-panel-stage]').innerText()).includes('等待跳转 /checkout/success'), 'expanded ended view keeps the final frame');
+      await page.keyboard.press('Escape');
+      await waitFor(async () => (await page.locator('[data-lf-live-panel]').count()) === 0, { label: 'ended expand closes' });
+      await assertNoHumanControls(page, state, 'ended');
+      await settle(page);
+      await shot(page, evidenceDir, 'home-ended.png');
+      evidence.ended = { badge: await page.locator('[data-lf-live-badge-label]').innerText() };
+    } finally {
+      await context.close();
+      await fixture.close();
+    }
+  }
   // ── history: idle tasks are a read-only past thread; no fabricated running state ────────────
   {
     const state = createState({ joined: true, scenario: 'idle' });
@@ -2478,7 +2532,7 @@ async function runStatesLeg(browser, html, evidenceDir) {
       await fixture.close();
     }
   }
-  evidence.shots = ['home-failure.png', 'home-idle-history.png', 'home-history.png', 'home-history-other.png', 'home-reconnecting.png'];
+  evidence.shots = ['home-failure.png', 'home-ended.png', 'home-idle-history.png', 'home-history.png', 'home-history-other.png', 'home-reconnecting.png'];
   return evidence;
 }
 
@@ -2937,8 +2991,14 @@ async function runDevicesLeg(browser, html, evidenceDir) {
     await waitFor(async () => (await page.locator('[data-lf-thread-entry="tr-r3"] [data-lf-thread-image]').count()) === 1, { label: 'remote browser screenshot' });
     await page.click('[data-lf-thread-entry="tr-r3"] [data-lf-thread-image]');
     await waitFor(async () => (await page.locator('[data-lf-thread-image-large]').count()) === 1, { label: 'screenshot lightbox' });
+    assertEqual(await page.evaluate(() => document.activeElement?.tagName), 'BUTTON', 'lightbox opens on its Close button');
+    await page.keyboard.press('Tab');
+    assertEqual(await page.evaluate(() => Boolean(document.activeElement?.closest('[data-lf-thread-image-large]'))), true, 'lightbox traps Tab');
+    await page.keyboard.press('Shift+Tab');
+    assertEqual(await page.evaluate(() => Boolean(document.activeElement?.closest('[data-lf-thread-image-large]'))), true, 'lightbox traps Shift+Tab');
     await page.keyboard.press('Escape');
     await waitFor(async () => (await page.locator('[data-lf-thread-image-large]').count()) === 0, { label: 'screenshot lightbox closed' });
+    assertEqual(await page.evaluate(() => document.activeElement?.getAttribute('data-lf-thread-image')), 'tr-r3', 'lightbox restores focus to the thumbnail');
     await assertNoHumanControls(page, state, 'remote thread');
     assert(state.requests.some((r) => r.path === '/api/group/observe'), 'remote observe stream used');
     await settle(page);

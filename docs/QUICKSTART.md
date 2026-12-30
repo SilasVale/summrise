@@ -111,7 +111,8 @@ gate, so if you can open it on the box, you are the operator.
 The page is one local page: one left rail **工作台** / **设置**, one topbar; 设置 has tabs **AI 接入**,
 **更新**, **设备与群组** and **高级**. The **工作台** is the one-task page's task-thread record: the
 read-only `操作显示` card inside a running task (honest live/paused/disconnected badge, newest real
-frame, one `放大` dialog with 画面/终端/命令 tabs), the `本机工具` drawer (终端 / 文件 / 运行 / 屏幕 in
+frame, one `放大` dialog with 画面/终端/命令 tabs; a watched task that ends keeps its final frame in
+an `已结束` card, while frames are not persisted so a past task opened fresh has no card), the `本机工具` drawer (终端 / 文件 / 运行 / 屏幕 in
 中文), and the 2.2.14 read-only desktop workbench only under 高级 → 旧版桌面视图（调试）. It
 renders no pause/resume, approve/reject, approval cards, takeover/handback, end, cancel or retry
 control and no screen/mouse/keyboard input; the operator observes and switches views, and local

@@ -10,12 +10,14 @@
  * task runs, `操作显示` shows the live observe frames and current action above the record (with
  * an expanded view); `本机工具` opens the local Terminal/Files/Runs/Screen drawer.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocale, useTr } from "./locale";
 import { useAiCopy } from "./localAiCopy";
 import type { AiTask, AiTaskView } from "./localAiModel";
 import type { ObserveState } from "./observeState";
 import { DLiveDisplay } from "./DLiveDisplay";
+import { liveSignals } from "./dLiveModel";
+import { trapTabKey } from "./focusTrap";
 import { desktopTaskHasFailure } from "./dDesktopModel";
 import {
   endedTestTaskCount,
@@ -127,7 +129,11 @@ function outputLines(text: string, expanded: boolean): { shown: string; clipped:
   return { shown: text.length > 520 ? shown.slice(0, 520) : shown, clipped: true };
 }
 
-function ThreadImageButton(props: { entry: ThreadEntry; alt: string; onOpen: (src: string, alt: string) => void }) {
+function ThreadImageButton(props: {
+  entry: ThreadEntry;
+  alt: string;
+  onOpen: (src: string, alt: string, opener: HTMLButtonElement) => void;
+}) {
   const image = props.entry.image;
   if (image === null) return null;
   const src = `data:${image.mime};base64,${image.data}`;
@@ -136,7 +142,7 @@ function ThreadImageButton(props: { entry: ThreadEntry; alt: string; onOpen: (sr
       type="button"
       className="dh-thumb"
       data-lf-thread-image={props.entry.trace ?? props.entry.key}
-      onClick={() => props.onOpen(src, props.alt)}
+      onClick={(event) => props.onOpen(src, props.alt, event.currentTarget)}
       title={props.alt}
     >
       <img src={src} alt={props.alt} loading="lazy" />
@@ -157,17 +163,30 @@ export function DHome(props: DHomeProps) {
   const connectedClients = props.connectedClients ?? null;
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [imageOpen, setImageOpen] = useState<{ src: string; alt: string } | null>(null);
+  const imageModalRef = useRef<HTMLDivElement | null>(null);
+  const imageOpenerRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     setExpanded({});
     setImageOpen(null);
   }, [selectedTask?.id]);
   useEffect(() => {
-    if (imageOpen === null) return;
+    if (imageOpen === null) {
+      const opener = imageOpenerRef.current;
+      imageOpenerRef.current = null;
+      if (opener !== null && opener.isConnected) opener.focus();
+      return;
+    }
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setImageOpen(null);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setImageOpen(null);
+        return;
+      }
+      if (event.key === "Tab") trapTabKey(event, imageModalRef.current);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [imageOpen]);
 
   const otherTasks = otherRunningTasks(tasks, selectedTask?.id ?? null);
@@ -183,6 +202,10 @@ export function DHome(props: DHomeProps) {
   const history = selectedTask !== null && selectedTask.state !== "running" && selectedTask.state !== "handed_over";
   const entries = threadEntries({ task: selectedTask, view: selectedView, observation, locale });
   const disconnected = selectedTask !== null && selectedTask.state === "running" && selectedTask.aiDetached;
+  // Frames are never persisted: a past task opened fresh has no final frame to keep. When a
+  // watched local task ends, the retained frame stays in the card in a terminal `已结束` state.
+  const retainedFinalFrame = history && Object.keys(liveSignals(observation)).length > 0;
+  const showLiveDisplay = selectedTask !== null && !remote && (selectedTask.state === "running" || retainedFinalFrame);
   const connectedIdle = tasks.length === 0 && !remote && connectedClients !== null && connectedClients > 0;
 
   const toggle = (key: string) => setExpanded((current) => ({ ...current, [key]: !current[key] }));
@@ -613,7 +636,7 @@ export function DHome(props: DHomeProps) {
             </div>
           )}
 
-          {!remote && selectedTask.state === "running" && (
+          {showLiveDisplay && selectedTask !== null && (
             <DLiveDisplay
               task={selectedTask}
               view={selectedView}
@@ -775,7 +798,10 @@ export function DHome(props: DHomeProps) {
                           <ThreadImageButton
                             entry={entry}
                             alt={tr("截图", "Screenshot")}
-                            onOpen={(src, alt) => setImageOpen({ src, alt })}
+                            onOpen={(src, alt, opener) => {
+                              imageOpenerRef.current = opener;
+                              setImageOpen({ src, alt });
+                            }}
                           />
                         </div>
                       )}
@@ -821,6 +847,7 @@ export function DHome(props: DHomeProps) {
         <div className="dh-img-backdrop" onClick={() => setImageOpen(null)}>
           <div
             className="dh-img-modal"
+            ref={imageModalRef}
             role="dialog"
             aria-modal="true"
             aria-label={tr("截图大图", "Screenshot")}
