@@ -61,7 +61,9 @@ export function DShell(props: DShellProps) {
           </button>
           <span className="vsep" aria-hidden="true" />
           <div className="dh-machine-wrap">
-            <span className="dh-machine-kicker">{tr("本机", "This machine")}</span>
+            <span className="dh-machine-kicker" data-lf-machine-kicker="true">
+              {current?.remote === true ? tr("群组", "Group") : tr("本机", "This machine")}
+            </span>
             <span className="dh-machine-text" data-lf-machine-text="true" aria-hidden="true">
               {machineLabel}
             </span>

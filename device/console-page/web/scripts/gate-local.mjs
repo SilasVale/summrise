@@ -214,7 +214,9 @@ function createState({ joined, role = 'admin', scenario = joined ? 'multi' : 'em
       clients: { 'token:tok1': { ask_tools: ['terminal.write', 'runs.exec', 'files.write', 'files.mkdir', 'host.restart'], browser_actions: 'allow', label: 'laptop-agent' } }
     },
     clients: [
-      { client_key: 'install', credential: { kind: 'install_token', id: 'install' }, label: 'DeepSeek Harness 0.4.0', client: { name: 'DeepSeek Harness', version: '0.4.0' }, connected: true, tools_profile: 'core', last_seen_ms: t - 2000, recent_task: { task_id: MAIN_ID, title: MAIN_TITLE, state: 'running' } },
+      // Real backend: `connected` is a live /mcp session. The empty first-run scenario has none;
+      // the install row appears only once the connect flow hands out a code (the POST below).
+      { client_key: 'install', credential: { kind: 'install_token', id: 'install' }, label: 'DeepSeek Harness 0.4.0', client: { name: 'DeepSeek Harness', version: '0.4.0' }, connected: scenario !== 'empty', tools_profile: 'core', last_seen_ms: t - 2000, recent_task: { task_id: MAIN_ID, title: MAIN_TITLE, state: 'running' } },
       { client_key: 'token:tok1', credential: { kind: 'fleet_token', id: 'tok1' }, label: 'laptop-agent', client: null, connected: false, tools_profile: 'full', last_seen_ms: null, recent_task: null }
     ],
     tokens: [
@@ -1333,6 +1335,11 @@ function handle(state, req, res) {
       '    toolCallTimeoutMs: 120000',
       ''
     ].join('\n');
+    const install = state.clients.find((entry) => entry.client_key === 'install');
+    if (install !== undefined) {
+      install.connected = true;
+      install.last_seen_ms = state.now();
+    }
     return reply(200, { endpoint, token: state.installToken, config });
   }
   if (method === 'GET' && pathname === '/api/local/update') {
@@ -1703,7 +1710,10 @@ async function runLocalLeg(browser, html, evidenceDir) {
     assert(!homeText.includes('展开实时画面') && !homeText.includes('Open live view'), 'empty home has no live-view entry');
     assert(!homeText.includes('scripts/operator-stop'), 'empty home hides the script stop path');
     assertEqual(await page.locator('[data-lf-home-tools]').count(), 1, 'local tools entry is a first-level action');
-    assertEqual(await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status'), 'waiting', 'waiting status with no tasks and a live feed');
+    // No client is connected in the first-run fixture (the real `connected` flag mirrors a live
+    // /mcp session): home waits for one and offers the one connect action.
+    await waitFor(async () => (await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status')) === 'waiting', { label: 'waiting status with no tasks and a live feed' });
+    assert((await page.locator('[data-lf-home-status]').innerText()).includes('还没有 AI 连接'), 'waiting status names the missing connection');
     assertEqual(await page.locator('[data-lf-overlay], [data-lf-desktop], [data-lf-ops], [data-lf-stage]').count(), 0, '2.2.14 workbench hidden by default');
     assertEqual(await count(state, 'GET', '/api/local/tasks'), 1, 'one bounded tasks read at boot');
     assertEqual(await count(state, 'GET', '/events'), 1, 'one /events stream');
@@ -1723,11 +1733,12 @@ async function runLocalLeg(browser, html, evidenceDir) {
     assertEqual(await page.locator('[data-lf-rail] [aria-current="page"]').getAttribute('data-lf-rail-btn'), 'settings', 'settings rail active');
     assertEqual(await page.locator('[data-lf-settings-tab="access"]').getAttribute('aria-selected'), 'true', 'AI 接入 tab selected');
     assertEqual(await page.locator('[data-lf-access-page], [data-lf-access-mode="page"]').count(), 0, 'old Access page not mounted');
-    // The merged connected list reads /api/local/clients after the panel paints: wait for the
-    // 本机 AI install row before asserting the panel copy (a fast machine used to read too early).
-    await waitFor(async () => (await page.locator('[data-lf-settings-panel="access"]').innerText()).includes('本机 AI'), { label: 'access 本机 AI row' });
+    // Before a client connects, the access page names the connect action and an empty connected
+    // list; the install row appears only after the connect flow hands out a code. This is the
+    // real backend shape (no contradictory "connected" install row before any /mcp session).
     const accessText = await page.locator('[data-lf-settings-panel="access"]').innerText();
-    for (const needle of ['连接 AI', '已连接的 AI', '本机 AI', '高级选项']) assert(accessText.includes(needle), `access copy ${needle}`);
+    for (const needle of ['连接 AI', '已连接的 AI', '高级选项']) assert(accessText.includes(needle), `access copy ${needle}`);
+    assert(!accessText.includes('本机 AI 已连接'), 'no connected install row before a client connects');
     assert(!/允许一次|拒绝/.test(accessText), 'no approval controls on the access page');
     assertEqual(await page.locator('[data-lf-access-section="policy"], [data-lf-policy]').count(), 0, 'no approval policy UI on the product path');
     assertEqual(await page.locator('[data-lf-ai-access] input, [data-lf-ai-access] textarea, [data-lf-ai-access] select').count(), 0, 'no input on the one-button page');
@@ -1762,6 +1773,7 @@ async function runLocalLeg(browser, html, evidenceDir) {
     const qrBox = await qr.boundingBox();
     assert(qrBox !== null && qrBox.width >= 150 && qrBox.height >= 150, `QR is laid out: ${JSON.stringify(qrBox)}`);
     await waitFor(async () => (await page.locator('[data-lf-ai-client="install"]').count()) === 1, { label: 'install row appears' });
+    assert((await page.locator('[data-lf-ai-client="install"]').innerText()).includes('本机 AI'), 'connected install row names 本机 AI');
     await settle(page);
     await shot(page, evidenceDir, 'settings-access.png');
 
@@ -1786,13 +1798,23 @@ async function runLocalLeg(browser, html, evidenceDir) {
     await page.evaluate(() => { window.location.hash = '#machine/this/files'; });
     await waitFor(async () => new URL(page.url()).hash === '#home', { label: 'retired local tab lands on home' });
     await waitFor(async () => (await page.locator('[data-lf-home="true"]').count()) === 1, { label: 'home after retired hash' });
+    // Returning home after connecting: the client is connected and no task is running, so home
+    // says "AI 已连接，当前没有任务" — never "等待 AI 客户端" or the first-run connect card.
+    await waitFor(async () => (await page.locator('[data-lf-home-connected="true"]').count()) === 1, { label: 'connected-idle home after connect' });
+    const connectedHome = await page.locator('[data-lf-home]').innerText();
+    assert(connectedHome.includes('AI 已连接，当前没有任务'), 'connected-idle heading');
+    assert(!connectedHome.includes('让 AI 可以操作这台电脑'), 'connected idle is not the onboarding card');
+    await waitFor(async () => (await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status')) === 'idle', { label: 'connected-idle topbar status' });
+    assert((await page.locator('[data-lf-home-status]').innerText()).includes('AI 已连接'), 'topbar says connected, not waiting');
+    await settle(page);
+    await shot(page, evidenceDir, 'home-connected-idle.png');
     await page.evaluate(() => { window.location.hash = '#fleet/machines'; });
     await waitFor(async () => new URL(page.url()).hash === '#settings/devices', { label: 'not-joined fleet hash lands on devices' });
 
     assertEqual(external.length, 0, 'no external requests');
     // The deliberate connect-failure fallback logs one expected 503 console line; nothing else.
     assertEqual(consoleErrors.filter((line) => !/favicon|status of 503/.test(line)).length, 0, `console errors: ${consoleErrors.join(' | ')}`);
-    evidence.shots = ['onboarding.png', 'onboarding-create-group.png', 'home-idle.png', 'settings-access-error.png', 'settings-access.png'];
+    evidence.shots = ['onboarding.png', 'onboarding-create-group.png', 'home-idle.png', 'settings-access-error.png', 'settings-access.png', 'home-connected-idle.png'];
     return evidence;
   } finally {
     await context.close();
@@ -2739,6 +2761,10 @@ async function runDevicesLeg(browser, html, evidenceDir) {
     await waitFor(async () => new URL(page.url()).hash === '#home', { label: 'remote machine opens home' });
     await waitFor(async () => (await page.locator('[data-lf-thread-task="task-remote-1"]').count()) === 1, { label: 'remote read-only thread' });
     assert((await page.locator('[data-lf-machine-text]').innerText()).includes(OTHER_NAME), 'topbar shows the remote machine');
+    assertEqual(await page.locator('[data-lf-machine-kicker]').innerText(), '群组', 'remote machine kicker names the group, not 本机');
+    const remoteStatus = await page.locator('[data-lf-home-status]').innerText();
+    assert(remoteStatus.includes('只读观察'), `remote topbar is read-only observation: ${remoteStatus}`);
+    assert(!remoteStatus.includes('AI 正在操作'), `remote topbar never claims local AI activity: ${remoteStatus}`);
     const remoteMeta = await page.locator('[data-lf-thread-meta]').innerText();
     assert(remoteMeta.includes(`群组 · ${OTHER_NAME}`), `remote thread source: ${remoteMeta}`);
     assert(remoteMeta.includes('客户端 remote-agent 2.0'), 'remote client');

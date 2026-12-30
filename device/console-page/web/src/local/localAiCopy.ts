@@ -937,6 +937,28 @@ export function aiErrorSentence(code: AiErrorCode, copy: typeof AI_COPY_ZH = AI_
   return copy.error[code] ?? copy.error.http_error;
 }
 
+/**
+ * A short, true detail for a failed local read or action: the local-service state for transport
+ * failures, otherwise the server's own reason plus the HTTP status and diagnostics code when they
+ * add information (never a generic "something went wrong"). Callers pair it with the sentence.
+ */
+export function aiFailureDetail(
+  result: { code: AiErrorCode; status: number; reason: string; serverCode?: string | null },
+  locale: Locale = getLocale()
+): string {
+  const en = locale === "en";
+  if (result.code === "network") return en ? "The local service did not respond" : "本机服务没有响应";
+  if (result.code === "timeout") return en ? "The local service did not answer in time" : "本机服务没有在时限内回应";
+  const status = result.status > 0 ? `HTTP ${result.status}` : "";
+  const reason = result.reason.trim();
+  const serverCode = (result.serverCode ?? "").trim();
+  const parts: string[] = [];
+  if (reason !== "" && reason !== status) parts.push(reason);
+  if (status !== "") parts.push(status);
+  if (serverCode !== "" && serverCode !== result.code) parts.push(serverCode);
+  return parts.join(" · ") || (en ? "The service gave no reason" : "服务没有说明原因");
+}
+
 /** The task sidebar summary line: plan tasks say `N 步 · M 个等待确认`; no-plan tasks say
  * `已执行 N 次调用 / M 个等待确认` and never a plan fraction. */
 export function aiTaskSummaryLine(view: {

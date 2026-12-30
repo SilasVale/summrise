@@ -4553,6 +4553,15 @@ describe("Access is hub-only", () => {
           json: async () => body
         });
         if (url === "/api/group/status") return answer(404, { message: "no group service" });
+        if (url.startsWith("/api/local/tasks")) return answer(200, { tasks: [] });
+        if (url === "/api/local/operator") return answer(200, { paused: false, revision: 1 });
+        if (url === "/api/local/clients") {
+          return answer(200, {
+            v: 1,
+            profiles: { core: { tools: [] }, full: { tools: [] } },
+            clients: []
+          });
+        }
         if (url === "/api/panel") {
           return answer(200, {
             version: "2.2.0",

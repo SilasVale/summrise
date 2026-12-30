@@ -2808,12 +2808,15 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
   let groupRetryable = false;
   if (!joined) {
     groupValue = tr("未加入", "Not joined");
-    groupNote = tr("本机模式；可在账号菜单的「群组面板」加入", "Local mode; join from the Group panel in the account menu");
+    groupNote = tr(
+      "本机模式；可在「设置 → 设备与群组」创建或加入群组",
+      "Local mode; create or join a group in Settings → Devices & groups"
+    );
   } else if (groupStatus?.kind === "unreachable") {
     groupValue = tr("群组不可达", "Group unreachable");
     groupAmber = true;
     groupRetryable = true;
-    groupNote = tr("群组主机不可达；在线数未知", "The group host is unreachable; online count unknown");
+    groupNote = tr("群组状态暂时不可达；在线数未知", "The group state is unreachable; online count unknown");
   } else if (groupStatus?.kind === "failed") {
     groupValue = tr("群组状态未知", "Group status unknown");
     groupAmber = true;
@@ -2821,7 +2824,10 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
     groupNote = groupStatus.reason || tr("群组状态读取失败", "Could not read the group status");
   } else if (groupStatus?.kind === "not_joined") {
     groupValue = tr("未加入", "Not joined");
-    groupNote = tr("本机模式；可在账号菜单的「群组面板」加入", "Local mode; join from the Group panel in the account menu");
+    groupNote = tr(
+      "本机模式；可在「设置 → 设备与群组」创建或加入群组",
+      "Local mode; create or join a group in Settings → Devices & groups"
+    );
   } else {
     groupValue = groupNameResolved !== null ? tr(`已连接 ${groupNameResolved}`, `Connected to ${groupNameResolved}`) : tr("已连接", "Connected");
     if (groupStatus?.kind === "joined") {
@@ -2848,7 +2854,7 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
   if (groupStatus?.kind === "unreachable") {
     groupNetBadge = tr("不可达", "Unreachable");
     groupNetTone = "is-amber";
-    groupNetMeta = tr("群组主机不可达；在线数未知", "Group host unreachable; online count unknown");
+    groupNetMeta = tr("群组状态不可达；在线数未知", "Group state unreachable; online count unknown");
   } else if (groupStatus?.kind === "failed") {
     groupNetBadge = tr("未知", "Unknown");
     groupNetTone = "is-neutral";
@@ -2912,7 +2918,7 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
   const groupFootSuffix = !joined
     ? ""
     : groupStatus?.kind === "unreachable"
-      ? tr(" · 群组主机不可达", " · group host unreachable")
+      ? tr(" · 群组状态不可达", " · group state unreachable")
       : groupStatus?.kind === "failed"
         ? tr(" · 群组状态读取失败", " · group status read failed")
         : groupStatus?.kind === "joined" && fleetOnline !== null && fleetTotal !== null

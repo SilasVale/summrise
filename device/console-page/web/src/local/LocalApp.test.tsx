@@ -143,6 +143,7 @@ function makeServer(initial: Mode = "local", initialRole: "admin" | "member" = "
   let mode: Mode = initial;
   let role: "admin" | "member" = initialRole;
   let fleetMode: "healthy" | "error" = "healthy";
+  let clientsConnected = false;
   let statusHold: Promise<void> | null = null;
   const urls: string[] = [];
   const bodies: { url: string; body: unknown }[] = [];
@@ -404,7 +405,7 @@ function makeServer(initial: Mode = "local", initialRole: "admin" | "member" = "
         v: 1,
         profiles: { core: { tools: ["task.begin", "runs.exec"] }, full: { tools: ["task.begin", "runs.exec", "plugins.list"] } },
         clients: [
-          { client_key: "local:dev-this-0001", credential: { kind: "install", id: "local" }, client: { name: "DSH", version: "0.9.0" }, connected: true, tools_profile: "core", last_seen_ms: Date.now() - 5_000 }
+          { client_key: "install", credential: { kind: "install_token", id: "install" }, label: "DeepSeek Harness 0.9.0", client: { name: "DSH", version: "0.9.0" }, connected: clientsConnected, tools_profile: "core", last_seen_ms: clientsConnected ? Date.now() - 5_000 : null }
         ]
       });
     }
@@ -445,6 +446,9 @@ function makeServer(initial: Mode = "local", initialRole: "admin" | "member" = "
     },
     setFleetMode: (next: "healthy" | "error") => {
       fleetMode = next;
+    },
+    setClientsConnected: (next: boolean) => {
+      clientsConnected = next;
     },
     statusCalls: () => paths().filter((path) => path === "/api/group/status").length,
     fleetCalls: () => paths().filter((path) => path === "/api/group/fleet").length,
@@ -532,7 +536,7 @@ describe("the one-task workbench shell", () => {
     expect(document.querySelector("[data-lf-home-empty]")?.textContent ?? "").toContain("让 AI 可以操作这台电脑");
     expect(document.querySelector("[data-lf-home-connect]")?.textContent ?? "").toContain("连接 AI");
     // Without a live SSE stream in jsdom the honest status is reconnecting/connecting; with the
-    // real stream and no tasks it is 等待 AI 客户端 (waiting). Never a fake running state.
+    // real stream and no connections it is waiting. Never a fake running state.
     expect(["waiting", "connecting", "reconnecting"]).toContain(
       document.querySelector("[data-lf-home-status]")?.getAttribute("data-lf-home-status")
     );
@@ -567,6 +571,23 @@ describe("the one-task workbench shell", () => {
     fireEvent.click(document.querySelector('[data-lf-rail-btn="home"]')!);
     await waitFor(() => expect(document.querySelector('[data-lf-home="true"]')).toBeTruthy());
     expect(window.location.hash).toBe("#home");
+  });
+
+  it("shows connected-but-idle when a client is connected and no task is running", async () => {
+    seedOnboarded();
+    const server = makeServer("local");
+    server.setClientsConnected(true);
+    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
+    await waitLocal();
+    await waitFor(() => expect(document.querySelector('[data-lf-home-connected="true"]')).toBeTruthy());
+    const text = document.querySelector("[data-lf-home]")?.textContent ?? "";
+    expect(text).toContain("AI 已连接，当前没有任务");
+    expect(text).not.toContain("让 AI 可以操作这台电脑");
+    expect(document.querySelector("[data-lf-home-connect]")?.textContent).toBe("查看 AI 接入");
+    expect(document.querySelectorAll("[data-lf-home-connect]").length).toBe(1);
+    // The topbar must never claim it is waiting for a client while one is connected.
+    expect(document.querySelector("[data-lf-live-chip]")?.textContent ?? "").not.toContain("等待 AI 客户端");
+    expect(server.paths().filter((path) => path === "/api/local/clients").length).toBeGreaterThanOrEqual(1);
   });
 
   it("draws the joined shell from canonical state; 设备与群组 hosts the read-only group pages and group panel", async () => {

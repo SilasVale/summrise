@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  callFailureCode,
   callFailureText,
   endedTestTaskCount,
   endedTestTasks,
@@ -75,8 +76,21 @@ function observeWith(taskId: string, frames: Parameters<typeof observeApplyFrame
 describe("the home status matrix", () => {
   const base = { tasks: [] as AiTask[], selected: null as AiTask | null, operatorPaused: false, feedLive: true, tasksState: "ok" as const };
   it("covers waiting, idle, history, running, paused, failed, disconnected, reconnecting and connecting", () => {
-    expect(homeStatus({ ...base, locale: "zh" })).toEqual({ kind: "waiting", tone: "idle", text: "等待 AI 客户端" });
-    expect(homeStatus({ ...base, locale: "en" }).text).toBe("Waiting for an AI client");
+    // Unknown client count: stay neutral. Zero connections: waiting with the connect action.
+    // At least one live/recent credential: connected but idle (never "waiting").
+    expect(homeStatus({ ...base, locale: "zh" })).toEqual({ kind: "idle", tone: "idle", text: "空闲 · 当前没有任务" });
+    expect(homeStatus({ ...base, connectedClients: 0, locale: "zh" })).toEqual({
+      kind: "waiting",
+      tone: "idle",
+      text: "还没有 AI 连接"
+    });
+    expect(homeStatus({ ...base, connectedClients: 0, locale: "en" }).text).toBe("No AI connected yet");
+    expect(homeStatus({ ...base, connectedClients: 1, locale: "zh" })).toEqual({
+      kind: "idle",
+      tone: "idle",
+      text: "AI 已连接 · 当前没有任务"
+    });
+    expect(homeStatus({ ...base, connectedClients: 2, locale: "en" }).text).toBe("AI connected · no task right now");
 
     const done = task({ state: "completed", endedAtMs: 9_000 });
     const idle = homeStatus({ ...base, tasks: [done], selected: done });
@@ -119,6 +133,47 @@ describe("the home status matrix", () => {
 
     expect(homeStatus({ ...base, feedLive: false, tasks: [running], selected: running })).toEqual({ kind: "reconnecting", tone: "stale", text: "实时连接中断 · 正在重连" });
     expect(homeStatus({ ...base, feedLive: false, tasksState: "connecting" })).toEqual({ kind: "connecting", tone: "muted", text: "连接中…" });
+    // A failed list read with no rows is a named error, not "waiting for a client".
+    expect(homeStatus({ ...base, tasksState: "failed", connectedClients: 0 })).toEqual({
+      kind: "failed",
+      tone: "warn",
+      text: "任务列表读取失败"
+    });
+  });
+
+  it("never claims local AI activity or the local pause when observing a remote machine", () => {
+    const running = task();
+    const remoteIdle = homeStatus({ ...base, remote: true, connectedClients: 0 });
+    expect(remoteIdle).toEqual({ kind: "idle", tone: "idle", text: "只读观察 · 没有运行中的任务" });
+    expect(remoteIdle.text).not.toContain("等待");
+    const remoteOne = homeStatus({ ...base, remote: true, tasks: [running], selected: running });
+    expect(remoteOne).toEqual({ kind: "running", tone: "operating", text: "只读观察 · 1 个任务运行中" });
+    expect(remoteOne.text).not.toContain("AI 正在操作");
+    const remoteTwo = homeStatus({ ...base, remote: true, tasks: [running, task({ id: "task-2" })], selected: null });
+    expect(remoteTwo.text).toBe("只读观察 · 2 个任务运行中");
+    expect(homeStatus({ ...base, remote: true, tasks: [running], selected: running, locale: "en" }).text).toBe(
+      "Read-only · 1 task running"
+    );
+    // The local operator pause does not govern the remote machine.
+    expect(homeStatus({ ...base, remote: true, tasks: [running], selected: running, operatorPaused: true }).kind).toBe("running");
+    // A remote task's own paused flag is named, without the local "AI 已暂停" claim.
+    expect(homeStatus({ ...base, remote: true, tasks: [task({ paused: true })], selected: null })).toEqual({
+      kind: "paused",
+      tone: "warn",
+      text: "只读观察 · AI 已暂停"
+    });
+    expect(homeStatus({ ...base, remote: true, tasks: [task({ aiDetached: true })], selected: task({ aiDetached: true }) })).toEqual({
+      kind: "disconnected",
+      tone: "warn",
+      text: "只读观察 · AI 已断开"
+    });
+    const remoteFailed = task({ calls: [call({ trace: "tf", tool: "runs.exec", rawState: "failed" })] });
+    expect(homeStatus({ ...base, remote: true, tasks: [remoteFailed], selected: remoteFailed })).toEqual({
+      kind: "failed",
+      tone: "warn",
+      text: "只读观察 · 1 个任务运行中 · 最近运行失败"
+    });
+    expect(homeStatus({ ...base, remote: true, tasksState: "failed", selected: null }).text).toBe("只读任务列表读取失败");
   });
 
   it("counts the other running tasks besides the selected one", () => {
@@ -202,7 +257,14 @@ describe("thread and task formatting", () => {
   it("maps failure/refusal reasons honestly and never invents one", () => {
     expect(callFailureText({ state: "failed", refusal: null, reason: "executed_failure", errorKind: null })).toBe("运行失败（退出码非 0）");
     expect(callFailureText({ state: "refused", refusal: null, reason: "approval_unavailable", errorKind: null })).toContain("没有审批入口");
-    expect(callFailureText({ state: "failed", refusal: null, reason: "weird_code", errorKind: null })).toBe("失败（weird_code）");
+    expect(callFailureText({ state: "refused", refusal: null, reason: "session_not_owned", errorKind: null })).toBe("会话已交接");
+    expect(callFailureText({ state: "failed", refusal: null, reason: "worker_unavailable", errorKind: null })).toContain("运行器");
+    // An unknown code reads as plain "失败"; the raw code travels separately for diagnostics.
+    expect(callFailureText({ state: "failed", refusal: null, reason: "weird_code", errorKind: null })).toBe("失败");
+    expect(callFailureText({ state: "failed", refusal: null, reason: "weird_code", errorKind: null }, "en")).toBe("Failed");
+    expect(callFailureCode({ state: "failed", refusal: null, reason: "weird_code", errorKind: null })).toBe("weird_code");
+    expect(callFailureCode({ state: "failed", refusal: null, reason: "executed_failure", errorKind: null })).toBeNull();
+    expect(callFailureCode({ state: "done", refusal: null, reason: "weird_code", errorKind: null })).toBeNull();
     expect(callFailureText({ state: "failed", refusal: null, reason: null, errorKind: null })).toBeNull();
     expect(callFailureText({ state: "done", refusal: null, reason: "executed_failure", errorKind: null })).toBeNull();
   });

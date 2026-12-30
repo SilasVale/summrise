@@ -74,13 +74,14 @@ import { TerminalWorkspace } from "../TerminalWorkspace";
 import { callTool, type Grant } from "../terminal";
 import type { RunRecord } from "../runFormat";
 import { cancelCall, clearTestTasks, endTask as endTaskApi, handback as handbackApi, takeover as takeoverApi } from "./operatorApi";
+import { readAccessClients } from "./accessApi";
 import type { PanelView } from "./LocalGroup";
 import { DGroupPanel } from "./DGroupPanel";
 import { DOnboarding } from "./DOnboarding";
 import type { DFleetCommonProps } from "./DFleet";
 import { DGroupActivity, DGroupMachines, DGroupOverview } from "./DGroupPages";
 import { D_ROLE, dBannerText } from "./dGroupCopy";
-import { aiErrorSentence, useAiCopy } from "./localAiCopy";
+import { aiErrorSentence, aiFailureDetail, useAiCopy } from "./localAiCopy";
 import { useLocale, useTr } from "./locale";
 import {
   aiDefaultWindow,
@@ -535,7 +536,16 @@ export function LocalApp({
   const versionRef = useRef(live.aiVersion);
   versionRef.current = live.aiVersion;
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(() => readSelectedTaskId());
-  const [tasksRead, setTasksRead] = useState<{ state: "connecting" | "ok" | "failed" }>({ state: "connecting" });
+  const [tasksRead, setTasksRead] = useState<{ state: "connecting" | "ok" | "failed"; detail: string | null }>({
+    state: "connecting",
+    detail: null
+  });
+  const [detailRead, setDetailRead] = useState<{
+    taskId: string;
+    state: "loading" | "ok" | "failed";
+    detail: string | null;
+  } | null>(null);
+  const [connectedClients, setConnectedClients] = useState<number | null>(null);
   const [decidingApprovalId, setDecidingApprovalId] = useState<string | null>(null);
   const [decisionError, setDecisionError] = useState<DDecisionError | null>(null);
   const [pauseBusy, setPauseBusy] = useState(false);
@@ -570,6 +580,7 @@ export function LocalApp({
   const tasksSeq = useRef(0);
   const taskDetailSeq = useRef(0);
   const approvalsSeq = useRef(0);
+  const clientsSeq = useRef(0);
   const selectedTaskIdRef = useRef<string | null>(selectedTaskId);
   selectedTaskIdRef.current = selectedTaskId;
   // A task picked explicitly in the task picker is pinned; an auto-selected task is not.
@@ -588,20 +599,23 @@ export function LocalApp({
     const seq = ++tasksSeq.current;
     const startVersion = versionRef.current;
     const readStartedMs = Date.now();
+    // A retry from a failed read shows "reading"; a refresh after success keeps the rows until
+    // the answer lands (no empty flash).
+    setTasksRead((current) => (current.state === "failed" ? { state: "connecting", detail: null } : current));
     const result = await listTasks(fetchFn);
     if (seq !== tasksSeq.current || !mountedRef.current) return;
     if (result.kind !== "ok") {
-      setTasksRead((current) => (current.state === "ok" ? current : { state: "failed" }));
+      setTasksRead({ state: "failed", detail: aiFailureDetail(result, locale) });
       return;
     }
-    setTasksRead({ state: "ok" });
+    setTasksRead({ state: "ok", detail: null });
     const fresh = versionRef.current === startVersion;
     const tasks = result.value;
     // The list is authoritative: rows absent from it (cleared test tasks, a retention sweep, a
     // service restart's reset in-memory list) leave the page, unless a live event added them
     // after the read started. Events landing during the read still win over the older rows.
     applyAi((state) => aiReconcileTaskList(state, tasks, readStartedMs, fresh, [selectedTaskIdRef.current]));
-  }, [fetchFn, applyAi]);
+  }, [fetchFn, applyAi, locale]);
 
   const loadOperator = useCallback(async () => {
     const startVersion = versionRef.current;
@@ -612,10 +626,26 @@ export function LocalApp({
     applyAi((state) => aiMergeOperator(state, result.value));
   }, [fetchFn, applyAi]);
 
+  // The AI connection count for the home/topbar states: one bounded read on boot/home entry,
+  // reconnect and window focus (never a timer). A failed read keeps the last known count.
+  const loadClients = useCallback(async () => {
+    const seq = ++clientsSeq.current;
+    const result = await readAccessClients(fetchFn);
+    if (seq !== clientsSeq.current || !mountedRef.current) return;
+    if (result.kind === "ok") {
+      setConnectedClients(result.value.clients.filter((client) => client.connected).length);
+    }
+  }, [fetchFn]);
+
   const loadTaskDetail = useCallback(
     async (taskId: string) => {
       const seq = ++taskDetailSeq.current;
       const startVersion = versionRef.current;
+      setDetailRead((current) =>
+        current !== null && current.taskId === taskId && current.state === "ok"
+          ? current
+          : { taskId, state: "loading", detail: null }
+      );
       const result = await getTask(taskId, fetchFn);
       if (seq !== taskDetailSeq.current || !mountedRef.current) return;
       if (result.kind !== "ok") {
@@ -624,6 +654,7 @@ export function LocalApp({
         // the selection cannot point at a removed task. Other failures are left to the existing
         // reconnect/refresh paths.
         if (result.code === "task_unknown" || result.code === "not_available") {
+          setDetailRead(null);
           applyAi((state) => aiRemoveTasks(state, [taskId]));
           if (selectedTaskIdRef.current === taskId) {
             setSelectedTaskId(null);
@@ -635,13 +666,16 @@ export function LocalApp({
             setLockedWindow(null);
           }
           void loadTasks();
+          return;
         }
+        setDetailRead({ taskId, state: "failed", detail: aiFailureDetail(result, locale) });
         return;
       }
+      setDetailRead({ taskId, state: "ok", detail: null });
       const fresh = versionRef.current === startVersion;
       applyAi((state) => (fresh ? aiMergeTaskRead(state, result.value.task) : aiMergeTaskReadUnderEvents(state, result.value.task)));
     },
-    [fetchFn, applyAi, loadTasks]
+    [fetchFn, applyAi, loadTasks, locale]
   );
 
   const loadApprovals = useCallback(
@@ -668,17 +702,35 @@ export function LocalApp({
     void loadOperator();
   }, [loadTasks, loadOperator, onboarded]);
 
+  // The connected-AI count is read on home entry (covers returning from AI 接入 after
+  // connecting), on reconnect and on window focus — never on a timer. A failed read keeps the
+  // last known count; the next event-driven read corrects it.
+  useEffect(() => {
+    if (!onboarded || route.kind !== "home") return;
+    void loadClients();
+  }, [onboarded, route.kind, loadClients]);
+
+  useEffect(() => {
+    if (!onboarded) return;
+    const onFocus = () => {
+      if (route.kind === "home") void loadClients();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [onboarded, route.kind, loadClients]);
+
   // A reconnect snapshot is the cue to reread bounded state; nothing here runs on a timer.
   useEffect(() => {
     if (live.recoveries <= lastRecoveries.current) return;
     lastRecoveries.current = live.recoveries;
     void loadTasks();
     void loadOperator();
+    void loadClients();
     if (selectedTaskId !== null) {
       void loadTaskDetail(selectedTaskId);
       void loadApprovals(selectedTaskId);
     }
-  }, [live.recoveries, loadTasks, loadOperator, loadTaskDetail, loadApprovals, selectedTaskId]);
+  }, [live.recoveries, loadTasks, loadOperator, loadClients, loadTaskDetail, loadApprovals, selectedTaskId]);
 
   // Explicit task selection is boot for that task's document and pending approvals (one read each).
   useEffect(() => {
@@ -1511,12 +1563,8 @@ export function LocalApp({
     if (!mountedRef.current) return;
     if (result.kind !== "ok") {
       setClearTestBusy(false);
-      setClearTestError(
-        tr(
-          `清除测试任务失败：${aiErrorSentence(result.code, C)}`,
-          `Could not clear test tasks: ${aiErrorSentence(result.code, C)}`
-        )
-      );
+      const detail = aiFailureDetail(result, locale);
+      setClearTestError(tr(`清除测试任务失败：${detail}`, `Could not clear test tasks: ${detail}`));
       return;
     }
     const ids = result.value.taskIds;
@@ -1536,7 +1584,7 @@ export function LocalApp({
     }
     setClearTestBusy(false);
     void loadTasks();
-  }, [clearTestBusy, selected.remote, fetchFn, tr, C, applyAi, loadTasks]);
+  }, [clearTestBusy, selected.remote, fetchFn, tr, locale, applyAi, loadTasks]);
   const onRefresh = useCallback(() => {
     void refreshAfterChange();
     void loadGroup("retry");
@@ -2018,6 +2066,15 @@ export function LocalApp({
       advanced={advancedTab}
     />
   );
+  // The selected task's activity-record read: remote summaries are already observed ("ok");
+  // a local task is "loading" until its document read answers, then "ok" or "failed".
+  const pageDetail: { state: "loading" | "ok" | "failed"; detail: string | null } =
+    selected.remote || taskForPage === null
+      ? { state: "ok", detail: null }
+      : detailRead !== null && detailRead.taskId === taskForPage.id
+        ? { state: detailRead.state, detail: detailRead.detail }
+        : { state: "loading", detail: null };
+  const retryPageTasks = selected.remote ? remote.retryTasks : () => void loadTasks();
   const homeNode = (
     <DHome
       machineName={effectiveMachine.name}
@@ -2035,6 +2092,15 @@ export function LocalApp({
       onClearTestTasks={() => void onClearTestTasks()}
       clearTestBusy={clearTestBusy}
       clearTestError={clearTestError}
+      tasksState={desktopTasksState}
+      tasksReadDetail={selected.remote ? remote.tasksError : tasksRead.detail}
+      onRetryTasks={retryPageTasks}
+      detailState={pageDetail.state}
+      detailError={pageDetail.detail}
+      onRetryDetail={() => {
+        if (taskForPage !== null && !selected.remote) void loadTaskDetail(taskForPage.id);
+      }}
+      connectedClients={connectedClients}
     />
   );
   const homeStat = homeStatus({
@@ -2043,6 +2109,8 @@ export function LocalApp({
     operatorPaused: ai.operatorPaused,
     feedLive,
     tasksState: desktopTasksState,
+    remote: selected.remote,
+    connectedClients,
     locale
   });
   const wbProps: DWorkbenchProps = {

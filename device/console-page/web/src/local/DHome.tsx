@@ -50,6 +50,20 @@ export type DHomeProps = {
   clearTestBusy?: boolean;
   /** Plain small failure line for the clear action; null/empty when there is nothing to say. */
   clearTestError?: string | null;
+  /** Task-list read state; a failed/loading read must not pretend there are zero tasks. */
+  tasksState?: "connecting" | "ok" | "failed";
+  /** Short, real detail for a failed task-list read (local-service failure or server reason). */
+  tasksReadDetail?: string | null;
+  /** Re-read the task list after a failure. */
+  onRetryTasks?: () => void;
+  /** Selected task's activity-record read state ("ok" when it is already observed, e.g. remote). */
+  detailState?: "loading" | "ok" | "failed";
+  /** Short, real detail for a failed activity-record read. */
+  detailError?: string | null;
+  /** Re-read the selected task's activity record after a failure. */
+  onRetryDetail?: () => void;
+  /** Connected/recent AI credentials from `/api/local/clients`; null while unknown. */
+  connectedClients?: number | null;
 };
 
 const DONE_MARK = "✓";
@@ -132,6 +146,11 @@ export function DHome(props: DHomeProps) {
   const C = useAiCopy();
   const [locale] = useLocale();
   const { tasks, selectedTask, selectedView, observation, remote, nowMs } = props;
+  const tasksState = props.tasksState ?? "ok";
+  const tasksReadDetail = props.tasksReadDetail ?? "";
+  const detailState = props.detailState ?? "ok";
+  const detailError = props.detailError ?? "";
+  const connectedClients = props.connectedClients ?? null;
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [imageOpen, setImageOpen] = useState<{ src: string; alt: string } | null>(null);
   useEffect(() => {
@@ -152,10 +171,12 @@ export function DHome(props: DHomeProps) {
   const clearable = endedTestTaskCount(tasks);
   const clearBusy = props.clearTestBusy === true;
   const clearError = props.clearTestError ?? "";
-  const paused = props.operatorPaused || (selectedTask !== null && selectedTask.paused);
+  // The local pause governs only this machine; a remote task's own paused flag still shows.
+  const paused = selectedTask !== null && (selectedTask.paused || (!remote && props.operatorPaused));
   const history = selectedTask !== null && selectedTask.state !== "running" && selectedTask.state !== "handed_over";
-  const entries = threadEntries({ task: selectedTask, view: selectedView, observation });
+  const entries = threadEntries({ task: selectedTask, view: selectedView, observation, locale });
   const disconnected = selectedTask !== null && selectedTask.state === "running" && selectedTask.aiDetached;
+  const connectedIdle = tasks.length === 0 && !remote && connectedClients !== null && connectedClients > 0;
 
   const toggle = (key: string) => setExpanded((current) => ({ ...current, [key]: !current[key] }));
   const recentColumn = (
@@ -184,16 +205,61 @@ export function DHome(props: DHomeProps) {
             </button>
           )}
           {clearError !== "" && (
-            <p className="dh-clear-error" role="status">
-              {clearError}
-            </p>
+            <div className="dh-clear-error-wrap">
+              <p className="dh-clear-error" role="status">
+                {clearError}
+              </p>
+              {props.onClearTestTasks !== undefined && (
+                <button
+                  type="button"
+                  className="dh-link"
+                  data-lf-clear-test-retry="true"
+                  disabled={clearBusy}
+                  onClick={() => props.onClearTestTasks?.()}
+                >
+                  {tr("重试", "Retry")}
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
-      {tasks.length === 0 ? (
-        <p className="dh-tasks-empty" data-lf-recent-empty="true">
-          {tr("还没有任务。连接 AI 后，它做的事会显示在这里。", "No tasks yet. Connect an AI and the work it does will appear here.")}
+      {tasksState === "failed" && (
+        <div className="dh-tasks-error" data-lf-tasks-error="true" role="alert">
+          <p className="dh-tasks-error-title">
+            {tr("任务列表读取失败", "Could not read the task list")}
+          </p>
+          {tasksReadDetail !== "" && (
+            <p className="dh-clear-error" data-lf-tasks-error-detail="true">
+              {tasksReadDetail}
+            </p>
+          )}
+          {tasks.length > 0 && (
+            <p className="dh-tasks-stale">
+              {tr("下面显示的是上次读取到的任务。", "Showing the tasks from the last successful read.")}
+            </p>
+          )}
+          {props.onRetryTasks !== undefined && (
+            <button type="button" className="dh-btn" data-lf-tasks-retry="true" onClick={props.onRetryTasks}>
+              {tr("重试", "Retry")}
+            </button>
+          )}
+        </div>
+      )}
+      {tasksState === "connecting" && tasks.length === 0 ? (
+        <p className="dh-tasks-empty" data-lf-tasks-loading="true">
+          {tr("正在读取任务…", "Reading tasks…")}
         </p>
+      ) : tasks.length === 0 ? (
+        tasksState === "failed" ? null : (
+          <p className="dh-tasks-empty" data-lf-recent-empty="true">
+            {remote
+              ? tr("这台电脑上还没有任务。", "No tasks on this computer yet.")
+              : connectedIdle
+                ? tr("还没有任务。AI 开始工作后，任务会显示在这里。", "No tasks yet. Tasks appear here once the AI starts working.")
+                : tr("还没有任务。连接 AI 后，它做的事会显示在这里。", "No tasks yet. Connect an AI and the work it does will appear here.")}
+          </p>
+        )
       ) : (
         <ul className="dh-task-list" data-lf-recent-list="true">
           {tasks.slice(0, 40).map((task) => {
@@ -221,20 +287,103 @@ export function DHome(props: DHomeProps) {
           })}
         </ul>
       )}
-      <p className="dh-tasks-foot">
-        {tr("点一条任务回看记录。", "Pick a task to review its record.")}
-      </p>
+      {tasks.length > 0 && (
+        <p className="dh-tasks-foot">
+          {tr("点一条任务回看记录。", "Pick a task to review its record.")}
+        </p>
+      )}
     </aside>
   );
 
   if (selectedTask === null || selectedView === null) {
     const noTasks = tasks.length === 0;
+    const readFailed = tasksState === "failed";
+    const reading = tasksState === "connecting";
     return (
       <main className="dh-home" id="main" tabIndex={-1} data-lf-main="true" data-lf-home="true" data-lf-home-idle="true">
         {recentColumn}
         <div className="dh-thread-wrap">
-          <section className="dh-connect" data-lf-home-empty="true" aria-labelledby="dh-connect-title">
-            {noTasks ? (
+          <section
+            className="dh-connect"
+            data-lf-home-empty="true"
+            data-lf-home-error={readFailed && noTasks ? "true" : undefined}
+            data-lf-home-connected={connectedIdle ? "true" : undefined}
+            aria-labelledby="dh-connect-title"
+          >
+            {readFailed && noTasks ? (
+              <>
+                <p className="dh-eyebrow">{tr("工作台", "Workbench")}</p>
+                <h1 id="dh-connect-title">{tr("任务列表读取失败", "Could not read the task list")}</h1>
+                <p className="dh-lede">
+                  {tr(
+                    "页面没能从本机服务读到任务列表；这不代表没有任务。",
+                    "The page could not read the task list from the local service; this does not mean there are no tasks."
+                  )}
+                </p>
+                {tasksReadDetail !== "" && (
+                  <p className="dh-failure" data-lf-tasks-error-detail="true">
+                    {tasksReadDetail}
+                  </p>
+                )}
+                <div className="dh-connect-actions">
+                  {props.onRetryTasks !== undefined && (
+                    <button type="button" className="dh-btn ink" data-lf-tasks-retry="true" onClick={props.onRetryTasks}>
+                      {tr("重试", "Retry")}
+                    </button>
+                  )}
+                  {!remote && (
+                    <button type="button" className="dh-btn" data-lf-home-tools="true" onClick={props.onOpenTools}>
+                      {tr("本机工具", "Local tools")}
+                    </button>
+                  )}
+                </div>
+                <p className="dh-note">
+                  {tr(
+                    "如果重试仍然失败，本机服务可能正在重启；稍等片刻再试。",
+                    "If Retry still fails, the local service may be restarting; wait a moment and try again."
+                  )}
+                </p>
+              </>
+            ) : reading && noTasks ? (
+              <>
+                <p className="dh-eyebrow">{tr("工作台", "Workbench")}</p>
+                <h1 id="dh-connect-title">{tr("正在读取任务…", "Reading tasks…")}</h1>
+                <p className="dh-lede">
+                  {tr("正在向本机服务读取任务列表，请稍等。", "Reading the task list from the local service; one moment.")}
+                </p>
+              </>
+            ) : noTasks ? (
+              connectedIdle ? (
+                <>
+                  <p className="dh-eyebrow">{tr("工作台", "Workbench")}</p>
+                  <h1 id="dh-connect-title">{tr("AI 已连接，当前没有任务", "AI connected, no task right now")}</h1>
+                  <p className="dh-lede">
+                    {tr(
+                      "AI 已经连上这台电脑；它开始工作后，任务会显示在这里。",
+                      "An AI is connected to this computer; tasks appear here once it starts working."
+                    )}
+                  </p>
+                  <div className="dh-connect-actions">
+                    <button type="button" className="dh-btn ink" data-lf-home-tools="true" onClick={props.onOpenTools}>
+                      {tr("本机工具", "Local tools")}
+                    </button>
+                    <button type="button" className="dh-btn" data-lf-home-connect="true" onClick={props.onOpenAccess}>
+                      {tr("查看 AI 接入", "View AI access")}
+                    </button>
+                  </div>
+                </>
+              ) : remote ? (
+                <>
+                  <p className="dh-eyebrow">{tr("工作台 · 只读观察", "Workbench · Read-only")}</p>
+                  <h1 id="dh-connect-title">{tr("这台电脑上没有 AI 任务", "No AI task on this computer")}</h1>
+                  <p className="dh-lede">
+                    {tr(
+                      "这是群组里另一台电脑上的工作台。它开始工作后，任务会显示在这里；要停止或恢复 AI，请到那台电脑的桌面托盘操作。",
+                      "This is the workbench of another computer in the group. Tasks appear here once it starts working; to stop or resume the AI, use the desktop tray on that computer."
+                    )}
+                  </p>
+                </>
+              ) : (
               <>
                 <p className="dh-eyebrow">{tr("开始使用", "Getting started")}</p>
                 <h1 id="dh-connect-title">{tr("让 AI 可以操作这台电脑", "Let AI work on this computer")}</h1>
@@ -261,6 +410,7 @@ export function DHome(props: DHomeProps) {
                   )}
                 </p>
               </>
+              )
             ) : (
               <>
                 <p className="dh-eyebrow">{tr("工作台", "Workbench")}</p>
@@ -403,7 +553,12 @@ export function DHome(props: DHomeProps) {
                 )}
               </span>
               <span className="dh-banner-how">
-                {tr("恢复：桌面托盘 Resume AI Work", "Resume: desktop tray Resume AI Work")}
+                {remote
+                  ? tr(
+                      "要恢复，请到那台电脑的桌面托盘 Resume AI Work",
+                      "To resume, use the desktop tray Resume AI Work on that computer"
+                    )
+                  : tr("恢复：桌面托盘 Resume AI Work", "Resume: desktop tray Resume AI Work")}
               </span>
             </div>
           )}
@@ -452,10 +607,34 @@ export function DHome(props: DHomeProps) {
             <span>{tr("活动", "Activity")}</span>
             {entries.length > 0 && <span className="n">{tr(`${entries.length} 条记录`, `${entries.length} entries`)}</span>}
           </div>
+          {detailState === "failed" && (
+            <div className="dh-failure dh-read-error" role="alert" data-lf-thread-read-error="true">
+              <strong>{tr("活动记录读取失败", "Could not read the activity record")}</strong>
+              {detailError !== "" && (
+                <span data-lf-thread-read-detail="true">
+                  {detailError}
+                  {entries.length > 0
+                    ? tr("；下面显示的是已收到的事件。", "; showing the events received so far.")
+                    : ""}
+                </span>
+              )}
+              {props.onRetryDetail !== undefined && (
+                <button type="button" className="dh-link" data-lf-thread-retry="true" onClick={props.onRetryDetail}>
+                  {tr("重试", "Retry")}
+                </button>
+              )}
+            </div>
+          )}
           {entries.length === 0 ? (
-            <p className="dh-empty-activity" data-lf-thread-quiet="true">
-              {tr("还没有活动记录。", "No activity recorded yet.")}
-            </p>
+            detailState === "failed" ? null : detailState === "loading" ? (
+              <p className="dh-empty-activity" data-lf-thread-quiet="true" data-lf-thread-loading="true">
+                {tr("正在读取活动记录…", "Reading the activity record…")}
+              </p>
+            ) : (
+              <p className="dh-empty-activity" data-lf-thread-quiet="true">
+                {tr("还没有活动记录。", "No activity recorded yet.")}
+              </p>
+            )
           ) : (
             <ol className="dh-entries" data-lf-thread-entries="true">
               {entries.map((entry) => {
@@ -516,6 +695,11 @@ export function DHome(props: DHomeProps) {
                       {failed && entry.failureText !== null && (
                         <p className="dh-failure" data-lf-thread-failure={entry.trace ?? entry.key}>
                           {entry.failureText}
+                          {entry.failureCode !== null && (
+                            <span className="dh-failure-code" data-lf-thread-failure-code={entry.trace ?? entry.key}>
+                              {tr(`（错误码：${entry.failureCode}）`, ` (code: ${entry.failureCode})`)}
+                            </span>
+                          )}
                         </p>
                       )}
                       {cancelled && (

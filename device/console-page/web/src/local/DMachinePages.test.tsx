@@ -1116,7 +1116,7 @@ describe("DMachineSystemPage", () => {
     await waitFor(() => expect(byAttr('[data-lf-network-state="group"]')?.textContent).toBe("不可达"));
     expect(byAttr('[data-lf-system-stat="group"]')?.textContent).toContain("群组不可达");
     expect(byAttr('[data-lf-group-retry="true"]')).not.toBeNull();
-    expect(byAttr('[data-lf-network-footnote="true"]')?.textContent ?? "").toContain("群组主机不可达");
+    expect(byAttr('[data-lf-network-footnote="true"]')?.textContent ?? "").toContain("群组状态不可达");
     unreachable.view.unmount();
 
     // Panel read failure: explicit error with retry, no fake facts, recovery on retry.

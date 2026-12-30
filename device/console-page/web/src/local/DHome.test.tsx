@@ -83,6 +83,15 @@ function renderHome(options: {
   remote?: boolean;
   clearTestBusy?: boolean;
   clearTestError?: string | null;
+  tasksState?: "connecting" | "ok" | "failed";
+  tasksReadDetail?: string | null;
+  onRetryTasks?: () => void;
+  detailState?: "loading" | "ok" | "failed";
+  detailError?: string | null;
+  onRetryDetail?: () => void;
+  connectedClients?: number | null;
+  operatorPaused?: boolean;
+  feedLive?: boolean;
 } = {}) {
   const tasks = options.tasks ?? [task()];
   const selected = options.selected === undefined ? tasks[0] ?? null : options.selected;
@@ -98,8 +107,8 @@ function renderHome(options: {
       selectedView={selected !== null ? aiTaskView(selected, { nowMs: NOW }) : null}
       onSelectTask={onSelectTask}
       observation={emptyObserveState()}
-      feedLive
-      operatorPaused={false}
+      feedLive={options.feedLive ?? true}
+      operatorPaused={options.operatorPaused ?? false}
       remote={options.remote === true}
       nowMs={NOW}
       onOpenAccess={onOpenAccess}
@@ -107,6 +116,13 @@ function renderHome(options: {
       onClearTestTasks={onClearTestTasks}
       clearTestBusy={options.clearTestBusy}
       clearTestError={options.clearTestError}
+      tasksState={options.tasksState}
+      tasksReadDetail={options.tasksReadDetail}
+      onRetryTasks={options.onRetryTasks}
+      detailState={options.detailState}
+      detailError={options.detailError}
+      onRetryDetail={options.onRetryDetail}
+      connectedClients={options.connectedClients}
     />
   );
   return { ...utils, onSelectTask, onClearTestTasks };
@@ -227,5 +243,160 @@ describe("DHome: noise reduction copy and threads", () => {
     expect(others.textContent).toBe("另外 2 个任务在运行");
     fireEvent.click(others);
     expect(onSelectTask).toHaveBeenCalledWith("task-run-new");
+  });
+});
+
+describe("DHome: truthful states for a zero-knowledge operator", () => {
+  beforeEach(() => {
+    resetLocaleForTest("zh");
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    resetLocaleForTest("zh");
+  });
+
+  it("shows connected-but-idle instead of the connect onboarding when an AI is connected", () => {
+    renderHome({ tasks: [], selected: null, connectedClients: 1 });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("AI 已连接，当前没有任务");
+    expect(text).not.toContain("让 AI 可以操作这台电脑");
+    expect(document.querySelector('[data-lf-home-connected="true"]')).toBeTruthy();
+    expect(document.querySelector("[data-lf-home-tools]")?.textContent).toBe("本机工具");
+    expect(document.querySelector("[data-lf-home-connect]")?.textContent).toBe("查看 AI 接入");
+  });
+
+  it("keeps the first-run connect card when no AI is connected", () => {
+    renderHome({ tasks: [], selected: null, connectedClients: 0 });
+    expect(document.body.textContent ?? "").toContain("让 AI 可以操作这台电脑");
+    expect(document.querySelector("[data-lf-home-connect]")?.textContent).toBe("连接 AI");
+  });
+
+  it("never offers the local connect card on a remote machine with no tasks", () => {
+    renderHome({ tasks: [], selected: null, remote: true, connectedClients: 0 });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("这台电脑上没有 AI 任务");
+    expect(text).toContain("那台电脑的桌面托盘");
+    expect(text).not.toContain("连接 AI");
+    expect(document.querySelector("[data-lf-home-connect]")).toBeNull();
+    expect(document.querySelector("[data-lf-home-tools]")).toBeNull();
+  });
+
+  it("renders a failed task-list read as a named error with Retry, not an empty state", () => {
+    const onRetryTasks = vi.fn();
+    renderHome({ tasks: [], selected: null, tasksState: "failed", tasksReadDetail: "本机服务没有响应", onRetryTasks });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("任务列表读取失败");
+    expect(text).toContain("本机服务没有响应");
+    expect(text).not.toContain("让 AI 可以操作这台电脑");
+    expect(text).not.toContain("还没有任务");
+    const retries = document.querySelectorAll("[data-lf-tasks-retry]");
+    expect(retries.length).toBe(2);
+    fireEvent.click(retries[0]!);
+    expect(onRetryTasks).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a reading state, not 'no tasks', while the first list read is pending", () => {
+    renderHome({ tasks: [], selected: null, tasksState: "connecting" });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("正在读取任务…");
+    expect(text).not.toContain("还没有任务");
+    expect(text).not.toContain("让 AI 可以操作这台电脑");
+  });
+
+  it("keeps the last rows but marks them stale when a later list read fails", () => {
+    const ended = task();
+    renderHome({ tasks: [ended], selected: null, tasksState: "failed", tasksReadDetail: "HTTP 500" });
+    expect(document.querySelector("[data-lf-tasks-error]")?.textContent ?? "").toContain("下面显示的是上次读取到的任务");
+    expect(document.querySelectorAll("[data-lf-recent-task]").length).toBe(1);
+    expect(document.body.textContent ?? "").toContain("当前没有 AI 任务");
+  });
+
+  it("renders a failed activity read with Retry and does not claim there is no activity", () => {
+    const onRetryDetail = vi.fn();
+    const selected = task({ state: "running", endedAtMs: null, title: "读取文件" });
+    renderHome({ tasks: [selected], selected, detailState: "failed", detailError: "本机服务没有响应", onRetryDetail });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("活动记录读取失败");
+    expect(text).toContain("本机服务没有响应");
+    expect(text).not.toContain("还没有活动记录");
+    fireEvent.click(document.querySelector("[data-lf-thread-retry]")!);
+    expect(onRetryDetail).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a reading state for the activity record while its read is pending", () => {
+    const selected = task({ state: "running", endedAtMs: null });
+    renderHome({ tasks: [selected], selected, detailState: "loading" });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("正在读取活动记录…");
+    expect(text).not.toContain("还没有活动记录");
+  });
+
+  it("maps a known refusal to plain language and keeps an unknown code as a visible diagnostics note", () => {
+    const known = task({
+      id: "task-known",
+      state: "running",
+      endedAtMs: null,
+      calls: [
+        call({
+          trace: "tr-refused",
+          tool: "terminal.write",
+          rawState: "refused",
+          reason: "session_not_owned",
+          startedAtMs: 1_000,
+          endedAtMs: 1_100,
+          ms: 100
+        })
+      ]
+    });
+    const first = renderHome({ tasks: [known], selected: known, detailState: "ok" });
+    const knownFailure = document.querySelector('[data-lf-thread-failure="tr-refused"]');
+    expect(knownFailure?.textContent).toBe("会话已交接");
+    expect(knownFailure?.querySelector("[data-lf-thread-failure-code]")).toBeNull();
+    first.unmount();
+    const unknown = task({
+      id: "task-unknown",
+      state: "running",
+      endedAtMs: null,
+      calls: [
+        call({
+          trace: "tr-weird",
+          tool: "runs.exec",
+          rawState: "failed",
+          reason: "weird_code",
+          startedAtMs: 1_000,
+          endedAtMs: 1_100,
+          ms: 100
+        })
+      ]
+    });
+    renderHome({ tasks: [unknown], selected: unknown, detailState: "ok" });
+    const weirdFailure = document.querySelector('[data-lf-thread-failure="tr-weird"]');
+    expect(weirdFailure?.textContent ?? "").toContain("失败");
+    expect(weirdFailure?.querySelector("[data-lf-thread-failure-code]")?.textContent ?? "").toContain("weird_code");
+  });
+
+  it("offers a real Retry control for a failed clear-test action", () => {
+    const { onClearTestTasks } = renderHome({
+      tasks: [running(), probe(), task()],
+      selected: task(),
+      clearTestError: "清除测试任务失败：本机服务没有响应"
+    });
+    const retry = document.querySelector("[data-lf-clear-test-retry]");
+    expect(retry).toBeTruthy();
+    fireEvent.click(retry!);
+    expect(onClearTestTasks).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not apply the local pause to a remote task, and points remote resume at that computer's tray", () => {
+    const remoteRunning = task({ id: "task-remote", state: "running", endedAtMs: null, paused: false });
+    renderHome({ tasks: [remoteRunning], selected: remoteRunning, remote: true, operatorPaused: true });
+    expect(document.querySelector("[data-lf-home-paused]")).toBeNull();
+    cleanup();
+    const remotePaused = task({ id: "task-remote", state: "running", endedAtMs: null, paused: true });
+    renderHome({ tasks: [remotePaused], selected: remotePaused, remote: true });
+    const banner = document.querySelector("[data-lf-home-paused]");
+    expect(banner?.textContent ?? "").toContain("那台电脑的桌面托盘");
+    expect(banner?.textContent ?? "").not.toContain("恢复：桌面托盘 Resume AI Work");
   });
 });

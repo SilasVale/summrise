@@ -33,16 +33,23 @@ export type HomeStatus = {
 
 export type HomeLocale = "zh" | "en";
 
-/** The home topbar status: no AI client, idle, running, paused, AI detached, reconnecting, failed, history. */
+/**
+ * The home topbar status: no AI client, idle, running, paused, AI detached, reconnecting, failed,
+ * history. `remote` never claims local AI activity or the local pause; `connectedClients` is the
+ * number of live/recent AI credentials from `/api/local/clients` (null while unknown/unreadable),
+ * so a connected-but-idle AI is not reported as "waiting for an AI client".
+ */
 export function homeStatus(input: {
   tasks: readonly AiTask[];
   selected: AiTask | null;
   operatorPaused: boolean;
   feedLive: boolean;
   tasksState: "connecting" | "ok" | "failed";
+  remote?: boolean;
+  connectedClients?: number | null;
   locale?: HomeLocale;
 }): HomeStatus {
-  const { tasks, selected, operatorPaused, feedLive, tasksState } = input;
+  const { tasks, selected, operatorPaused, feedLive, tasksState, remote = false, connectedClients = null } = input;
   const en = input.locale === "en";
   const t = (zh: string, english: string): string => (en ? english : zh);
   if (!feedLive && tasksState !== "connecting") {
@@ -51,16 +58,43 @@ export function homeStatus(input: {
   if (tasksState === "connecting" && !feedLive) {
     return { kind: "connecting", tone: "muted", text: t("连接中…", "Connecting…") };
   }
+  if (tasksState === "failed" && tasks.length === 0 && selected === null) {
+    return {
+      kind: "failed",
+      tone: "warn",
+      text: remote ? t("只读任务列表读取失败", "Could not read the remote task list") : t("任务列表读取失败", "Could not read the task list")
+    };
+  }
   const known = selected !== null && !tasks.some((task) => task.id === selected.id) ? [...tasks, selected] : tasks;
   const running = desktopRunningTasks(known);
   if (selected !== null && selected.state === "running" && selected.aiDetached) {
-    return { kind: "disconnected", tone: "warn", text: t("AI 已断开", "AI disconnected") };
+    return {
+      kind: "disconnected",
+      tone: "warn",
+      text: remote ? t("只读观察 · AI 已断开", "Read-only · AI disconnected") : t("AI 已断开", "AI disconnected")
+    };
   }
-  if (operatorPaused || running.some((task) => task.paused)) {
+  if (!remote && (operatorPaused || running.some((task) => task.paused))) {
     return { kind: "paused", tone: "warn", text: t("AI 已暂停", "AI paused") };
+  }
+  if (remote && running.some((task) => task.paused)) {
+    return { kind: "paused", tone: "warn", text: t("只读观察 · AI 已暂停", "Read-only · AI paused") };
   }
   if (running.length > 0) {
     const count = running.length;
+    if (remote) {
+      if (running.some(desktopTaskHasFailure)) {
+        const text = en
+          ? `Read-only · ${count} ${count === 1 ? "task" : "tasks"} running · recent run failed`
+          : `只读观察 · ${count} 个任务运行中 · 最近运行失败`;
+        return { kind: "failed", tone: "warn", text };
+      }
+      return {
+        kind: "running",
+        tone: "operating",
+        text: en ? `Read-only · ${count} ${count === 1 ? "task" : "tasks"} running` : `只读观察 · ${count} 个任务运行中`
+      };
+    }
     if (count === 1 && selected !== null && selected.id !== running[0]!.id) {
       // Viewing a history record while another task is still running is not "AI is working on
       // what you see": name the running task count instead. With no selection, or the selected
@@ -79,8 +113,22 @@ export function homeStatus(input: {
     if (count === 1) return { kind: "running", tone: "operating", text: t("AI 正在操作", "AI is working") };
     return { kind: "running", tone: "operating", text: en ? `${count} tasks running` : `${count} 个任务运行中` };
   }
+  if (remote) {
+    return {
+      kind: "idle",
+      tone: "idle",
+      text: t("只读观察 · 没有运行中的任务", "Read-only · no task running")
+    };
+  }
   if (tasks.length === 0) {
-    return { kind: "waiting", tone: "idle", text: t("等待 AI 客户端", "Waiting for an AI client") };
+    if (connectedClients !== null && connectedClients > 0) {
+      return { kind: "idle", tone: "idle", text: t("AI 已连接 · 当前没有任务", "AI connected · no task right now") };
+    }
+    if (connectedClients === 0) {
+      return { kind: "waiting", tone: "idle", text: t("还没有 AI 连接", "No AI connected yet") };
+    }
+    // The client count has not been read (or the read failed): stay neutral instead of guessing.
+    return { kind: "idle", tone: "idle", text: t("空闲 · 当前没有任务", "Idle · no task right now") };
   }
   if (selected !== null && selected.state !== "running") {
     return { kind: "history", tone: "idle", text: t("AI 空闲", "AI idle") };
@@ -234,6 +282,8 @@ export type ThreadEntry = {
   attachment: string | null;
   /** One honest failure/cancel sentence; null when there is no recorded reason. */
   failureText: string | null;
+  /** The raw failure code when it is not in the known set (for the visible diagnostics line). */
+  failureCode: string | null;
   /** True when this entry is a raw observation frame with no matching call card. */
   frameOnly: boolean;
 };
@@ -243,32 +293,55 @@ const CALL_REASON: Record<string, { zh: string; en: string }> = {
   operator_paused: { zh: "操作员已暂停", en: "Paused by the operator" },
   task_paused: { zh: "任务已暂停", en: "Task paused" },
   task_ended: { zh: "任务已结束", en: "Task ended" },
+  session_not_owned: { zh: "会话已交接", en: "Session handed over" },
+  worker_unavailable: { zh: "本机运行器暂时不可用，请稍后重试", en: "The local run worker is unavailable; try again shortly" },
   timeout: { zh: "超时", en: "Timed out" },
   approval_denied: { zh: "未获批准", en: "Not approved" },
+  approval_expired: { zh: "确认已过期", en: "Approval expired" },
+  approval_cancelled: { zh: "确认已取消", en: "Approval cancelled" },
   approval_unavailable: { zh: "此版本没有审批入口，调用被拒绝", en: "No approval surface in this build; the call was refused" },
   arguments: { zh: "参数无效", en: "Invalid arguments" },
   internal: { zh: "内部错误", en: "Internal error" }
 };
 
-/** One sentence for a failed/refused call; null when the record gives no reason. */
+const FAILED_CALL_STATES: ReadonlySet<AiCallState> = new Set(["failed", "denied", "refused", "expired"]);
+
+/**
+ * One sentence for a failed/refused call; null when the record gives no reason. Known reasons use
+ * plain language; an unknown code reads as "Failed" and the code travels separately in
+ * `callFailureCode` (visible as a small diagnostics note, never as the whole explanation).
+ */
 export function callFailureText(entry: {
   state: AiCallState;
   refusal: string | null;
   reason: string | null;
   errorKind: string | null;
 }, locale: HomeLocale = "zh"): string | null {
-  if (entry.state !== "failed" && entry.state !== "denied" && entry.state !== "refused" && entry.state !== "expired") return null;
+  if (!FAILED_CALL_STATES.has(entry.state)) return null;
   const en = locale === "en";
   const raw = entry.reason ?? entry.errorKind ?? "";
   if (raw !== "") {
     const known = CALL_REASON[raw];
     if (known !== undefined) return en ? known.en : known.zh;
-    return en ? `Failed (${raw})` : `失败（${raw}）`;
+    return en ? "Failed" : "失败";
   }
   if (entry.refusal !== null && entry.refusal !== "") return entry.refusal;
   if (entry.state === "denied") return en ? "Not approved" : "未获批准";
   if (entry.state === "expired") return en ? "Expired" : "已过期";
   return null;
+}
+
+/** The raw code behind an unmapped failure, kept for the diagnostics line; null when known/absent. */
+export function callFailureCode(entry: {
+  state: AiCallState;
+  refusal: string | null;
+  reason: string | null;
+  errorKind: string | null;
+}): string | null {
+  if (!FAILED_CALL_STATES.has(entry.state)) return null;
+  const raw = (entry.reason ?? entry.errorKind ?? "").trim();
+  if (raw === "" || CALL_REASON[raw] !== undefined) return null;
+  return raw;
 }
 
 function frameBodyText(frame: ObservedFrame): { text: string; truncated: boolean } | null {
@@ -330,8 +403,9 @@ export function threadEntries(input: {
   task: AiTask | null;
   view: AiTaskView | null;
   observation: ObserveState | null;
+  locale?: HomeLocale;
 }): ThreadEntry[] {
-  const { task, view, observation } = input;
+  const { task, view, observation, locale = "zh" } = input;
   if (task === null || view === null) return [];
   const frames = observation !== null ? framesOf(observation) : [];
   const matched = new Set<string>();
@@ -367,7 +441,11 @@ export function threadEntries(input: {
         output: text === null ? null : { kind: "text", text: text.text, truncated: text.truncated },
         image,
         attachment,
-        failureText: callFailureText({ state: card.state, refusal: card.refusal, reason: call.reason, errorKind: call.errorKind }),
+        failureText: callFailureText(
+          { state: card.state, refusal: card.refusal, reason: call.reason, errorKind: call.errorKind },
+          locale
+        ),
+        failureCode: callFailureCode({ state: card.state, refusal: card.refusal, reason: call.reason, errorKind: call.errorKind }),
         frameOnly: false
       }
     });
@@ -400,6 +478,7 @@ export function threadEntries(input: {
         image,
         attachment: null,
         failureText: null,
+        failureCode: null,
         frameOnly: true
       }
     });
