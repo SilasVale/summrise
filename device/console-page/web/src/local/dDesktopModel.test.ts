@@ -310,10 +310,10 @@ describe("desktopTopbarStatus", () => {
     expect(desktopTopbarStatus({ ...base, tasks: [] })).toEqual({ tone: "idle", text: "空闲 · 无任务运行中" });
     expect(desktopTopbarStatus({ ...base, tasks: [task({ state: "completed" })] })).toEqual({ tone: "idle", text: "空闲 · 无任务运行中" });
     expect(desktopTopbarStatus({ ...base, tasks: [runningA] })).toEqual({ tone: "operating", text: "AI 正在操作" });
-    expect(desktopTopbarStatus({ ...base, tasks: [failed] })).toEqual({ tone: "warn", text: "1 个任务运行中 · 最近运行失败" });
-    expect(desktopTopbarStatus({ ...base, tasks: [c2Failed] })).toEqual({ tone: "warn", text: "1 个任务运行中 · 最近运行失败" });
+    expect(desktopTopbarStatus({ ...base, tasks: [failed] })).toEqual({ tone: "warn", text: "1 个任务运行中 · 有步骤失败" });
+    expect(desktopTopbarStatus({ ...base, tasks: [c2Failed] })).toEqual({ tone: "warn", text: "1 个任务运行中 · 有步骤失败" });
     expect(desktopTopbarStatus({ ...base, tasks: [runningA, runningB] })).toEqual({ tone: "operating", text: "2 个任务运行中" });
-    expect(desktopTopbarStatus({ ...base, tasks: [runningA, runningB, failed] })).toEqual({ tone: "warn", text: "3 个任务运行中 · 最近运行失败" });
+    expect(desktopTopbarStatus({ ...base, tasks: [runningA, runningB, failed] })).toEqual({ tone: "warn", text: "3 个任务运行中 · 有步骤失败" });
     // Legacy handed-over rows count as active; ended tasks do not.
     expect(desktopTopbarStatus({ ...base, tasks: [task({ id: "h", state: "handed_over" }), task({ id: "c", state: "completed" })] })).toEqual({ tone: "operating", text: "AI 正在操作" });
   });
@@ -323,8 +323,8 @@ describe("desktopTopbarStatus", () => {
     expect(desktopTopbarStatus({ ...remote, tasks: [] })).toEqual({ tone: "idle", text: "只读观察 · 空闲 · 无任务运行中" });
     expect(desktopTopbarStatus({ ...remote, tasks: [runningA] })).toEqual({ tone: "operating", text: "只读观察 · 1 个任务运行中" });
     expect(desktopTopbarStatus({ ...remote, tasks: [runningA, runningB] })).toEqual({ tone: "operating", text: "只读观察 · 2 个任务运行中" });
-    expect(desktopTopbarStatus({ ...remote, tasks: [failed] })).toEqual({ tone: "warn", text: "1 个任务运行中 · 最近运行失败" });
-    expect(desktopTopbarStatus({ ...remote, tasks: [runningA, failed] })).toEqual({ tone: "warn", text: "2 个任务运行中 · 最近运行失败" });
+    expect(desktopTopbarStatus({ ...remote, tasks: [failed] })).toEqual({ tone: "warn", text: "1 个任务运行中 · 有步骤失败" });
+    expect(desktopTopbarStatus({ ...remote, tasks: [runningA, failed] })).toEqual({ tone: "warn", text: "2 个任务运行中 · 有步骤失败" });
     expect(desktopTopbarStatus({ ...remote, tasks: [runningA], feedLive: false })).toEqual({ tone: "stale", text: "实时连接中断 · 正在重连" });
   });
 

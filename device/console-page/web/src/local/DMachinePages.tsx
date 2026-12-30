@@ -2639,9 +2639,9 @@ function recentOpMeta(op: RecentOp, tr: Tr): string {
     case "profile-updated":
       return tr("本机页面 · AI 工具集", "Local page · AI tools profile");
     case "approval-requested":
-      return tr("等待确认", "Awaiting approval");
+      return tr("历史审批 · 等待确认", "Historical approval · awaiting");
     case "approval-decided":
-      return tr("本机页面 · 等待确认", "Local page · approval");
+      return tr("历史审批 · 非当前页面", "Historical approval · not this page");
     case "takeover":
     case "handback":
     case "task-ended":
@@ -3242,6 +3242,9 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
 
   // 最近操作 / 日志
   const recentOps = useMemo(() => panelOperations(panel, { limit: RECENT_OPERATION_LIMIT }), [panel]);
+  const approvalHistory = recentOps.some(
+    (op) => op.kind === "approval-requested" || op.kind === "approval-decided"
+  );
   const logLines = useMemo(() => (logOpen && panel !== null ? panelLogLines(panel, PANEL_LOG_LIMIT) : []), [logOpen, panel]);
   const eventsUnreadable = panel !== null && panel.events === null;
   const eventsOnlyUpdates = eventsUnreadable && panel !== null && panel.updateEvents !== null;
@@ -3844,6 +3847,15 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
           {tr(
             "本机事件日志不可读；下面只显示更新记录。",
             "The local event log could not be read; only update records are shown below."
+          )}
+        </p>
+      )}
+
+      {approvalHistory && (
+        <p className="d-machine-note" data-lf-recent-approval-note="true">
+          {tr(
+            "当前版本页面没有审批入口；这里的审批记录来自更早版本或旧式查看器。",
+            "This version's page has no approval controls; these approval records come from an earlier version or a legacy viewer."
           )}
         </p>
       )}

@@ -265,6 +265,15 @@ describe("one-button AI access — first level", () => {
     expect(listNote).toContain("AI 1");
   });
 
+  it("tells a non-admin member where a connection code comes from before they click", async () => {
+    const server = makeServer();
+    render(<DInviteAccess {...JOINED_PROPS} isAdmin={false} fetchFn={server.fetchFn} />);
+    await waitFor(() => expect(document.querySelector("[data-lf-ai-clients]")).toBeTruthy());
+    const note = document.querySelector("[data-lf-ai-member-note]");
+    expect(note?.textContent ?? "").toContain("不是群组管理员");
+    expect(note?.textContent ?? "").toContain("仍可查看已有连接");
+  });
+
   it("mints one this-machine long-lived operating token, auto-copies the code and shows the QR", async () => {
     const server = makeServer();
     render(<DInviteAccess {...JOINED_PROPS} fetchFn={server.fetchFn} />);

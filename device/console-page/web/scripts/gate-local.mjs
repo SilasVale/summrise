@@ -1735,6 +1735,18 @@ async function runLocalLeg(browser, html, evidenceDir) {
     assertEqual(await page.locator('[data-lf-create-anchor-command-copy]').count(), 1, 'anchor command copy button');
     // The secondary button goes back to the onboarding choices, never sideways into Join group.
     assertEqual(await page.locator('[data-lf-create-back]').innerText(), '返回选择', 'create back label');
+    // Primary and secondary actions sit on one row (X-05): same centre line, secondary to the right.
+    const createBox = await page.locator('[data-lf-create-submit]').boundingBox();
+    const backBox = await page.locator('[data-lf-create-back]').boundingBox();
+    assert(createBox !== null && backBox !== null, 'create actions have layout boxes');
+    assert(
+      Math.abs(createBox.y + createBox.height / 2 - (backBox.y + backBox.height / 2)) <= 4,
+      `create and back actions share one row: ${JSON.stringify({ createBox, backBox })}`
+    );
+    assert(
+      backBox.x >= createBox.x + createBox.width,
+      `back action sits after create action: ${JSON.stringify({ createBox, backBox })}`
+    );
     await page.locator('[data-lf-create-back]').click();
     await waitFor(async () => (await page.locator('[data-lf-group-panel]').count()) === 0, { label: 'create back closes the sheet' });
     await waitFor(() => page.locator('[data-lf-onboarding]').isVisible(), { label: 'onboarding choices after create back' });
@@ -3054,6 +3066,12 @@ async function runDevicesLeg(browser, html, evidenceDir) {
     assertEqual(await page.locator('[data-lf-tokens-card]').count(), 0, 'advanced has no duplicate token/revoke card');
     // Local log is reachable from the advanced machine page (the 查看本机日志 button opens the dialog).
     await waitFor(async () => (await page.locator('[data-lf-recent-card]').count()) === 1, { label: 'recent operations card' });
+    const recentCardText = await page.locator('[data-lf-recent-card]').innerText();
+    assert(recentCardText.includes('历史审批'), `approval rows are labelled historical: ${recentCardText.replace(/\n/g, ' | ').slice(0, 300)}`);
+    assert(
+      recentCardText.includes('当前版本页面没有审批入口') && recentCardText.includes('更早版本或旧式查看器'),
+      'recent operations explains where historical approvals come from'
+    );
     await page.click('[data-lf-recent-logs]');
     await waitFor(async () => (await page.locator('[data-lf-log-dialog]').count()) === 1, { label: 'local log dialog' });
     await page.click('[data-lf-log-close]');

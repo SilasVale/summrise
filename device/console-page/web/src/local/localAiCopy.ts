@@ -448,7 +448,7 @@ export const AI_COPY_ZH = {
   // Named failure codes → one honest sentence with the next action.
   error: {
     timeout: "请求未在时限内回应 · 重试",
-    network: "无法连接设备 · 重试",
+    network: "本机 Summrise 服务暂时没有响应 · 稍后重试",
     approval_unknown: "这个确认已不可用",
     approval_not_pending: "这条确认已被处理",
     approval_expired: "这条确认已过期",
@@ -469,7 +469,7 @@ export const AI_COPY_ZH = {
     call_unknown: "调用已不存在",
     invalid_request: "请求无效",
     not_available: "当前设备版本还不支持此操作",
-    http_error: "操作没有成功 · 重试"
+    http_error: "操作没有成功"
   } as Record<AiErrorCode, string>
 } as const;
 
@@ -881,7 +881,7 @@ const EN_OVERRIDES: Partial<Record<keyof typeof AI_COPY_ZH, unknown>> = {
   } as Record<"allow" | "ask" | "inherit", string>,
   error: {
     timeout: "The request did not answer in time · Retry",
-    network: "Cannot reach the device · Retry",
+    network: "The local Summrise service is not responding · Try again shortly",
     approval_unknown: "This approval is no longer available",
     approval_not_pending: "This approval was already handled",
     approval_expired: "This approval expired",
@@ -902,7 +902,7 @@ const EN_OVERRIDES: Partial<Record<keyof typeof AI_COPY_ZH, unknown>> = {
     call_unknown: "Call no longer exists",
     invalid_request: "Invalid request",
     not_available: "This device version does not support the action yet",
-    http_error: "Action did not succeed · Retry"
+    http_error: "Action did not succeed"
   } as Record<AiErrorCode, string>
 };
 
@@ -935,6 +935,22 @@ export function useAiCopy(): typeof AI_COPY_ZH {
  */
 export function aiErrorSentence(code: AiErrorCode, copy: typeof AI_COPY_ZH = AI_COPY): string {
   return copy.error[code] ?? copy.error.http_error;
+}
+
+/**
+ * A failure sentence plus the real cause when the code is the generic bucket. Closed codes keep
+ * their specific sentence; an http_error / invalid_request adds the server's own reason, HTTP
+ * status and diagnostics code so the operator does not only see "the action did not succeed".
+ */
+export function aiActionFailure(
+  result: { code: AiErrorCode; status: number; reason: string; serverCode?: string | null },
+  copy: typeof AI_COPY_ZH = AI_COPY,
+  locale: Locale = getLocale()
+): string {
+  const sentence = aiErrorSentence(result.code, copy);
+  if (result.code !== "http_error" && result.code !== "invalid_request") return sentence;
+  const sep = locale === "zh" ? "：" : ": ";
+  return `${sentence}${sep}${aiFailureDetail(result, locale)}`;
 }
 
 /**

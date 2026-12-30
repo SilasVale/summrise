@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   AI_COPY,
+  AI_COPY_EN,
+  aiActionFailure,
   aiErrorSentence,
   aiTaskSummaryLine
 } from "./localAiCopy";
@@ -700,11 +702,31 @@ describe("reconnect delay, clocks and copy", () => {
       expect(aiErrorSentence(code).length).toBeGreaterThan(0);
     }
     expect(aiErrorSentence("rate_limited")).toBe("操作过于频繁 · 稍后重试");
+    expect(AI_COPY.error.network).toBe("本机 Summrise 服务暂时没有响应 · 稍后重试");
     expect(AI_COPY.taskState.running).toBe("进行中");
     expect(AI_COPY.callState.waiting).toBe("等待确认");
     expect(AI_COPY.callState.refused).toBe("已拒绝");
     expect(AI_COPY.observeBrowser).toBe("只读观察 · 浏览器会话");
     expect(AI_COPY.observeTerminal(2)).toBe("只读观察 · 终端会话 #2");
+  });
+
+  it("adds the real server reason when an action failure falls through to http_error", () => {
+    const failure = {
+      code: "http_error" as const,
+      status: 500,
+      reason: "the audit log is not writable",
+      serverCode: "audit_unwritable"
+    };
+    expect(aiActionFailure(failure, AI_COPY, "zh")).toBe(
+      "操作没有成功：the audit log is not writable · HTTP 500 · audit_unwritable"
+    );
+    expect(aiActionFailure(failure, AI_COPY_EN, "en")).toBe(
+      "Action did not succeed: the audit log is not writable · HTTP 500 · audit_unwritable"
+    );
+    // A closed code keeps its own concrete next step and does not append the raw bucket detail.
+    expect(aiActionFailure({ code: "rate_limited", status: 429, reason: "slow down" }, AI_COPY, "zh")).toBe(
+      "操作过于频繁 · 稍后重试"
+    );
   });
 
   it("reduces D10 detached/attached events and additive activity fields without changing state", () => {

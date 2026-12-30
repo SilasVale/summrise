@@ -976,6 +976,8 @@ describe("DMachineSystemPage", () => {
     expect(document.querySelectorAll("[data-lf-recent-op]")).toHaveLength(4);
     const recent = byAttr('[data-lf-recent-card="true"]')?.textContent ?? "";
     expect(recent).toContain("你允许了一次 terminal.write");
+    expect(recent).toContain("历史审批 · 非当前页面");
+    expect(recent).toContain("当前版本页面没有审批入口；这里的审批记录来自更早版本或旧式查看器。");
     expect(recent).toContain("你暂停了全部 AI 操作");
     expect(recent).toContain("本机命令完成：npm run build");
     expect(recent).toContain("检查了更新（当前版本 v2.2.7）");

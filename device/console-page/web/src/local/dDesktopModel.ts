@@ -196,10 +196,10 @@ export function desktopTopbarStatus(input: {
   if (failure) {
     const failureText =
       count === 1
-        ? t("1 个任务运行中 · 最近运行失败", "1 task running · recent run failed")
+        ? t("1 个任务运行中 · 有步骤失败", "1 task running · a step failed")
         : en
-          ? `${count} tasks running · recent run failed`
-          : `${count} 个任务运行中 · 最近运行失败`;
+          ? `${count} tasks running · a step failed`
+          : `${count} 个任务运行中 · 有步骤失败`;
     return { tone: "warn", text: failureText };
   }
   if (remote) {

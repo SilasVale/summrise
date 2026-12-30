@@ -81,7 +81,7 @@ import { DOnboarding } from "./DOnboarding";
 import type { DFleetCommonProps } from "./DFleet";
 import { DGroupActivity, DGroupMachines, DGroupOverview } from "./DGroupPages";
 import { D_ROLE, dBannerText } from "./dGroupCopy";
-import { aiErrorSentence, aiFailureDetail, useAiCopy } from "./localAiCopy";
+import { aiActionFailure, aiFailureDetail, useAiCopy } from "./localAiCopy";
 import { useLocale, useTr } from "./locale";
 import { trayStopOrResume } from "./trayCopy";
 import {
@@ -858,10 +858,15 @@ export function LocalApp({
         setDecisionError({ approvalId: approval.approvalId, decision, text, retry: false });
         void loadApprovals(selectedTaskId);
       } else {
-        setDecisionError({ approvalId: approval.approvalId, decision, text: aiErrorSentence(code, C), retry: true });
+        setDecisionError({
+          approvalId: approval.approvalId,
+          decision,
+          text: aiActionFailure(result, C, locale),
+          retry: true
+        });
       }
     },
-    [decidingApprovalId, fetchFn, applyAi, loadApprovals, selectedTaskId]
+    [decidingApprovalId, fetchFn, applyAi, loadApprovals, selectedTaskId, C, locale]
   );
 
   // ── Onboarding / group / address helpers ──────────────────────────────────────────────────
@@ -1211,7 +1216,7 @@ export function LocalApp({
       return;
     }
     setInflightCalls([]);
-    setTakeoverError(aiErrorSentence(result.code, C));
+    setTakeoverError(aiActionFailure(result, C, locale));
     if (
       result.code === "timeout" ||
       result.code === "network" ||
@@ -1225,7 +1230,7 @@ export function LocalApp({
       void loadTasks();
       void loadOperator();
     }
-  }, [taskForPage, fetchFn, applyTaskPatch, setTakeoverBusyBoth, loadTaskDetail, loadTasks, loadOperator]);
+  }, [taskForPage, fetchFn, applyTaskPatch, setTakeoverBusyBoth, loadTaskDetail, loadTasks, loadOperator, C, locale]);
 
   const onTakeover = useCallback(() => {
     setInflightCalls([]);
@@ -1242,14 +1247,14 @@ export function LocalApp({
       if (!mountedRef.current) return;
       if (result.kind !== "ok") {
         setTakeoverBusyBoth(false);
-        setTakeoverError(`${C.cancelCallFailed} · ${aiErrorSentence(result.code, C)}`);
+        setTakeoverError(`${C.cancelCallFailed} · ${aiActionFailure(result, C, locale)}`);
         return;
       }
     }
     setInflightCalls([]);
     setTakeoverBusyBoth(false);
     await attemptTakeover();
-  }, [taskForPage, inflightCalls, fetchFn, setTakeoverBusyBoth, attemptTakeover]);
+  }, [taskForPage, inflightCalls, fetchFn, setTakeoverBusyBoth, attemptTakeover, C, locale]);
 
   const onWaitRetryTakeover = useCallback(() => {
     setInflightCalls([]);
@@ -1272,7 +1277,7 @@ export function LocalApp({
       });
       return;
     }
-    setHandbackError(aiErrorSentence(result.code, C));
+    setHandbackError(aiActionFailure(result, C, locale));
     if (
       result.code === "timeout" ||
       result.code === "network" ||
@@ -1284,7 +1289,7 @@ export function LocalApp({
       void loadTaskDetail(taskForPage.id);
       void loadTasks();
     }
-  }, [handbackBusy, taskForPage, fetchFn, applyTaskPatch, loadTaskDetail, loadTasks]);
+  }, [handbackBusy, taskForPage, fetchFn, applyTaskPatch, loadTaskDetail, loadTasks, C, locale]);
 
   const confirmEnd = useCallback(
     async (outcome: "completed" | "aborted", reason: string) => {
@@ -1300,7 +1305,7 @@ export function LocalApp({
         if (!mountedRef.current) return;
         if (paused.kind !== "ok") {
           setEndBusy(false);
-          setEndError(aiErrorSentence(paused.code, C));
+          setEndError(aiActionFailure(paused, C, locale));
           return;
         }
         applyTaskPatch(taskForPage.id, { paused: true, updatedAtMs: Date.now() });
@@ -1319,10 +1324,10 @@ export function LocalApp({
         setMissionOpen(false);
         return;
       }
-      setEndError(aiErrorSentence(result.code, C));
+      setEndError(aiActionFailure(result, C, locale));
       if (result.code === "calls_in_flight") {
         const names = (result.calls ?? []).map((call) => call.tool || call.trace).filter((name) => name !== "");
-        if (names.length > 0) setEndError(`${aiErrorSentence(result.code, C)}${C.endWaitNames(names.join(locale === "zh" ? "、" : ", "))}`);
+        if (names.length > 0) setEndError(`${aiActionFailure(result, C, locale)}${C.endWaitNames(names.join(locale === "zh" ? "、" : ", "))}`);
         void loadTaskDetail(taskForPage.id);
         void loadOperator();
         return;
@@ -1338,7 +1343,7 @@ export function LocalApp({
         void loadTasks();
       }
     },
-    [endBusy, taskForPage, pausedForTask, applyTaskPatch, fetchFn, loadTaskDetail, loadOperator, loadTasks]
+    [endBusy, taskForPage, pausedForTask, applyTaskPatch, fetchFn, loadTaskDetail, loadOperator, loadTasks, C, locale]
   );
 
   const onCancelCall = useCallback(
@@ -1369,12 +1374,12 @@ export function LocalApp({
         }
         return;
       }
-      setCancelError({ trace, text: aiErrorSentence(result.code, C) });
+      setCancelError({ trace, text: aiActionFailure(result, C, locale) });
       if ((result.code === "timeout" || result.code === "network" || result.code === "call_unknown") && taskForPage !== null) {
         void loadTaskDetail(taskForPage.id);
       }
     },
-    [cancellingTrace, fetchFn, applyAi, taskForPage, loadTaskDetail]
+    [cancellingTrace, fetchFn, applyAi, taskForPage, loadTaskDetail, C, locale]
   );
 
   // ── Window focus, follow/lock, Mission Control and keyboard shortcuts ──────────────────────
@@ -2049,6 +2054,7 @@ export function LocalApp({
       tokenCommand={snapshot?.tokenCommand ?? null}
       thisId={thisId}
       thisName={facts.name}
+      isAdmin={view.isAdmin}
       onChanged={refreshAfterChange}
     />
   );

@@ -40,6 +40,8 @@ export type DInviteAccessProps = {
   tokenCommand: string | null;
   thisId: string;
   thisName: string;
+  /** Whether this computer is a group admin; members cannot mint connection codes. Defaults to admin. */
+  isAdmin?: boolean;
   onChanged?: () => void;
 };
 
@@ -330,7 +332,17 @@ function errorSentence(cause: unknown): string {
 
 export function DInviteAccess(props: DInviteAccessProps) {
   const tr = useTr();
-  const { fetchFn, joined, groupEndpoint, localEndpoint, tokenFile, tokenCommand, thisId, onChanged } = props;
+  const {
+    fetchFn,
+    joined,
+    groupEndpoint,
+    localEndpoint,
+    tokenFile,
+    tokenCommand,
+    thisId,
+    isAdmin = true,
+    onChanged
+  } = props;
   const fallbackFetch = useCallback((input: string, init?: RequestInit) => fetch(input, init), []);
   const callFetch = fetchFn ?? fallbackFetch;
   const alive = useRef(true);
@@ -849,6 +861,15 @@ export function DInviteAccess(props: DInviteAccessProps) {
             </p>
           </div>
         </div>
+
+        {joined && !isAdmin && (
+          <p className="dinv-note" role="status" data-lf-ai-member-note="true">
+            {tr(
+              "这台电脑不是群组管理员：连接码需由管理员在管理员电脑上生成。你仍可查看已有连接，或打开下方「高级选项」手动配置。",
+              "This computer is not a group admin: a connection code must be created by an admin on their computer. You can still view existing connections, or open Advanced below for manual setup."
+            )}
+          </p>
+        )}
 
         {connection === null ? (
           <div className="dinv-connect-row dconn-connect-row">
