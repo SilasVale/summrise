@@ -10,7 +10,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTr } from "./locale";
-import { readLocalSnapshot, type FetchLike } from "../localApi";
+import type { FetchLike } from "../localApi";
+import { requestUpdateCheck } from "./machineAdminApi";
 
 export type UpdateVersion = { version: string; channel: string | null };
 
@@ -93,6 +94,26 @@ function clock(ms: number | null): string | null {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
+type Tr = (zh: string, en: string) => string;
+
+/** One honest sentence for the update state the panel reports (shared by the status line and the
+ * post-check message so both say the same thing). */
+function updateStateLabel(panel: PanelUpdate | null, tr: Tr): string {
+  return panel?.phase === "downloading"
+    ? tr("正在下载…", "Downloading…")
+    : panel?.phase === "verifying"
+      ? tr("正在校验…", "Verifying…")
+      : panel?.phase === "applying"
+        ? tr("正在应用…", "Applying…")
+        : panel?.phase === "failed"
+          ? tr("最近一次更新失败", "The last update failed")
+          : panel?.outcome === "applied" && panel.to !== null
+            ? tr(`已应用到 ${panel.to}`, `Applied ${panel.to}`)
+            : panel?.lastResultAtMs !== null && panel?.lastResultAtMs !== undefined
+              ? tr("已是最新", "Up to date")
+              : tr("尚无更新记录", "No update recorded yet");
+}
+
 export function DUpdateRollback(props: DUpdateRollbackProps) {
   const tr = useTr();
   const callFetch = props.fetchFn ?? ((input: string, init?: RequestInit) => fetch(input, init));
@@ -114,6 +135,7 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
   const [checkMessage, setCheckMessage] = useState<string | null>(null);
   const [checkError, setCheckError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [rollbackOpen, setRollbackOpen] = useState(false);
   const [rollbackState, setRollbackState] = useState<"idle" | "handed_off" | "switching" | "done" | "failed">("idle");
   const [rollbackMessage, setRollbackMessage] = useState<string | null>(null);
   const [rollbackError, setRollbackError] = useState<string | null>(null);
@@ -160,15 +182,17 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
     }
   }, [callFetch]);
 
-  const readPanel = useCallback(async () => {
+  const readPanel = useCallback(async (): Promise<PanelUpdate | null> => {
     try {
       const response = await callFetch("/api/panel", { headers: { accept: "application/json" } });
-      if (!response.ok) return;
+      if (!response.ok) return null;
       const body: unknown = await response.json();
       const parsed = parsePanelUpdate(body);
       if (parsed !== null) setPanelUpdate(parsed);
+      return parsed;
     } catch {
       /* best-effort update status; the version facts above are the truth */
+      return null;
     }
   }, [callFetch]);
 
@@ -181,6 +205,22 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
     void readPanel();
     return () => {
       live = false;
+    };
+  }, [readUpdate, readPanel]);
+
+  // The update state can change while the tab is in the background (a check the operator asked
+  // for, or an update finishing). Re-read on return/focus — event-driven, never on a timer.
+  useEffect(() => {
+    const onReturn = () => {
+      if (document.visibilityState === "hidden") return;
+      void readUpdate();
+      void readPanel();
+    };
+    window.addEventListener("focus", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    return () => {
+      window.removeEventListener("focus", onReturn);
+      document.removeEventListener("visibilitychange", onReturn);
     };
   }, [readUpdate, readPanel]);
 
@@ -287,34 +327,102 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
     setCheckBusy(true);
     setCheckMessage(null);
     setCheckError(null);
-    try {
-      const response = await callFetch("/api/panel/update", {
-        method: "POST",
-        headers: { accept: "application/json", "content-type": "application/json" },
-        body: "{}"
+    // Baseline before the request: a new check is proven by the device recording a newer
+    // lastCheck (or an outcome/phase change). The request only drops a file the scheduler reads
+    // within one poll, so the page waits for that record instead of reading once and guessing.
+    const baseline = (await readPanel()) ?? panelUpdate;
+    const beforeCheckAt = baseline?.lastCheckAtMs ?? null;
+    const beforeResultAt = baseline?.lastResultAtMs ?? null;
+    const beforeOutcome = baseline?.outcome ?? null;
+    const beforePhase = baseline?.phase ?? null;
+    const request = await requestUpdateCheck(callFetch);
+    if (!alive.current) return;
+    if (!request.ok) {
+      setCheckBusy(false);
+      const detail = request.detail !== null && request.detail !== "" ? request.detail : request.error;
+      if (request.unconfigured) {
+        const statusPart = request.status !== null ? `（HTTP ${request.status}）` : "";
+        setCheckError(
+          tr(
+            `这台电脑没有配置更新源${statusPart}，无法检查更新。${detail !== null && detail !== "" ? `（${detail}）` : ""}请让管理员在更新设置里配置更新源。`,
+            `No update source is configured on this computer${request.status !== null ? ` (HTTP ${request.status})` : ""}, so it cannot check for updates.${detail !== null && detail !== "" ? ` (${detail})` : ""} Ask an admin to configure the update source.`
+          )
+        );
+      } else if (request.status === null) {
+        setCheckError(
+          tr(
+            `检查更新请求失败：本机服务没有响应${detail !== null && detail !== "" ? `（${detail}）` : ""}。`,
+            `Could not request an update check: the local service did not answer${detail !== null && detail !== "" ? ` (${detail})` : ""}.`
+          )
+        );
+      } else {
+        setCheckError(
+          tr(
+            `检查更新请求失败（HTTP ${request.status}）：${detail !== null && detail !== "" ? detail : "服务没有说明原因"}。`,
+            `Could not request an update check (HTTP ${request.status}): ${detail !== null && detail !== "" ? detail : "the service gave no reason"}.`
+          )
+        );
+      }
+      return;
+    }
+    setCheckMessage(tr("正在检查更新…", "Checking for updates…"));
+    const attempts = Math.max(1, pollCount);
+    let observed = false;
+    let checkRecorded = false;
+    let lastPanel: PanelUpdate | null = null;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      if (!alive.current) return;
+      await new Promise<void>((resolve) => {
+        timerRef.current = window.setTimeout(resolve, pollMs);
       });
       if (!alive.current) return;
-      if (!response.ok) {
-        setCheckBusy(false);
-        setCheckError(tr(`检查更新请求失败（HTTP ${response.status}）。`, `Could not request an update check (HTTP ${response.status}).`));
-        return;
+      const next = await readPanel();
+      if (!alive.current) return;
+      if (next === null) continue;
+      lastPanel = next;
+      const checkAdvanced =
+        next.lastCheckAtMs !== null && (beforeCheckAt === null || next.lastCheckAtMs > beforeCheckAt);
+      const resultAdvanced =
+        next.lastResultAtMs !== null && (beforeResultAt === null || next.lastResultAtMs > beforeResultAt);
+      const outcomeChanged = next.outcome !== beforeOutcome;
+      const phaseChanged = next.phase !== beforePhase;
+      if (checkAdvanced) checkRecorded = true;
+      if (checkAdvanced || resultAdvanced || outcomeChanged || phaseChanged) {
+        observed = true;
+        break;
       }
-      const snapshot = await readLocalSnapshot(callFetch);
-      await readPanel();
+    }
+    if (!alive.current) return;
+    if (observed) {
+      await readUpdate();
       if (!alive.current) return;
-      setCheckBusy(false);
+    }
+    setCheckBusy(false);
+    const panel = lastPanel ?? (await readPanel());
+    if (!alive.current) return;
+    const at = clock(panel?.lastCheckAtMs ?? null);
+    if (observed && checkRecorded) {
       setCheckMessage(
-        snapshot?.version !== null && snapshot?.version !== undefined
-          ? tr(
-              `已请求检查更新（当前页面版本 ${snapshot.version}）；结果会显示在更新状态里。`,
-              `Update check requested (page version ${snapshot.version}); the result appears in the update status.`
-            )
-          : tr("已请求检查更新；结果会显示在更新状态里。", "Update check requested; the result appears in the update status.")
+        tr(
+          `本机已开始检查${at !== null ? `（${at}）` : ""}；当前更新状态：${updateStateLabel(panel, tr)}。如果发现新版本，更新状态会随结果变化。`,
+          `The device started a check${at !== null ? ` (${at})` : ""}; current update status: ${updateStateLabel(panel, tr)}. The status changes as the result arrives.`
+        )
       );
-    } catch {
-      if (!alive.current) return;
-      setCheckBusy(false);
-      setCheckError(tr("检查更新请求失败：本机服务没有响应。", "Could not request an update check: the local service did not answer."));
+    } else if (observed) {
+      setCheckMessage(
+        tr(
+          `更新状态已更新：${updateStateLabel(panel, tr)}。`,
+          `Update status changed: ${updateStateLabel(panel, tr)}.`
+        )
+      );
+    } else {
+      const waitedS = Math.max(1, Math.round((pollMs * attempts) / 1000));
+      setCheckMessage(
+        tr(
+          `已请求检查，但 ${waitedS} 秒内本机没有记录新的检查。可能刚检查过、正在更新，或本机服务正忙；稍后再点一次「检查更新」。`,
+          `A check was requested but the device recorded no new check within ${waitedS}s. It may have just checked, be updating, or be busy; try Check for updates again shortly.`
+        )
+      );
     }
   };
 
@@ -406,20 +514,11 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
       : null;
   const checkClock = clock(panelUpdate?.lastCheckAtMs ?? null);
   const resultClock = clock(panelUpdate?.lastResultAtMs ?? null);
-  const updateStateText =
-    panelUpdate?.phase === "downloading"
-      ? tr("正在下载…", "Downloading…")
-      : panelUpdate?.phase === "verifying"
-        ? tr("正在校验…", "Verifying…")
-        : panelUpdate?.phase === "applying"
-          ? tr("正在应用…", "Applying…")
-          : panelUpdate?.phase === "failed"
-            ? tr("最近一次更新失败", "The last update failed")
-            : panelUpdate?.outcome === "applied" && panelUpdate.to !== null
-              ? tr(`已应用到 ${panelUpdate.to}`, `Applied ${panelUpdate.to}`)
-              : panelUpdate?.lastResultAtMs !== null && panelUpdate?.lastResultAtMs !== undefined
-                ? tr("已是最新", "Up to date")
-                : tr("尚无更新记录", "No update recorded yet");
+  const updateStateText = updateStateLabel(panelUpdate, tr);
+  // A confirmation panel never outlives the state that makes restoring possible.
+  useEffect(() => {
+    if (!restorable) setRollbackOpen(false);
+  }, [restorable]);
 
   return (
     <div className="dup" data-lf-update="true">
@@ -463,7 +562,10 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
           </span>
         </div>
         <p className="dinv-note">
-          {tr("检查更新通常需要几秒；更新失败会自动回到上一版。", "An update check usually takes a few seconds; a failed update returns to the previous version automatically.")}
+          {tr(
+            "检查更新通常需要几秒。如果新版本连续两次启动失败，启动器会自动切回上一版；也可以随时手动恢复到上一版。",
+            "An update check usually takes a few seconds. If a new version fails to start twice in a row, the launcher switches back to the previous version automatically; you can also restore it manually at any time."
+          )}
         </p>
         <div className="dup-actions">
           <button type="button" className="dh-btn" data-lf-update-check="true" disabled={checkBusy} onClick={() => void checkUpdates()}>
@@ -507,11 +609,14 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
           <div className="dup-actions">
             <button
               type="button"
-              className="dh-btn ink"
+              className="dh-btn"
               data-lf-update-rollback="true"
               disabled={busy}
               title={previousVersion !== null ? tr(`恢复到 ${previousVersion}`, `Restore ${previousVersion}`) : undefined}
-              onClick={() => void rollback()}
+              onClick={() => {
+                setRollbackError(null);
+                setRollbackOpen(true);
+              }}
             >
               {busy ? tr("正在请求恢复…", "Requesting restore…") : tr("恢复到上一版", "Restore previous version")}
             </button>
@@ -519,6 +624,40 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
               {rollbackMessage}
             </span>
           </div>
+          {rollbackOpen && !busy && (
+            <div className="d-machine-confirm" role="status" aria-live="polite" data-lf-update-rollback-panel="true">
+              <p className="d-machine-warn" data-lf-update-rollback-warning="true">
+                {tr(
+                  `将把 Summrise 从 ${current?.version ?? "当前版本"} 恢复到 ${rollbackLabel}。恢复会重启桌面应用，并中断这台电脑上的终端、浏览器页面和进行中的 AI 任务；工作区、令牌、群组数据与任务记录保留，AI 任务不会自动重跑。`,
+                  `This restores Summrise from ${current?.version ?? "the current version"} to ${rollbackLabel}. Restoring restarts the desktop app and interrupts terminals, browser pages and in-progress AI tasks on this computer; the workspace, tokens, group data and task records are kept, and AI tasks do not re-run.`
+                )}
+              </p>
+              <div className="d-machine-actions">
+                <button
+                  type="button"
+                  className="dh-btn dconn-danger"
+                  data-lf-update-rollback-confirm="true"
+                  disabled={busy}
+                  onClick={() => {
+                    setRollbackOpen(false);
+                    void rollback();
+                  }}
+                >
+                  {tr(`确认恢复到 ${rollbackLabel}`, `Restore ${rollbackLabel}`)}
+                </button>
+                <button
+                  type="button"
+                  className="dh-btn"
+                  data-lf-update-rollback-cancel="true"
+                  disabled={busy}
+                  autoFocus
+                  onClick={() => setRollbackOpen(false)}
+                >
+                  {tr("取消", "Cancel")}
+                </button>
+              </div>
+            </div>
+          )}
           {rollbackError !== null && (
             <p className="dinv-error" role="alert" data-lf-update-error="true">
               {rollbackError}

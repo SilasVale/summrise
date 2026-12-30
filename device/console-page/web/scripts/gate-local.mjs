@@ -233,6 +233,7 @@ function createState({ joined, role = 'admin', scenario = joined ? 'multi' : 'em
     memorySeq: 2,
     panelCheckAt: t - 120_000,
     panelCheckTrigger: 'schedule',
+    pendingPanelCheckAt: null,
     updateRequests: 0,
     memoryCalls: [],
     pluginCalls: [],
@@ -863,11 +864,25 @@ function handle(state, req, res) {
     if (!state.joined) return reply(200, { joined: false, removed: false, left: false, this_device_id: DEVICE_ID, role: 'member', anchor: { configured: false }, legacy: { host_config_present: false, host_authority: 'retired' }, mcp: { local: `${base}/mcp`, group: `${base}/mcp/all` } });
     return reply(200, JSON.parse(baseGroupStatus(state, base, state.role)));
   }
-  if (method === 'GET' && pathname === '/api/panel') return reply(200, panelDoc(state, base));
+  if (method === 'GET' && pathname === '/api/panel') {
+    // The scheduler consumes a manual request within one poll (here 250 ms) and records the
+    // check then — never synchronously in the POST handler.
+    if (state.pendingPanelCheckAt !== null && state.pendingPanelCheckAt !== undefined && state.now() >= state.pendingPanelCheckAt) {
+      state.pendingPanelCheckAt = null;
+      state.panelCheckAt = state.now();
+      state.panelCheckTrigger = 'schedule';
+    }
+    return reply(200, panelDoc(state, base));
+  }
   if (method === 'POST' && pathname === '/api/panel/update') {
+    // Axum `Form` only accepts urlencoded bodies: a JSON POST is refused with 415 before the
+    // handler. Keeping that here stops the gate from hiding a wrong client again.
+    const contentType = String(req.headers['content-type'] ?? '');
+    if (!/^application\/x-www-form-urlencoded/i.test(contentType)) {
+      return reply(415, { error: 'unsupported_media_type', message: 'POST /api/panel/update expects application/x-www-form-urlencoded' });
+    }
     state.updateRequests += 1;
-    state.panelCheckAt = state.now();
-    state.panelCheckTrigger = 'schedule';
+    state.pendingPanelCheckAt = state.now() + 250;
     return reply(303, '', { location: '/' });
   }
   if (method === 'GET' && pathname === '/api/group/fleet') return reply(200, groupFleetDoc(state));
@@ -2619,6 +2634,21 @@ async function runUpdateLeg(browser, html, evidenceDir) {
       await shot(page, evidenceDir, 'settings-update.png');
 
       await button.click();
+      // Restoring is destructive: the first click only opens the warning; nothing is posted yet,
+      // focus defaults to Cancel, and the confirm button is the reserved warning fill.
+      assertEqual(await page.locator('[data-lf-update-rollback-panel]').count(), 1, 'rollback asks before switching');
+      assertEqual(await page.locator('[data-lf-update-rollback-confirm]').count(), 1, 'rollback confirm shown');
+      const rollbackWarning = await page.locator('[data-lf-update-rollback-warning]').innerText();
+      for (const needle of ['2.2.7', '重启桌面应用', '中断', 'AI 任务不会自动重跑']) assert(rollbackWarning.includes(needle), `rollback warning ${needle}: ${rollbackWarning}`);
+      assertEqual(state.rollbackPosts ?? 0, 0, 'no rollback POST before confirmation');
+      assertEqual(
+        await page.evaluate(() => document.activeElement?.getAttribute('data-lf-update-rollback-cancel')),
+        'true',
+        'rollback defaults focus to Cancel'
+      );
+      await settle(page);
+      await shot(page, evidenceDir, 'settings-update-rollback-confirm.png');
+      await page.click('[data-lf-update-rollback-confirm]');
       assertEqual(await button.isDisabled(), true, 'rollback disabled while handing off');
       // The dropped response is treated as "switching", never as a failed rollback; the page re-checks.
       await waitFor(async () => (await page.locator('[data-lf-update-current]').innerText()) === '2.2.7', { label: 're-checked new version', timeoutMs: 15000 });
@@ -2639,7 +2669,14 @@ async function runUpdateLeg(browser, html, evidenceDir) {
       // 检查更新 requests POST /api/panel/update and re-reads the panel state.
       await page.click('[data-lf-update-check]');
       await waitFor(async () => state.updateRequests >= 1, { label: 'update check requested' });
-      await waitFor(async () => (await page.locator('[data-lf-update-check-message]').count()) === 1, { label: 'check message' });
+      // The request is form-encoded (the fixture refuses JSON with 415) and the page waits for the
+      // scheduler to record the check instead of claiming a result straight after the POST.
+      await waitFor(
+        async () => (await page.locator('[data-lf-update-check-message]').innerText().catch(() => '')).includes('本机已开始检查'),
+        { label: 'check recorded message', timeoutMs: 15000 }
+      );
+      assert((await page.locator('[data-lf-update-check-message]').innerText()).includes('当前更新状态'), 'check message names the current status');
+      assertEqual(state.updateRequests, 1, 'one manual check request');
       await assertNoHumanControls(page, state, 'update');
       assertEqual(external.length, 0, 'no external requests');
       evidence.rollback = { done: message, pagePosts: rollbackFetches, serverHits: state.rollbackPosts, transport: 'dropped connection; Chromium retries ride the same fetch' };
@@ -2671,7 +2708,7 @@ async function runUpdateLeg(browser, html, evidenceDir) {
       await fixture.close();
     }
   }
-  evidence.shots = ['settings-update.png', 'settings-update-switched.png', 'settings-update-no-previous.png'];
+  evidence.shots = ['settings-update.png', 'settings-update-rollback-confirm.png', 'settings-update-switched.png', 'settings-update-no-previous.png'];
   return evidence;
 }
 
