@@ -565,7 +565,7 @@ describe("the one-task workbench shell", () => {
     expect(document.querySelector("[data-lf-rail] [aria-current='page']")?.getAttribute("data-lf-rail-btn")).toBe("settings");
     const accessText = document.querySelector("[data-lf-settings-panel='access']")?.textContent ?? "";
     expect(accessText).toContain("连接 AI");
-    expect(accessText).toContain("已连接的 AI");
+    expect(accessText).toContain("AI 连接");
     expect(accessText).toContain("手动配置 MCP");
     expect(accessText).toContain("此版本没有逐次审批入口");
     expect(accessText).not.toMatch(/允许一次|拒绝/);

@@ -146,7 +146,7 @@ states, layout, access, update, devices, en).
 ## 4. Connect a client
 
 The page's **设置 → AI 接入** tab is the one place to connect an AI. Its first level is one
-zero-input **连接 AI** action (one connection code + QR), one merged **已连接的 AI** list with
+zero-input **连接 AI** action (one connection code + QR), one merged **AI 连接** list with
 **断开**, and a closed **高级选项** holding the 30-minute read-only connection, the manual MCP
 facts and the approval/emergency-stop reference. The full client contract is
 [`CONNECT-MCP.md`](CONNECT-MCP.md).
@@ -187,7 +187,7 @@ facts and the approval/emergency-stop reference. The full client contract is
 4. **Tokens.** Local `/mcp` uses the install-token file. Fleet tokens are minted and revoked in
    **设置 → AI 接入** (or the group panel) by a group admin: in a joined group the default
    **连接 AI** mints one long-lived, this-machine-only, operating token, **高级选项 → 临时只读连接**
-   mints a 30-minute this-machine read-only token, and **已连接的 AI → 断开** revokes a connection
+   mints a 30-minute this-machine read-only token, and **AI 连接 → 断开** revokes a connection
    (or rotates the local install token). Existing multi-machine fleet tokens still carry an
    explicit non-empty machine list, a tool set, destructive consent and optional expiry; the
    value is shown once (connection code) and stored only as a hash. `last_used` is not tracked
@@ -309,7 +309,7 @@ with the console crate; the page path and the device's own tests are the current
 ## 7. Revoke the token
 
 The local `/mcp` credential is the install-token file `<data>\token`; it is this machine's AI
-credential and is read at device startup. **设置 → AI 接入 → 已连接的 AI** can disconnect the
+credential and is read at device startup. **设置 → AI 接入 → AI 连接** can disconnect the
 **本机 AI** row by rotating the install token (`POST /api/local/install-token/rotate` overwrites
 the file in place and updates the running device): every local `/mcp` client using the old token
 is refused on its next request, and a fresh **连接 AI** is needed to obtain the new value. Group

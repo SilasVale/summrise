@@ -1797,7 +1797,8 @@ async function runLocalLeg(browser, html, evidenceDir) {
     // list; the install row appears only after the connect flow hands out a code. This is the
     // real backend shape (no contradictory "connected" install row before any /mcp session).
     const accessText = await page.locator('[data-lf-settings-panel="access"]').innerText();
-    for (const needle of ['连接 AI', '已连接的 AI', '高级选项']) assert(accessText.includes(needle), `access copy ${needle}`);
+    for (const needle of ['连接 AI', 'AI 连接', '高级选项']) assert(accessText.includes(needle), `access copy ${needle}`);
+    assert(accessText.includes('「本机 AI」是这台电脑自带的凭证'), 'AI list explains the built-in credential vs generated connections');
     assert(!accessText.includes('本机 AI 已连接'), 'no connected install row before a client connects');
     assert(!/允许一次|拒绝/.test(accessText), 'no approval controls on the access page');
     assertEqual(await page.locator('[data-lf-access-section="policy"], [data-lf-policy]').count(), 0, 'no approval policy UI on the product path');
@@ -3026,14 +3027,9 @@ async function runDevicesLeg(browser, html, evidenceDir) {
     await waitFor(async () => (await page.locator('[data-lf-processes-card]').count()) === 1, { label: 'processes card' });
     const advText = await page.locator('[data-lf-advanced="true"]').innerText();
     for (const needle of ['工具目录', '已安装插件', '长期记忆', '后台进程']) assert(advText.includes(needle), `advanced copy ${needle}`);
-    // Token list (advanced) + revoke reuses the hostless token APIs.
-    await waitFor(async () => (await page.locator('[data-lf-tokens-card]').count()) === 1, { label: 'advanced tokens card' });
-    await waitFor(async () => (await page.locator('[data-lf-token-row="tok1"]').count()) === 1, { label: 'advanced token row' });
-    assertEqual(await page.locator('[data-lf-tokens-local-file]').innerText(), '/tmp/gate/token', 'local token file');
-    assertEqual(await page.locator('[data-lf-tokens-local-command]').innerText(), 'cat /tmp/gate/token', 'local token command');
-    await page.click('[data-lf-tokens-revoke="tok1"]');
-    await waitFor(async () => state.requests.some((r) => r.method === 'DELETE' && r.path === '/api/group/tokens/tok1'), { label: 'advanced revoke DELETE' });
-    await waitFor(async () => (await page.locator('[data-lf-token-row="tok1"]').count()) === 0, { label: 'advanced token revoked' });
+    // Connections and tokens have one home in AI 接入; Advanced keeps no second revoke path.
+    assert(advText.includes('连接与令牌在「AI 接入」管理'), 'advanced points connections/tokens to AI access');
+    assertEqual(await page.locator('[data-lf-tokens-card]').count(), 0, 'advanced has no duplicate token/revoke card');
     // Local log is reachable from the advanced machine page (the 查看本机日志 button opens the dialog).
     await waitFor(async () => (await page.locator('[data-lf-recent-card]').count()) === 1, { label: 'recent operations card' });
     await page.click('[data-lf-recent-logs]');
@@ -3091,7 +3087,7 @@ async function runEnLeg(browser, html, evidenceDir) {
     assertEqual(tabs.join(','), 'AI access,Update,Devices & groups,Advanced', 'EN settings tabs');
     await waitFor(async () => (await page.locator('[data-lf-invite-access]').count()) === 1, { label: 'EN access panel' });
     const accessText = await page.locator('[data-lf-settings-panel="access"]').innerText();
-    for (const needle of ['Connect AI', 'Connected AI', 'Advanced']) assert(accessText.includes(needle), `EN access ${needle}`);
+    for (const needle of ['Connect AI', 'AI connections', 'Advanced']) assert(accessText.includes(needle), `EN access ${needle}`);
     await page.click('[data-lf-ai-advanced] > summary');
     await waitFor(async () => page.locator('[data-lf-ai-advanced]').evaluate((el) => el.open), { label: 'EN advanced opens' });
     const advancedText = await page.locator('[data-lf-ai-advanced]').innerText();

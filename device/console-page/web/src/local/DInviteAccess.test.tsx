@@ -259,6 +259,10 @@ describe("one-button AI access — first level", () => {
     expect(advanced.textContent ?? "").toContain("手动配置 MCP");
     expect(document.querySelector("[data-lf-ai-approval-note]")?.textContent ?? "").toContain("Stop AI Work");
     expect(document.querySelector("[data-lf-ai-connect-result]")).toBeNull();
+    expect(document.querySelector("[data-lf-ai-list]")?.textContent ?? "").toContain("AI 连接");
+    const listNote = document.querySelector("[data-lf-ai-list-note]")?.textContent ?? "";
+    expect(listNote).toContain("本机 AI");
+    expect(listNote).toContain("AI 1");
   });
 
   it("mints one this-machine long-lived operating token, auto-copies the code and shows the QR", async () => {

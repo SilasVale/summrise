@@ -116,7 +116,6 @@ import { DMachineSystemPage, DMachineToolsPage } from "./DMachinePages";
 import { DShell } from "./DShell";
 import { DHome } from "./DHome";
 import { DSettings } from "./DSettings";
-import { DSettingsTokens } from "./DSettingsTokens";
 import { DInviteAccess } from "./DInviteAccess";
 import { DUpdateRollback } from "./DUpdateRollback";
 import { DDesktopOps } from "./DDesktopOps";
@@ -2074,19 +2073,10 @@ export function LocalApp({
     <div className="d-stack d-advanced" data-lf-advanced="true">
       <p className="dinv-note" data-lf-advanced-note="true">
         {tr(
-          "工具目录、插件、长期记忆、后台进程、令牌、最近操作与日志都在这里；这些不再是首页的一部分。",
-          "Tool catalogue, plugins, long-term memory, background processes, tokens, recent operations and logs live here; they are no longer part of the home page."
+          "工具目录、插件、长期记忆、后台进程、最近操作与日志都在这里；连接与令牌在「AI 接入」管理。这些不再是首页的一部分。",
+          "Tool catalogue, plugins, long-term memory, background processes, recent operations and logs live here; connections and tokens are managed under AI access. They are no longer part of the home page."
         )}
       </p>
-      <DSettingsTokens
-        joined={hasGroup}
-        thisId={thisId}
-        fetchFn={fetchFn}
-        tokenFile={snapshot?.tokenFile ?? null}
-        tokenCommand={snapshot?.tokenCommand ?? null}
-        onOpenAccess={() => goSettings("access")}
-        onChanged={refreshAfterChange}
-      />
       <DMachineToolsPage {...machinePageCommon} />
       <DMachineSystemPage
         {...machinePageCommon}

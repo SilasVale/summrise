@@ -731,7 +731,7 @@ token, epoch and scope directly. The same two identity headers apply to `/mcp/al
 **连接 AI** in a joined group mints one long-lived, this-machine-only, operating token
 (`allow_destructive: true`, no expiry); **高级选项 → 临时只读连接** mints one this-machine,
 core-tools, `allow_destructive: false` token with a 30-minute TTL. The page lists and
-revokes/rotates both the fleet connections and the local install credential in **已连接的 AI**.
+revokes/rotates both the fleet connections and the local install credential in **AI 连接**.
 The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.21;
 the hostless cutover was executed on 2026-12-20 and the 2026-12-20 acceptance is signed **accepted
 canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).

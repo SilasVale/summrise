@@ -5,7 +5,7 @@
  *  - `连接 AI` mints a this-machine, long-lived, operating fleet token when joined (or copies the
  *    local install-token connection when standalone), auto-copies one connection code and shows
  *    the same connection as a QR code;
- *  - `已连接的 AI` merges `/api/local/clients` with this device's active fleet tokens, names the
+ *  - `AI 连接` merges `/api/local/clients` with this device's active fleet tokens, names the
  *    client in plain language, and disconnects it: fleet rows revoke the token, the `本机 AI`
  *    install row rotates the local install token (`POST /api/local/install-token/rotate`).
  *
@@ -167,7 +167,7 @@ export type BuildRowsInput = {
 };
 
 /**
- * Merge verified client rows with active fleet tokens into the one `已连接的 AI` list.
+ * Merge verified client rows with active fleet tokens into the one `AI 连接` list.
  *
  * Fleet tokens are the page-created connections: they appear while active even before the AI has
  * called. The install credential is the device credential; it appears only when a local client is
@@ -912,12 +912,21 @@ export function DInviteAccess(props: DInviteAccessProps) {
       <section className="dinv-card dconn-list" data-lf-ai-list="true" aria-labelledby="dconn-list-title">
         <div className="dinv-card-head">
           <div>
-            <h2 id="dconn-list-title">{tr("已连接的 AI", "Connected AI")}</h2>
+            <h2 id="dconn-list-title">{tr("AI 连接", "AI connections")}</h2>
             <p className="dinv-sub">
-              {tr("这些 AI 可以连接这台电脑；不使用时点「断开」。", "These AIs can connect to this computer; use Disconnect when you are done.")}
+              {tr(
+                "可以连接这台电脑的 AI。等待连接表示连接码已生成、客户端还没有连上；不使用时点「断开」。",
+                "AIs that can connect to this computer. Waiting means the code was generated and the client has not connected yet; use Disconnect when you are done."
+              )}
             </p>
           </div>
         </div>
+        <p className="dinv-note dconn-list-note" data-lf-ai-list-note="true">
+          {tr(
+            "「本机 AI」是这台电脑自带的凭证；AI 1、AI 2 是点「连接 AI」后新生成的、仅限这台电脑的连接。",
+            "The built-in AI row is this computer's own credential; AI 1, AI 2 are connections created by Connect AI for this computer only."
+          )}
+        </p>
 
         {listUnavailable ? (
           <p className="dinv-error dconn-list-error" role="status" data-lf-ai-list-error="true">

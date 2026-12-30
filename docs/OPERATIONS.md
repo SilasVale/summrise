@@ -295,7 +295,7 @@ curl -sS -X POST http://127.0.0.1:7737/api/local/operator/tasks/clear-tests \
 ```
 
 **Token revocation.** Fleet tokens are minted/revoked by a group admin in **设置 → AI 接入 →
-已连接的 AI → 断开** (or the group panel); the next call with a revoked token gets `401` from the
+AI 连接 → 断开** (or the group panel); the next call with a revoked token gets `401` from the
 target. The local **本机 AI** row's 断开 rotates the install token
 (`POST /api/local/install-token/rotate`), refusing all local `/mcp` clients on their next request.
 A policy change or epoch bump revokes existing fleet tokens; reissue them. Release-lane probe
