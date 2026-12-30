@@ -29,12 +29,26 @@ const TONE_WORDS: Record<string, readonly [zh: string, en: string]> = {
   committed: ["已提交", "committed"],
   aborted: ["已中止", "aborted"],
   refused: ["已拒绝", "refused"],
-  session: ["会话", "session"]
+  session: ["终端", "terminal"]
 };
 
 function toneWord(tone: string, tr: (zh: string, en: string) => string): string {
   const pair = TONE_WORDS[tone];
   return pair ? tr(pair[0], pair[1]) : tone;
+}
+
+/** The actor chip in the page's language; token labels are device data and stay verbatim. */
+function actorLabel(row: SpineRow, tr: (zh: string, en: string) => string): string {
+  switch (row.actor.kind) {
+    case "you":
+      return tr("你", "You");
+    case "session":
+      return tr("终端", "Terminal");
+    case "unknown":
+      return tr("未记录", "Not recorded");
+    case "client":
+      return row.actor.label === "Client" ? tr("AI 客户端", "AI client") : row.actor.label;
+  }
 }
 
 /** One call row: the console's own card, unchanged, plus the neutral shape an unknown row takes. */
@@ -54,7 +68,7 @@ function RowCard({
     <li className={"activity-card tone-" + tone}>
       <div className="activity-card-meta">
         <span className={"chip activity-actor actor-" + row.actor.kind} title={row.actor.title}>
-          {row.actor.label}
+          {actorLabel(row, t)}
         </span>
         <Clock ts={row.atMs} />
         {neutral ? (
@@ -297,7 +311,7 @@ export function ActivityRail({
         : null;
 
   return (
-    <aside className="activity-rail" aria-label={t("会话活动", "Session activity")}>
+    <aside className="activity-rail" aria-label={t("终端活动", "Terminal activity")}>
       <header className="activity-rail-head">
         <h2>{t("活动", "Activity")}</h2>
         <span className={"activity-rail-state-badge is-" + state}>
@@ -361,7 +375,7 @@ export function ActivityRail({
                           : t("已设置目标", "goal set")}
                       </span>
                       <span className="activity-divider-text">
-                        {divider.goal?.text ?? t("此会话没有目标", "the session has no goal")}
+                        {divider.goal?.text ?? t("此终端没有目标", "the terminal has no goal")}
                       </span>
                       <span className="activity-divider-by">
                         {t("由", "by")}{" "}
@@ -393,8 +407,8 @@ export function ActivityRail({
           ) : state === "live" ? (
             <p className="hint activity-rail-empty">
               {t(
-                "本页打开后，此会话尚未记录到活动。",
-                "No activity recorded for this session since this page opened."
+                "本页打开后，此终端尚未记录到活动。",
+                "No activity recorded for this terminal since this page opened."
               )}
             </p>
           ) : null}
@@ -411,8 +425,8 @@ export function ActivityRail({
         {withheld > 0 && (
           <p className="hint">
             {t(
-              `这台电脑上有 ${withheld} 个调用未显示，因为它们没有指明会话。正在运行但未指明会话的调用也会计入；从审计文件读回的快照行不带会话或证据。`,
-              `${withheld} ${withheld === 1 ? "call" : "calls"} on this machine ${withheld === 1 ? "is" : "are"} withheld because ${withheld === 1 ? "it names" : "they name"} no session. Running calls that name no session are counted too; snapshot rows read back from the audit file carry no session or evidence.`
+              `这台电脑上有 ${withheld} 个调用未显示，因为它们没有指明终端。正在运行但未指明终端的调用也会计入；从审计文件读回的快照行不带终端或证据。`,
+              `${withheld} ${withheld === 1 ? "call" : "calls"} on this machine ${withheld === 1 ? "is" : "are"} withheld because ${withheld === 1 ? "it names" : "they name"} no terminal. Running calls that name no terminal are counted too; snapshot rows read back from the audit file carry no terminal or evidence.`
             )}
           </p>
         )}
@@ -433,8 +447,8 @@ export function ActivityRail({
           </summary>
           <p className="hint">
             {t(
-              `此栏读取控制台的实时 ${LIVE_LIMIT} 行全机窗口。它不保留单会话历史；早于窗口的调用就是缺失，不会被重建，丢弃的行也绝不会被编造。`,
-              `This rail reads the console's live ${LIVE_LIMIT}-line machine-wide window. It keeps no per-session history; a call older than the window is absent, not reconstructed, and a dropped line is never invented.`
+              `此栏读取控制台的实时 ${LIVE_LIMIT} 行全机窗口。它不保留单个终端的历史；早于窗口的调用就是缺失，不会被重建，丢弃的行也绝不会被编造。`,
+              `This rail reads the console's live ${LIVE_LIMIT}-line machine-wide window. It keeps no per-terminal history; a call older than the window is absent, not reconstructed, and a dropped line is never invented.`
             )}
           </p>
           <p className="hint">

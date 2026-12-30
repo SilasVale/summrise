@@ -155,7 +155,7 @@ type StatusLine = { text: string; detail?: string; tone?: "error" };
 /** The engine-specific env var is kept in the sentence because it is what the operator must set. */
 function shellMissingSentence(): string {
   return tr(
-    "无法打开 shell：这台机器未配置终端 shell。请在机器上设置 SUMMRISE_TERMINAL_SHELL（例如 C:\\Windows\\System32\\cmd.exe 或 powershell.exe），然后重试。",
+    "无法打开终端：这台机器未配置终端程序。请在机器上设置 SUMMRISE_TERMINAL_SHELL（例如 C:\\Windows\\System32\\cmd.exe 或 powershell.exe），然后重试。",
     TERMINAL_SHELL_MISSING_SENTENCE
   );
 }
@@ -366,8 +366,8 @@ function SessionScreen({ grant, session, visible }: { grant: Grant; session: str
       if (rows === null) {
         setFailure({
           text: t(
-            "无法读取会话画面：机器返回的内容无法识别。请重新读取。",
-            "The session's screen could not be read: the machine's answer could not be read. Read again."
+            "无法读取终端画面：机器返回的内容无法识别。请重新读取。",
+            "The terminal's screen could not be read: the machine's answer could not be read. Read again."
           ),
           detail: null
         });
@@ -385,12 +385,12 @@ function SessionScreen({ grant, session, visible }: { grant: Grant; session: str
           refusal ??
           (refused
             ? t(
-                "无法读取会话画面：机器拒绝了读取。请重新读取；如果会话已结束，请关闭这个标签页。",
-                "The session's screen could not be read: the machine refused the read. Read again; if the session has ended, close this tab."
+                "无法读取终端画面：机器拒绝了读取。请重新读取；如果终端已结束，请关闭这个标签页。",
+                "The terminal's screen could not be read: the machine refused the read. Read again; if the terminal has ended, close this tab."
               )
             : t(
-                "无法读取会话画面：没有收到机器的回答。请重新读取；如果机器离线，恢复后再试。",
-                "The session's screen could not be read: no answer arrived from the machine. Read again; if the machine is offline, try once it is back."
+                "无法读取终端画面：没有收到机器的回答。请重新读取；如果机器离线，恢复后再试。",
+                "The terminal's screen could not be read: no answer arrived from the machine. Read again; if the machine is offline, try once it is back."
               )),
         detail: answered && cause instanceof Error && cause.message.trim() !== "" ? cause.message.trim() : null
       });
@@ -411,7 +411,7 @@ function SessionScreen({ grant, session, visible }: { grant: Grant; session: str
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary className="session-card-screen-summary">
-        <span className="session-card-label">{t("会话画面", "The session's screen")}</span>
+        <span className="session-card-label">{t("终端画面", "The terminal's screen")}</span>
       </summary>
       {open && (
         <>
@@ -424,14 +424,14 @@ function SessionScreen({ grant, session, visible }: { grant: Grant; session: str
           {failure === null && lines !== null && lines.length === 0 && (
             <p className="hint">
               {t(
-                "会话尚未产生输出。输入一条命令即可开始。",
-                "The session has produced no output yet. Type a command to start."
+                "终端尚未产生输出。输入一条命令即可开始。",
+                "The terminal has produced no output yet. Type a command to start."
               )}
             </p>
           )}
           {failure === null && lines !== null && lines.length > 0 && <pre className="session-screen">{lines.join("\n")}</pre>}
           {failure === null && lines === null && (
-            <p className="hint">{t("正在读取会话画面…", "Reading the session's screen…")}</p>
+            <p className="hint">{t("正在读取终端画面…", "Reading the terminal's screen…")}</p>
           )}
         </>
       )}
@@ -457,10 +457,10 @@ function goalClaimTitle(
 }
 
 /**
- * **END RECORD IS NOT END SESSION (panel-retirement G4).** Ending a session's *record*
- * commits its working transaction (`POST /api/panel/session/:id/end`); the shell, the
- * terminal and the browser resources stay live. The tab menu's **End session** is the
- * other verb — it stops the shell — and the two never share a label. This action is
+ * **END RECORD IS NOT END TERMINAL (panel-retirement G4).** Ending a terminal's *record*
+ * commits its working transaction (`POST /api/panel/session/:id/end`); the terminal and
+ * the browser resources stay live. The tab menu's **End terminal** is the
+ * other verb — it stops the terminal — and the two never share a label. This action is
  * device-local only: the endpoint is loopback + panel-token (the bootstrapped token
  * rides the `x-summrise-panel` header), so in console (remote) context the card offers
  * no button at all. Two presses: the first arms and names what will happen, the second
@@ -495,7 +495,7 @@ function SessionEndRecord({ sessionId }: { sessionId: string }) {
       <p className="session-card-end-record">
         <span className="session-card-label">{t("记录", "Record")}</span>
         <span className="hint">
-          {t("记录已结束。终端会话仍在运行。", "Record ended. The terminal session stays live.")}
+          {t("记录已结束；终端仍在运行。", "The record has ended; the terminal stays live.")}
         </span>
       </p>
     );
@@ -523,12 +523,12 @@ function SessionEndRecord({ sessionId }: { sessionId: string }) {
       const detail = typeof body?.detail === "string" ? body.detail.trim() : "";
       const known: Record<string, { zh: string; en: string }> = {
         unknown_session: {
-          zh: "这台机器不认识此会话。",
-          en: "This session is not known to this device."
+          zh: "这台机器不认识此终端。",
+          en: "This terminal is not known to this machine."
         },
         no_working_session: {
-          zh: "此会话没有可结束的工作记录。",
-          en: "This session has no working record to end."
+          zh: "此终端没有可结束的工作记录。",
+          en: "This terminal has no working record to end."
         },
         loopback_only: {
           zh: "只允许在本机页面结束记录；请在这台电脑的本机页重试。",
@@ -584,8 +584,8 @@ function SessionEndRecord({ sessionId }: { sessionId: string }) {
         <span className="hint">
           {" "}
           {t(
-            "提交此会话的工作记录。终端会继续运行——要结束 shell 请用标签页菜单里的“结束会话”。",
-            "Commits this session's work record. The terminal stays live — ending the shell is the tab menu's End session."
+            "提交此终端的工作记录。终端会继续运行——要结束终端，请用标签页菜单里的“结束终端”。",
+            "Commits this terminal's work record. The terminal stays live — ending it means the tab menu's End terminal."
           )}
         </span>
       )}
@@ -630,7 +630,7 @@ function SessionCard({
     Object.prototype.hasOwnProperty.call(sessionEntry, "goal") &&
     (goal === null || (goal !== undefined && typeof goal.text === "string" && goal.text !== ""));
   return (
-    <section className="card session-card" aria-label={t("会话", "Session")}>
+    <section className="card session-card" aria-label={t("终端", "Terminal")}>
       <header>
         <strong>{machine}</strong>
         <span className="chip">{tab.kind}</span>
@@ -1076,12 +1076,12 @@ export function TerminalWorkspace({
             kind: "closed",
             sentence: reason
               ? tr(
-                  `机器已关闭此会话：${reason}。${note}`,
-                  `The machine closed this session: ${reason}.${note}`
+                  `机器已关闭此终端：${reason}。${note}`,
+                  `The machine closed this terminal: ${reason}.${note}`
                 )
               : tr(
-                  `机器已关闭此会话：它不再列出 ${tab.session}。机器会在 30 分钟没有读取、写入或调整大小后关闭会话。${note}`,
-                  `The machine closed this session: it no longer lists ${tab.session}. The machine closes a session after 30 minutes with no reads, writes or resizes.${note}`
+                  `机器已关闭此终端：它不再列出 ${tab.session}。机器会在 30 分钟没有读取、写入或调整大小后关闭终端。${note}`,
+                  `The machine closed this terminal: it no longer lists ${tab.session}. The machine closes a terminal after 30 minutes with no reads, writes or resizes.${note}`
                 )
           });
           return;
@@ -1106,12 +1106,12 @@ export function TerminalWorkspace({
                 sentence:
                   earliest !== null
                     ? tr(
-                        `读取此会话失败：${message(cause)}。标签页将从机器保留的最早输出继续。`,
-                        `Reading this session failed: ${message(cause)}. The tab continues from the earliest output the machine retains.`
+                        `读取此终端失败：${message(cause)}。标签页将从机器保留的最早输出继续。`,
+                        `Reading this terminal failed: ${message(cause)}. The tab continues from the earliest output the machine retains.`
                       )
                     : tr(
-                        `读取此会话失败：${message(cause)}。标签页会停在当前位置并重试。`,
-                        `Reading this session failed: ${message(cause)}. The tab keeps its place and tries again.`
+                        `读取此终端失败：${message(cause)}。标签页会停在当前位置并重试。`,
+                        `Reading this terminal failed: ${message(cause)}. The tab keeps its place and tries again.`
                       )
               }
         );
@@ -1208,7 +1208,7 @@ export function TerminalWorkspace({
         } else {
           setFault(tab.key, {
             kind: "read",
-            sentence: tr(`读取此会话失败：${detail}。`, `Reading this session failed: ${detail}.`)
+            sentence: tr(`读取此终端失败：${detail}。`, `Reading this terminal failed: ${detail}.`)
           });
         }
         const spoke = cause instanceof ToolError && cause.fromDevice;
@@ -1225,7 +1225,7 @@ export function TerminalWorkspace({
             }
           : {
               kind: "read",
-              sentence: tr(`读取此会话失败：${detail}。`, `Reading this session failed: ${detail}.`)
+              sentence: tr(`读取此终端失败：${detail}。`, `Reading this terminal failed: ${detail}.`)
             }
       );
       void diagnose(tab, source, cause);
@@ -1581,7 +1581,7 @@ export function TerminalWorkspace({
           kind: "read",
           loss: true,
           sentence:
-            tr(`读取此会话失败：${sentence}。`, `Reading this session failed: ${sentence}. `) +
+            tr(`读取此终端失败：${sentence}。`, `Reading this terminal failed: ${sentence}. `) +
             (dropped > 0
               ? tr(
                   `已丢弃 ${dropped} 字节：机器不再保留这些内容。`,
@@ -1619,8 +1619,8 @@ export function TerminalWorkspace({
         moves += 1;
         showRead(
           tr(
-            `读取此会话失败：${sentence}。标签页将从机器保留的最早输出继续。`,
-            `Reading this session failed: ${sentence}. The tab continues from the earliest output the machine retains.`
+            `读取此终端失败：${sentence}。标签页将从机器保留的最早输出继续。`,
+            `Reading this terminal failed: ${sentence}. The tab continues from the earliest output the machine retains.`
           )
         );
         if (retry !== null) window.clearTimeout(retry);
@@ -1644,8 +1644,8 @@ export function TerminalWorkspace({
       const pageCatchUp = async (sentence: string, earliest: number) => {
         showRead(
           tr(
-            `读取此会话失败：${sentence}。标签页将从机器保留的最早输出继续。`,
-            `Reading this session failed: ${sentence}. The tab continues from the earliest output the machine retains.`
+            `读取此终端失败：${sentence}。标签页将从机器保留的最早输出继续。`,
+            `Reading this terminal failed: ${sentence}. The tab continues from the earliest output the machine retains.`
           )
         );
         const deadline = Date.now() + RETAINED_CATCHUP_MS;
@@ -1775,7 +1775,7 @@ export function TerminalWorkspace({
           if (stopped || accessStopped()) return;
           if (end === null) {
             throw new ToolError(
-              tr("机器未指明会话结束的位置", "the machine did not name where the session ends"),
+              tr("机器未指明终端结束的位置", "the machine did not name where the terminal ends"),
               200,
               null,
               true
@@ -2053,8 +2053,8 @@ export function TerminalWorkspace({
           ? { text: shellMissingSentence(), detail: sentence, tone: "error" }
           : {
               text: tr(
-                "无法打开会话。请检查连接信息，然后重试。",
-                "Could not open the session. Check the connection details, then try again."
+                "无法打开终端。请检查连接信息，然后重试。",
+                "Could not open the terminal. Check the connection details, then try again."
               ),
               detail: sentence,
               tone: "error"
@@ -2254,8 +2254,8 @@ export function TerminalWorkspace({
             sessions.length === 0
               ? tr("这台电脑上没有打开的终端。", "No terminal is open on this machine.")
               : tr(
-                  `这台电脑上有 ${sessions.length} 个会话。`,
-                  `${sessions.length} session${sessions.length === 1 ? "" : "s"} on this machine.`
+                  `这台电脑上有 ${sessions.length} 个终端。`,
+                  `${sessions.length} terminal${sessions.length === 1 ? "" : "s"} on this machine.`
                 )
         });
       }
@@ -2264,12 +2264,12 @@ export function TerminalWorkspace({
       setListError({
         text: refused
           ? tr(
-              "机器拒绝了读取这台电脑上的会话。请查看下面的机器原始应答；如仍失败，请重新加载页面或查看本机日志。",
-              "The machine refused to read this computer's sessions. Read the machine's answer below; if it keeps failing, reload the page or check the local logs."
+              "机器拒绝了读取这台电脑上的终端。请查看下面的机器原始应答；如仍失败，请重新加载页面或查看本机日志。",
+              "The machine refused to read this computer's terminals. Read the machine's answer below; if it keeps failing, reload the page or check the local logs."
             )
           : tr(
-              "无法读取这台电脑上的会话。请重试；如果一直失败，请重新加载页面。",
-              "Could not read this machine's sessions. Try again, or reload the page if it keeps failing."
+              "无法读取这台电脑上的终端。请重试；如果一直失败，请重新加载页面。",
+              "Could not read this machine's terminals. Try again, or reload the page if it keeps failing."
             ),
         detail: terminalFault(cause, tr)
       });
@@ -2393,8 +2393,8 @@ export function TerminalWorkspace({
       if (!(cause instanceof ToolError && cause.status === 404)) {
         setStatus({
           text: tr(
-            `无法关闭 ${tabLabel(tab, Date.now())}。会话可能仍然打开；请重试。`,
-            `Could not close ${tabLabel(tab, Date.now())}. The session may still be open; try again.`
+            `无法关闭 ${tabLabel(tab, Date.now())}。终端可能仍然打开；请重试。`,
+            `Could not close ${tabLabel(tab, Date.now())}. The terminal may still be open; try again.`
           ),
           detail: message(cause),
           tone: "error"
@@ -2648,8 +2648,8 @@ export function TerminalWorkspace({
         <OfflineNotice
           lastSeenMs={lastSeenMs}
           detail={t(
-            "机器重新连接前无法启动 shell；控制台会自动重试。",
-            "A shell cannot start until it reconnects; the console keeps trying on its own."
+            "机器重新连接前无法启动终端；控制台会自动重试。",
+            "A terminal cannot start until it reconnects; the console keeps trying on its own."
           )}
         />
       )}
@@ -2802,16 +2802,16 @@ export function TerminalWorkspace({
       )}
 
       {tabs.length > 0 && (
-        <aside className="terminal-session-nav" aria-label={t("会话导航", "Session navigation")}>
+        <aside className="terminal-session-nav" aria-label={t("终端导航", "Terminal navigation")}>
           <div className="terminal-session-heading">
-            <h3>{t("会话", "Sessions")}</h3>
+            <h3>{t("终端", "Terminals")}</h3>
             <span className="hint">{t(`${tabs.length} 个已连接`, `${tabs.length} attached`)}</span>
           </div>
           {tabs.length > 0 && (
             <div
               className="tabbar"
               role="tablist"
-              aria-label={t("终端会话", "Terminal sessions")}
+              aria-label={t("终端", "Terminals")}
               onKeyDown={onTabKeyDown}
             >
               {tabs.map((tab, index) => (
@@ -2886,7 +2886,7 @@ export function TerminalWorkspace({
               </strong>
               <span className="mono">{activeTab ? `#${shortSession(activeTab.session)}` : ""}</span>
             </div>
-          <div className="terminal-actions" role="group" aria-label={t("会话操作", "Session actions")}>
+          <div className="terminal-actions" role="group" aria-label={t("终端操作", "Terminal actions")}>
             {/* THE TOOLBAR BELONGS TO A SESSION. The bar itself only exists when one is attached,
                 and with none the session list owns the action that creates it; seven controls over
                 an empty box were chrome pretending to be work. */}
@@ -2904,10 +2904,10 @@ export function TerminalWorkspace({
                 >
                   <summary
                     className="session-tools"
-                    aria-label={t("会话工具", "Session tools")}
-                    title={t("会话工具", "Session tools")}
+                    aria-label={t("终端工具", "Terminal tools")}
+                    title={t("终端工具", "Terminal tools")}
                   >
-                    <span className="hint">{t("会话工具", "Session tools")}</span>
+                    <span className="hint">{t("终端工具", "Terminal tools")}</span>
                   </summary>
                   <div className="session-menu-pop">
                     <button
@@ -2961,7 +2961,7 @@ export function TerminalWorkspace({
                         setSessionsOpen(true);
                       }}
                     >
-                      {t("会话", "Sessions")}
+                      {t("终端", "Terminals")}
                       {available.length > 0 ? ` (${available.length})` : ""}
                     </button>
                     <div className="session-menu-row">
@@ -3031,8 +3031,8 @@ export function TerminalWorkspace({
           <input
             ref={findInput}
             type="text"
-            aria-label={t("在此会话中查找", "Find in this session")}
-            placeholder={t("在此会话中查找", "Find in this session")}
+            aria-label={t("在此终端中查找", "Find in this terminal")}
+            placeholder={t("在此终端中查找", "Find in this terminal")}
             spellCheck={false}
             value={findTerm}
             onChange={(event) => {
@@ -3135,7 +3135,7 @@ export function TerminalWorkspace({
           title={
             connect.name
               ? t(`打开 ${connect.name}`, `Open ${connect.name}`)
-              : t("新建终端会话", "New terminal session")
+              : t("新建终端", "New terminal")
           }
           onClose={() => setConnect(null)}
         >
@@ -3306,8 +3306,8 @@ export function TerminalWorkspace({
           {connect.draft.kind === "pty" && (
             <p className="hint">
               {t(
-                "shell 以机器上的用户身份运行。不需要其他设置。",
-                "A shell runs on the machine as its own user. Nothing else is needed."
+                "终端以这台电脑上的用户身份运行，不需要其他设置。",
+                "The terminal runs as the user on this machine. Nothing else is needed."
               )}
             </p>
           )}
@@ -3338,8 +3338,8 @@ export function TerminalWorkspace({
           />
           <p className="hint">
             {t(
-              "名称只保存在此控制台。留空则保留自动生成的标签；机器上的会话保留自己的 ID。",
-              "The name stays in this console. Leave it empty to keep the generated label; the machine session keeps its own id."
+              "名称只保存在此控制台。留空则保留自动生成的标签；机器上的终端保留自己的 ID。",
+              "The name stays in this console. Leave it empty to keep the generated label; the machine terminal keeps its own id."
             )}
           </p>
           <div className="modal-actions">
@@ -3404,8 +3404,8 @@ export function TerminalWorkspace({
               />
               <p className="hint">
                 {t(
-                  "打开会话时会要求输入密码或密钥路径，所以这里没有凭据字段——即使此文件被读取，也不会泄露任何凭据。",
-                  "Open asks for the password or key path when the session starts, so there is no credential field here — and nothing to leak if this file is read."
+                  "打开终端时会要求输入密码或密钥路径，所以这里没有凭据字段——即使此文件被读取，也不会泄露任何凭据。",
+                  "Open asks for the password or key path when the terminal starts, so there is no credential field here — and nothing to leak if this file is read."
                 )}
               </p>
             </>
@@ -3451,16 +3451,16 @@ export function TerminalWorkspace({
         >
           <p className="hint">
             {t(
-              "标签页只是会话的一个视图，不是会话本身。",
-              "A tab is a view of the session, not the session."
+              "标签页只是终端的一个视图，不是终端本身。",
+              "A tab is a view of the terminal, not the terminal itself."
             )}{" "}
             <strong>{t("分离", "Detach")}</strong>
             {t(
-              "会关闭此标签页，但让 shell 继续在机器上运行——会话列表会再次提供它。",
-              "closes this tab and leaves the shell running on the machine — Sessions offers it again."
+              "会关闭此标签页，但让终端继续在这台电脑上运行——终端列表会再次提供它。",
+              "closes this tab and leaves the terminal running on this computer — Terminals offers it again."
             )}{" "}
-            <strong>{t("结束会话", "End session")}</strong>
-            {t("会停止 shell。", "stops the shell.")}
+            <strong>{t("结束终端", "End terminal")}</strong>
+            {t("会停止终端里正在运行的程序。", "stops what is running in the terminal.")}
           </p>
           <div className="modal-actions">
             <button type="button" onClick={() => setClosing(null)}>
@@ -3475,7 +3475,7 @@ export function TerminalWorkspace({
                 void close(tab);
               }}
             >
-              {t("结束会话", "End session")}
+              {t("结束终端", "End terminal")}
             </button>
             <button
               type="button"
@@ -3505,7 +3505,7 @@ export function TerminalWorkspace({
           </p>
           {available.length === 0 ? (
             <p className="hint">
-              {t("这台电脑上没有其他正在运行的会话。", "No other session is running on this machine.")}
+              {t("这台电脑上没有其他正在运行的终端。", "No other terminal is running on this machine.")}
             </p>
           ) : (
             <SessionPicker

@@ -248,9 +248,9 @@ describe("TerminalWorkspace hidden overlay boundary", () => {
     expect(workspace).not.toBeNull();
     expect(host).not.toBeNull();
     // The connect form is the explicit entry now; New terminal opens the default shell.
-    fireEvent.click(screen.getByLabelText("Session tools"));
+    fireEvent.click(screen.getByLabelText("Terminal tools"));
     fireEvent.click(screen.getByRole("button", { name: "Connect SSH / serial…" }));
-    const dialog = await screen.findByRole("dialog", { name: "New terminal session" });
+    const dialog = await screen.findByRole("dialog", { name: "New terminal" });
     fireEvent.change(within(dialog).getByLabelText("Kind"), { target: { value: "ssh" } });
     fireEvent.change(within(dialog).getByLabelText("Host"), { target: { value: "db.internal" } });
     fireEvent.change(within(dialog).getByLabelText("User"), { target: { value: "operator" } });
@@ -269,7 +269,7 @@ describe("TerminalWorkspace hidden overlay boundary", () => {
     expect(mockedXterm.instances[0]).toBe(xterm);
 
     rerender(page(true));
-    const restored = screen.getByRole("dialog", { name: "New terminal session" });
+    const restored = screen.getByRole("dialog", { name: "New terminal" });
     expect(within(restored).getByLabelText("Kind")).toHaveValue("ssh");
     expect(within(restored).getByLabelText("Host")).toHaveValue("db.internal");
     expect(within(restored).getByLabelText("User")).toHaveValue("operator");
@@ -286,7 +286,7 @@ describe("TerminalWorkspace hidden overlay boundary", () => {
     { label: "rename", action: "Rename tab", title: "Rename tab", field: "Tab name" },
     { label: "preset", action: "Save a preset", title: "Save a terminal preset", field: "Name" },
     { label: "close confirmation", action: "close", title: /^Close pty · /, field: null },
-    { label: "sessions", action: "Sessions", title: "Terminals on this machine", field: null }
+    { label: "sessions", action: "Terminals", title: "Terminals on this machine", field: null }
   ])("suspends the $label overlay while keeping its parent state", async ({ action, title, field }) => {
     const initialOverflow = document.body.style.overflow;
     const { container, rerender } = render(page(true));
@@ -296,7 +296,7 @@ describe("TerminalWorkspace hidden overlay boundary", () => {
     const xterm = mockedXterm.instances[0];
     if (action === "close") fireEvent.click(screen.getByRole("button", { name: /^Close pty · / }));
     else {
-      fireEvent.click(screen.getByLabelText("Session tools"));
+      fireEvent.click(screen.getByLabelText("Terminal tools"));
       fireEvent.click(screen.getByRole("button", { name: action }));
     }
     const dialog = await screen.findByRole("dialog", { name: title });
@@ -411,7 +411,7 @@ describe("TerminalWorkspace tab names", () => {
     render(<TerminalWorkspace grant={GRANT} />);
     fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
     // The dialog asked for a kind that was already pty and nothing else; it is not part of this path.
-    expect(screen.queryByRole("dialog", { name: "New terminal session" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "New terminal" })).not.toBeInTheDocument();
     await waitFor(() =>
       expect(callToolMock).toHaveBeenCalledWith(GRANT, "terminal.create", { kind: "pty" })
     );
@@ -510,7 +510,7 @@ describe("TerminalWorkspace tab names", () => {
     const alert = await screen.findByRole("alert");
     // The page names the read that failed; the fault path's own sentence is the line's title.
     expect(alert).toHaveTextContent(
-      "Could not read this machine's sessions. Try again, or reload the page if it keeps failing."
+      "Could not read this machine's terminals. Try again, or reload the page if it keeps failing."
     );
     expect(alert).toHaveAttribute(
       "title",
@@ -529,7 +529,7 @@ describe("TerminalWorkspace tab names", () => {
     render(<TerminalWorkspace grant={GRANT} />);
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("The machine refused to read this computer's sessions.");
+    expect(alert).toHaveTextContent("The machine refused to read this computer's terminals.");
     expect(alert).toHaveAttribute(
       "title",
       "The machine refused this call: terminal.list: capability disabled. Read the machine's answer and try again after fixing it."
@@ -776,7 +776,7 @@ describe("TerminalWorkspace tab names", () => {
     const menu = container.querySelector("details.session-menu");
     expect(menu).not.toBeNull();
     expect(menu).not.toHaveAttribute("open");
-    expect(screen.getByLabelText("Session tools")).toBeInTheDocument();
+    expect(screen.getByLabelText("Terminal tools")).toBeInTheDocument();
     // The actions exist inside the popover, not as a second row of toolbar buttons.
     expect(within(menu as HTMLElement).getByRole("button", { name: "Rename tab" })).toBeInTheDocument();
     expect(within(menu as HTMLElement).getByRole("button", { name: "Export log" })).toBeInTheDocument();
@@ -1703,7 +1703,7 @@ describe("TerminalWorkspace search", () => {
   /** Open the bar from the actions row and hand back its input. */
   function openSearch(): HTMLElement {
     fireEvent.click(screen.getByRole("button", { name: "Find" }));
-    return screen.getByPlaceholderText("Find in this session");
+    return screen.getByPlaceholderText("Find in this terminal");
   }
 
   it("offers Find only once a session is open", async () => {
@@ -1801,12 +1801,12 @@ describe("TerminalWorkspace search", () => {
     fireEvent.change(input, { target: { value: "error" } });
     fireEvent.keyDown(input, { key: "Enter" });
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    expect(screen.queryByPlaceholderText("Find in this session")).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Find in this terminal")).not.toBeInTheDocument();
     expect(addon.clearDecorations).toHaveBeenCalledTimes(1);
 
     const again = openSearch();
     fireEvent.keyDown(again, { key: "Escape" });
-    expect(screen.queryByPlaceholderText("Find in this session")).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Find in this terminal")).not.toBeInTheDocument();
     expect(addon.clearDecorations).toHaveBeenCalledTimes(2);
   });
 
@@ -1826,7 +1826,7 @@ describe("TerminalWorkspace search", () => {
     expect(close).toHaveFocus();
     fireEvent.keyDown(close, { key: "Escape" });
 
-    expect(screen.queryByPlaceholderText("Find in this session")).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Find in this terminal")).not.toBeInTheDocument();
     expect(addon.clearDecorations).toHaveBeenCalledTimes(1);
   });
 
@@ -1837,7 +1837,7 @@ describe("TerminalWorkspace search", () => {
 
     openSearch();
     fireEvent.click(screen.getByRole("button", { name: "Find" }));
-    expect(screen.queryByPlaceholderText("Find in this session")).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Find in this terminal")).not.toBeInTheDocument();
   });
 
   it("clears the decorations of the tab it leaves and searches the one that is active", async () => {
@@ -1908,7 +1908,7 @@ describe("TerminalWorkspace recovery", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
 
     const refusal = await screen.findByText(
-      "Could not open the session. Check the connection details, then try again."
+      "Could not open the terminal. Check the connection details, then try again."
     );
     expect(refusal).toHaveAttribute("title", "device disconnected");
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
@@ -1931,8 +1931,8 @@ describe("TerminalWorkspace recovery", () => {
     const dialog = await screen.findByRole("dialog", { name: /^Close pty · / });
     // The old sentence said the process keeps running while the only button ended it. Both facts
     // are now named, and the safe one is the primary action.
-    expect(within(dialog).getByText(/leaves the shell running on the machine/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/stops the shell/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/leaves the terminal running on this computer/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/stops what is running in the terminal/)).toBeInTheDocument();
     expect(callToolMock.mock.calls.some(([, name]) => name === "terminal.close")).toBe(false);
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -2010,8 +2010,8 @@ describe("TerminalWorkspace recovery", () => {
     await screen.findByRole("tab", { name: /pty · / });
 
     // The second tab does not exist yet; the menu names the one the device still has.
-    fireEvent.click(screen.getByLabelText("Session tools"));
-    fireEvent.click(await screen.findByRole("button", { name: "Sessions (1)" }));
+    fireEvent.click(screen.getByLabelText("Terminal tools"));
+    fireEvent.click(await screen.findByRole("button", { name: "Terminals (1)" }));
     const dialog = await screen.findByRole("dialog", { name: "Terminals on this machine" });
     expect(within(dialog).getByText("older")).toBeInTheDocument();
     // The list is about "which one is recent"; the age is what answers it, not a wall-clock stamp.
@@ -2039,11 +2039,11 @@ describe("TerminalWorkspace recovery", () => {
 
     // Ending a session asks first, and says what the destructive button does.
     const dialog = await screen.findByRole("dialog", { name: /^Close pty · / });
-    expect(within(dialog).getByText(/stops the shell/)).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: "End session" }));
+    expect(within(dialog).getByText(/stops what is running in the terminal/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "End terminal" }));
 
     const refusal = await screen.findByText(
-      /Could not close pty · .*\. The session may still be open; try again\./
+      /Could not close pty · .*\. The terminal may still be open; try again\./
     );
     expect(refusal).toHaveAttribute("title", "device disconnected");
     expect(screen.getByRole("tab", { name: /pty · / })).toBeInTheDocument();
@@ -2097,7 +2097,7 @@ describe("TerminalWorkspace session transaction", () => {
     fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
 
     const shown = await screen.findByText(
-      "Could not open the session. Check the connection details, then try again."
+      "Could not open the terminal. Check the connection details, then try again."
     );
     expect(shown).toHaveAttribute("title", refusal);
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
@@ -2120,7 +2120,7 @@ describe("TerminalWorkspace session transaction", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Close pty · / }));
     const dialog = await screen.findByRole("dialog", { name: /^Close pty · / });
-    fireEvent.click(within(dialog).getByRole("button", { name: "End session" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "End terminal" }));
 
     await waitFor(() => expect(screen.queryByRole("tab")).not.toBeInTheDocument());
     expect(callToolMock).toHaveBeenCalledWith(GRANT, "terminal.close", { id: "t1" });
@@ -2254,7 +2254,7 @@ describe("TerminalWorkspace shortcuts", () => {
 
     expect(handler!(event)).toBe(false);
     expect(event.preventDefault).toHaveBeenCalled();
-    expect(await screen.findByLabelText("Find in this session")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Find in this terminal")).toBeInTheDocument();
   });
 
   it("leaves every other key to the shell", async () => {
@@ -2331,7 +2331,7 @@ describe("TerminalWorkspace session card", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(
-      "The session's screen could not be read: the machine refused the read. Read again; if the session has ended, close this tab."
+      "The terminal's screen could not be read: the machine refused the read. Read again; if the terminal has ended, close this tab."
     );
     expect(alert).toHaveAttribute("title", "terminal.screen: session_unknown: no such session");
   });
@@ -2355,7 +2355,7 @@ describe("TerminalWorkspace session card", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(
-      "The session's screen could not be read: no answer arrived from the machine. Read again; if the machine is offline, try once it is back."
+      "The terminal's screen could not be read: no answer arrived from the machine. Read again; if the machine is offline, try once it is back."
     );
     expect(alert).not.toHaveAttribute("title");
     expect(document.querySelector("[data-lf-error-answer]")).toBeNull();
@@ -2377,7 +2377,7 @@ describe("TerminalWorkspace session card", () => {
 
     // The card is on screen before the list answers; wait for the attach, then read the facts.
     await screen.findByRole("tab", { name: /pty · / });
-    const card = screen.getByRole("region", { name: "Session" });
+    const card = screen.getByRole("region", { name: "Terminal" });
     expect(within(card).getByText("workshop")).toBeInTheDocument();
     expect(within(card).getByText("session-7")).toBeInTheDocument();
     expect(within(card).getByText("pty")).toBeInTheDocument();
@@ -2424,7 +2424,7 @@ describe("TerminalWorkspace session card", () => {
 
     // The card is on screen before the list answers; wait for the attach, then read the card.
     await screen.findByRole("tab", { name: /pty · / });
-    const card = screen.getByRole("region", { name: "Session" });
+    const card = screen.getByRole("region", { name: "Terminal" });
     expect(within(card).getByText("npm test")).toBeInTheDocument();
     expect(within(card).getByText(/1[3-7]s ago/)).toBeInTheDocument();
     expect(within(card).queryByText("not this machine")).not.toBeInTheDocument();
@@ -2480,7 +2480,7 @@ describe("TerminalWorkspace session card", () => {
     render(<TerminalWorkspace grant={GRANT} deviceName="workshop" liveLines={lines} />);
     // The card is on screen before the list answers; wait for the attach, then read its facts.
     await screen.findByRole("tab", { name: /pty · / });
-    return screen.getByRole("region", { name: "Session" });
+    return screen.getByRole("region", { name: "Terminal" });
   }
 
   it("does not call xterm's focus-in report a keystroke", async () => {
@@ -2658,12 +2658,12 @@ describe("TerminalWorkspace activity rail", () => {
     ];
     const { container } = render(<TerminalWorkspace grant={GRANT} liveLines={lines} />);
     // With no tab there is no session to describe, so the rail does not exist yet.
-    expect(screen.queryByRole("complementary", { name: "Session activity" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Terminal activity" })).not.toBeInTheDocument();
 
     await startPtyTab();
     await screen.findByRole("tab", { name: /pty · / });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     const stage = container.querySelector(".terminal-stage");
     const screens = container.querySelector(".terminal-screens");
     expect(stage).not.toBeNull();
@@ -2701,7 +2701,7 @@ describe("TerminalWorkspace activity rail", () => {
     await startPtyTab();
     await screen.findByRole("tab", { name: /pty · / });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(within(rail).getByText("gate-laptop")).toBeInTheDocument();
     expect(within(rail).getByText("running")).toBeInTheDocument();
     expect(within(rail).getByText("make test")).toBeInTheDocument();
@@ -2717,7 +2717,7 @@ describe("TerminalWorkspace activity rail", () => {
     await waitFor(() => expect(mockedSearch.instances).toHaveLength(1));
     const addon = mockedSearch.instances[0];
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     fireEvent.click(within(rail).getByRole("button", { name: "Show in terminal" }));
 
     expect(addon.findNext).toHaveBeenCalledTimes(1);
@@ -2750,13 +2750,13 @@ describe("TerminalWorkspace activity rail", () => {
     await waitFor(() => expect(mockedXterm.instances).toHaveLength(2));
     const firstTerm = mockedXterm.instances[0];
 
-    let rail = screen.getByRole("complementary", { name: "Session activity" });
+    let rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(within(rail).getByText("second tab command")).toBeInTheDocument();
     expect(within(rail).queryByText("first tab command")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getAllByRole("tab")[0]);
     await waitFor(() => {
-      rail = screen.getByRole("complementary", { name: "Session activity" });
+      rail = screen.getByRole("complementary", { name: "Terminal activity" });
       expect(within(rail).getByText("first tab command")).toBeInTheDocument();
     });
     expect(within(rail).queryByText("second tab command")).not.toBeInTheDocument();
@@ -2769,13 +2769,13 @@ describe("TerminalWorkspace activity rail", () => {
     const { rerender } = render(<TerminalWorkspace grant={GRANT} />);
     await startPtyTab();
     await screen.findByRole("tab", { name: /pty · / });
-    let rail = screen.getByRole("complementary", { name: "Session activity" });
+    let rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(within(rail).getByText(/Connecting to the console's live activity/)).toBeInTheDocument();
 
     rerender(<TerminalWorkspace grant={GRANT} liveLines={[]} />);
-    rail = screen.getByRole("complementary", { name: "Session activity" });
+    rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(
-      within(rail).getByText("No activity recorded for this session since this page opened.")
+      within(rail).getByText("No activity recorded for this terminal since this page opened.")
     ).toBeInTheDocument();
   });
 });
@@ -2791,7 +2791,7 @@ describe("TerminalWorkspace deep links", () => {
       />
     );
 
-    const dialog = await screen.findByRole("dialog", { name: "New terminal session" });
+    const dialog = await screen.findByRole("dialog", { name: "New terminal" });
     expect(within(dialog).getByLabelText("Kind")).toHaveValue("ssh");
     // **VIEW ONLY.** A tray link opens the dialog; the operator's own press is what creates.
     expect(callToolMock.mock.calls.some(([, name]) => name === "terminal.create")).toBe(false);
@@ -2801,7 +2801,7 @@ describe("TerminalWorkspace deep links", () => {
   it("maps a local link to the dialog's pty kind only at the dialog", async () => {
     render(<TerminalWorkspace grant={GRANT} newSession={{ kind: "local", nonce: 1 }} />);
 
-    const dialog = await screen.findByRole("dialog", { name: "New terminal session" });
+    const dialog = await screen.findByRole("dialog", { name: "New terminal" });
     expect(within(dialog).getByLabelText("Kind")).toHaveValue("pty");
     expect(callToolMock.mock.calls.some(([, name]) => name === "terminal.create")).toBe(false);
   });
@@ -2861,7 +2861,7 @@ describe("TerminalWorkspace session goal", () => {
   });
 
   // G4 (panel retirement): End record — two presses, device-local only, distinct from the
-  // tab menu's End session (which stops the shell).
+  // tab menu's End terminal (which stops what runs in the terminal).
   async function seedLocalPanelToken(): Promise<void> {
     const answer = (ok: boolean, body: unknown) =>
       Promise.resolve({ ok, json: async () => body } as Response);
@@ -2894,17 +2894,17 @@ describe("TerminalWorkspace session goal", () => {
     fireEvent.click(button);
     expect(endFetch).not.toHaveBeenCalled();
     expect(within(card).getByText(/Press again to end this record/)).toBeInTheDocument();
-    expect(card.textContent).toContain("ending the shell is the tab menu's End session");
+    expect(card.textContent).toContain("ending it means the tab menu's End terminal");
 
     fireEvent.click(within(card).getByRole("button", { name: "Press again to end this record" }));
-    expect(await within(card).findByText("Record ended. The terminal session stays live.")).toBeInTheDocument();
+    expect(await within(card).findByText("The record has ended; the terminal stays live.")).toBeInTheDocument();
     expect(endFetch).toHaveBeenCalledTimes(1);
     const [url, init] = endFetch.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("/api/panel/session/t1/end");
     expect(init.method).toBe("POST");
     expect((init.headers as Record<string, string>)["x-summrise-panel"]).toBe("panel-secret");
-    // The tab's own End session verb is not this action and is not offered by the card.
-    expect(within(card).queryByRole("button", { name: "End session" })).toBeNull();
+    // The tab's own End terminal verb is not this action and is not offered by the card.
+    expect(within(card).queryByRole("button", { name: "End terminal" })).toBeNull();
     leaveDeviceLocal();
   });
 
@@ -2924,7 +2924,7 @@ describe("TerminalWorkspace session goal", () => {
     fireEvent.click(within(card).getByRole("button", { name: "End record" }));
     fireEvent.click(within(card).getByRole("button", { name: "Press again to end this record" }));
     const alert = await within(card).findByRole("alert");
-    expect(alert).toHaveTextContent("This session has no working record to end.");
+    expect(alert).toHaveTextContent("This terminal has no working record to end.");
     // Disarmed after a refusal: the next press is a fresh first press, not a commit.
     expect(within(card).getByRole("button", { name: "End record" })).not.toBeDisabled();
     leaveDeviceLocal();
@@ -3103,8 +3103,8 @@ describe("TerminalWorkspace client-held sessions (O9)", () => {
     expect(screen.getAllByRole("tab")).toHaveLength(1);
 
     // It stays visible in the Sessions list with its holder in words, for a manual attach.
-    fireEvent.click(screen.getByLabelText("Session tools"));
-    fireEvent.click(await screen.findByRole("button", { name: "Sessions (1)" }));
+    fireEvent.click(screen.getByLabelText("Terminal tools"));
+    fireEvent.click(await screen.findByRole("button", { name: "Terminals (1)" }));
     const dialog = await screen.findByRole("dialog", { name: "Terminals on this machine" });
     expect(within(dialog).getByText("mesh-new")).toBeInTheDocument();
     expect(
@@ -3389,8 +3389,8 @@ describe("rev-delta session list", () => {
   }
 
   async function sessionsDialog() {
-    fireEvent.click(screen.getByLabelText("Session tools"));
-    fireEvent.click(await screen.findByRole("button", { name: /^Sessions/ }));
+    fireEvent.click(screen.getByLabelText("Terminal tools"));
+    fireEvent.click(await screen.findByRole("button", { name: /^Terminals/ }));
     return await screen.findByRole("dialog", { name: "Terminals on this machine" });
   }
 
@@ -3485,9 +3485,33 @@ describe("TerminalWorkspace Chinese locale", () => {
     resetLocaleForTest("zh");
     render(<TerminalWorkspace grant={GRANT} />);
     fireEvent.click(await screen.findByRole("button", { name: "连接 SSH / 串口…" }));
-    const dialog = await screen.findByRole("dialog", { name: "新建终端会话" });
+    const dialog = await screen.findByRole("dialog", { name: "新建终端" });
     expect(within(dialog).getByLabelText("类型")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "打开" })).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "取消" })).toBeInTheDocument();
+  });
+
+  it("names terminals, tools and the close dialog in Chinese without session or shell jargon", async () => {
+    resetLocaleForTest("zh");
+    render(<TerminalWorkspace grant={GRANT} />);
+    fireEvent.click(await screen.findByRole("button", { name: "新建终端" }));
+    await waitFor(() => expect(mockedXterm.instances[0]).toBeDefined());
+
+    expect(screen.getByRole("complementary", { name: "终端导航" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "终端" })).toBeInTheDocument();
+    expect(screen.getByLabelText("终端工具")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("终端工具"));
+    fireEvent.click(await screen.findByRole("button", { name: "终端" }));
+    const sessions = await screen.findByRole("dialog", { name: "这台电脑上的终端" });
+    expect(sessions.textContent).toContain("这台电脑上没有其他正在运行的终端。");
+    fireEvent.click(within(sessions).getByRole("button", { name: "关闭" }));
+
+    fireEvent.click(screen.getByRole("button", { name: /^关闭 pty/ }));
+    const closing = await screen.findByRole("dialog", { name: /^关闭 pty/ });
+    expect(closing.textContent).toContain("标签页只是终端的一个视图，不是终端本身。");
+    expect(closing.textContent).toContain("结束终端");
+    expect(closing.textContent).toContain("会停止终端里正在运行的程序。");
+    expect(closing.textContent).not.toContain("会话");
+    expect(closing.textContent).not.toContain("shell");
   });
 });

@@ -15,7 +15,7 @@ export const TERMINAL_SHELL_MISSING_DETAIL =
 
 /** The error state a person sees when a Windows device has no configured terminal shell. */
 export const TERMINAL_SHELL_MISSING_SENTENCE =
-  `Could not open a shell: no terminal shell is configured on this machine. Set ${TERMINAL_SHELL_ENV} on the machine (for example C:\\Windows\\System32\\cmd.exe or powershell.exe), then try again.`;
+  `Could not open a terminal: no terminal shell is configured on this machine. Set ${TERMINAL_SHELL_ENV} on the machine (for example C:\\Windows\\System32\\cmd.exe or powershell.exe), then try again.`;
 
 /**
  * Interpret a `host.facts` answer for a local pty create.

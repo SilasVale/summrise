@@ -105,7 +105,7 @@ describe("ActivityRail", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(within(rail).getAllByText("You")).toHaveLength(2);
     expect(within(rail).getByText("npm test -- --run").tagName).toBe("CODE");
     expect(within(rail).getByText(/terminal\.write/)).toBeInTheDocument();
@@ -122,12 +122,12 @@ describe("ActivityRail", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(within(rail).getByText("gate-laptop")).toBeInTheDocument();
     expect(within(rail).getByText(`${"c".repeat(12)}…`)).toBeInTheDocument();
   });
 
-  it("labels a session event Session and a callerless call Not recorded", () => {
+  it("labels a session event Terminal and a callerless call Not recorded", () => {
     renderRail({
       lines: [
         line({
@@ -145,8 +145,8 @@ describe("ActivityRail", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
-    expect(within(rail).getByText("Session")).toBeInTheDocument();
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
+    expect(within(rail).getByText("Terminal")).toBeInTheDocument();
     // A call's caller is absent in this fixture because only its evidence proves the session.
     expect(within(rail).getByText("Not recorded")).toBeInTheDocument();
     expect(within(rail).getByText("terminal session-1 opened on device-1")).toBeInTheDocument();
@@ -167,7 +167,7 @@ describe("ActivityRail", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(within(rail).getByText("gate-laptop")).toBeInTheDocument();
     expect(within(rail).getByText("running")).toBeInTheDocument();
     expect(within(rail).getByText("npm test")).toBeInTheDocument();
@@ -198,7 +198,7 @@ describe("ActivityRail", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(within(rail).getByText("this session")).toBeInTheDocument();
     expect(within(rail).queryByText("another session's")).not.toBeInTheDocument();
     expect(within(rail).queryByText("another machine's")).not.toBeInTheDocument();
@@ -220,7 +220,7 @@ describe("ActivityRail", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     const commands = within(rail).getAllByText(/^echo /);
     expect(commands.map((node) => node.textContent)).toEqual(["echo two", "echo one"]);
     for (const command of commands) expect(command.tagName).toBe("CODE");
@@ -234,7 +234,7 @@ describe("ActivityRail", () => {
       running: [started({ id: "call-1", tool: "files.list", at_ms: 1_000, evidence: { session } })]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     const tool = within(rail).getByText("files.list");
     expect(tool.tagName).toBe("CODE");
     expect(within(rail).getAllByText("files.list")).toHaveLength(1);
@@ -243,7 +243,7 @@ describe("ActivityRail", () => {
 
   it("says it is connecting before the first snapshot and offline after the connection drops", () => {
     const { rerender } = renderRail({ state: "connecting" });
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(within(rail).getByText(/Connecting to the console's live activity/)).toBeInTheDocument();
     expect(within(rail).queryByText(/offline/i)).not.toBeInTheDocument();
 
@@ -262,17 +262,17 @@ describe("ActivityRail", () => {
 
   it("says no activity since this page opened when the live window is empty", () => {
     renderRail({ state: "live" });
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(
-      within(rail).getByText("No activity recorded for this session since this page opened.")
+      within(rail).getByText("No activity recorded for this terminal since this page opened.")
     ).toBeInTheDocument();
   });
 
-  it("discloses the 200-line machine-wide window, the absent per-session history and a lagged count", () => {
+  it("discloses the 200-line machine-wide window, the absent per-terminal history and a lagged count", () => {
     renderRail({ state: "live", lagged: 3 });
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(within(rail).getByText(/200-line machine-wide window/)).toBeInTheDocument();
-    expect(within(rail).getByText(/keeps no per-session history/i)).toBeInTheDocument();
+    expect(within(rail).getByText(/keeps no per-terminal history/i)).toBeInTheDocument();
     expect(within(rail).getByText(/dropped 3 live lines/i)).toBeInTheDocument();
   });
 
@@ -284,13 +284,13 @@ describe("ActivityRail", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
-    const withheld = within(rail).getByText(/withheld because they name no session/);
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
+    const withheld = within(rail).getByText(/withheld because they name no terminal/);
     expect(withheld).toHaveTextContent(
-      "2 calls on this machine are withheld because they name no session."
+      "2 calls on this machine are withheld because they name no terminal."
     );
     expect(withheld).toHaveTextContent(
-      "Running calls that name no session are counted too; snapshot rows read back from the audit file carry no session or evidence."
+      "Running calls that name no terminal are counted too; snapshot rows read back from the audit file carry no terminal or evidence."
     );
     // The sentence counts running calls outside the window as well, so it must not say "in this
     // window": the number is not only the window's lines.
@@ -303,13 +303,13 @@ describe("ActivityRail", () => {
       running: [started({ id: "call-1", tool: "files.read", at_ms: 1_000 })]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
-    const withheld = within(rail).getByText(/withheld because it names no session/);
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
+    const withheld = within(rail).getByText(/withheld because it names no terminal/);
     expect(withheld).toHaveTextContent(
-      "1 call on this machine is withheld because it names no session."
+      "1 call on this machine is withheld because it names no terminal."
     );
     expect(withheld).toHaveTextContent(
-      "Running calls that name no session are counted too; snapshot rows read back from the audit file carry no session or evidence."
+      "Running calls that name no terminal are counted too; snapshot rows read back from the audit file carry no terminal or evidence."
     );
     expect(withheld.textContent).not.toMatch(/in this window/i);
   });
@@ -331,7 +331,7 @@ describe("ActivityRail", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     const jump = within(rail).getByRole("button", { name: "Show in terminal" });
     expect(jump.tagName).toBe("BUTTON");
     expect(jump.tabIndex).toBe(0);
@@ -401,7 +401,7 @@ describe("ActivityRail", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(within(rail).getByText("failed")).toBeInTheDocument();
     expect(within(rail).getByText("/tmp/x").tagName).toBe("CODE");
   });
@@ -421,7 +421,7 @@ describe("ActivityRail", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(rail.textContent).not.toMatch(/\bAI\b/);
     for (const forbidden of [/take control/i, /approval/i, /goal/i]) {
       expect(within(rail).queryByRole("button", { name: forbidden })).not.toBeInTheDocument();
@@ -463,7 +463,7 @@ describe("ActivityRail ledger groups", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     const group = rail.querySelector(".activity-group");
     expect(group).not.toBeNull();
     expect(within(group as HTMLElement).getByText("verify the suite")).toBeInTheDocument();
@@ -495,7 +495,7 @@ describe("ActivityRail ledger groups", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(within(rail).getByText(/no end recorded/i)).toBeInTheDocument();
     expect(within(rail).getByText("working")).toBeInTheDocument();
   });
@@ -520,7 +520,7 @@ describe("ActivityRail ledger groups", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(within(rail).getAllByText("goal set")).toHaveLength(2);
     expect(within(rail).getByText("ship the spine")).toBeInTheDocument();
     expect(within(rail).getByText("read the installer's config")).toBeInTheDocument();
@@ -540,7 +540,7 @@ describe("ActivityRail ledger groups", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(within(rail).getByText(/1 unknown/i)).toBeInTheDocument();
     expect(within(rail).getByText(/unknown event/i)).toBeInTheDocument();
     // Neutral: it is not painted as a failure and carries no invented meaning.
@@ -583,7 +583,7 @@ describe("ActivityRail ledger groups", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     // The group's ending says aborted (in the header and in the receipt's declaration); the call it
     // observed says failed, in its own words.
     const receipt = rail.querySelector(".activity-group-receipt");
@@ -624,7 +624,7 @@ describe("ActivityRail ledger groups", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     const group = rail.querySelector(".activity-group") as HTMLElement;
     // The rows in this window stay visible as rows; the receipt's own totals sit beneath them,
     // labelled by which side they come from.
@@ -675,7 +675,7 @@ describe("ActivityRail ledger groups", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     const group = rail.querySelector(".activity-group") as HTMLElement;
     const drift = group.querySelector(".receipt-drift");
     expect(drift, "the receipt foot carries the drift hint").not.toBeNull();
@@ -709,7 +709,7 @@ describe("ActivityRail ledger groups", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     const group = rail.querySelector(".activity-group") as HTMLElement;
     // Declared and observed agree, so there is nothing to say; the receipt keeps its two parts.
     expect(group.querySelector(".receipt-drift")).toBeNull();
@@ -741,7 +741,7 @@ describe("ActivityRail ledger groups", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     const group = rail.querySelector(".activity-group") as HTMLElement;
     const drift = group.querySelector(".receipt-drift");
     expect(drift, "an abort over clean calls draws the hint").not.toBeNull();
@@ -775,7 +775,7 @@ describe("ActivityRail ledger groups", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     const group = rail.querySelector(".activity-group") as HTMLElement;
     const drift = group.querySelector(".receipt-drift");
     expect(drift, "an empty receipt draws the hint").not.toBeNull();
@@ -797,7 +797,7 @@ describe("ActivityRail ledger groups", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     expect(within(rail).getByText("deploy the client's build")).toBeInTheDocument();
     expect(within(rail).getByText("gate-laptop")).toBeInTheDocument();
     expect(rail.textContent).not.toMatch(/instruction/i);
@@ -819,7 +819,7 @@ describe("ActivityRail ledger groups", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     // The evidence for a refused begin still carries its purpose; classed as a begin it would draw
     // a header and a working state for a call the machine never ran.
     expect(rail.querySelector(".activity-group")).toBeNull();
@@ -849,7 +849,7 @@ describe("ActivityRail ledger groups", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     const group = rail.querySelector(".activity-group");
     expect(group).not.toBeNull();
     expect(group!.querySelector(".activity-card.tone-unknown")).not.toBeNull();
@@ -883,7 +883,7 @@ describe("ActivityRail ledger groups", () => {
       ]
     });
 
-    const rail = screen.getByRole("complementary", { name: "Session activity" });
+    const rail = screen.getByRole("complementary", { name: "Terminal activity" });
     const group = rail.querySelector("li.activity-group");
     expect(group).not.toBeNull();
     expect(group!.querySelector(".activity-group-head")).not.toBeNull();
