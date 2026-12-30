@@ -224,6 +224,10 @@ impl DeviceServer {
             .and_then(|argument| arguments.get(argument))
             .and_then(Value::as_str)
             .map(str::to_owned);
+        // Loops rows carry the loop they belong to and the holder that started it; every other
+        // call row is unchanged (both fields omitted when absent).
+        let (loop_id_arg, loop_started_by) =
+            super::loop_runner::audit_facts(name, &arguments, &holder);
         let identity = AuditIdentity {
             tool: Some(name),
             call: Some(&trace),
@@ -239,6 +243,8 @@ impl DeviceServer {
             client_id: None,
             client_name: None,
             client_version: None,
+            loop_id: loop_id_arg.as_deref(),
+            started_by: loop_started_by.as_deref(),
         };
         let client = context.client.clone();
         let client_id = context.client_id.clone();
@@ -850,6 +856,17 @@ impl DeviceServer {
                 })),
             })
         } else {
+            let loop_driver = if name.starts_with("loops.") {
+                Some(super::loop_runner::driver_for(
+                    self,
+                    caller,
+                    &holder,
+                    client.as_ref(),
+                    resolution.task.as_ref().map(|task| &task.id),
+                ))
+            } else {
+                None
+            };
             self.invoke(
                 name,
                 arguments,
@@ -863,6 +880,7 @@ impl DeviceServer {
                 &trace,
                 subject.as_ref(),
                 Some(&control),
+                loop_driver,
             )
             .await
         };

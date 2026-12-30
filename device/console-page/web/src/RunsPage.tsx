@@ -59,7 +59,9 @@ export function RunsPage({
   focusRunId = null,
   onFocusConsumed,
   deviceOnline,
-  onOpenTerminal
+  onOpenTerminal,
+  hidden = false,
+  onCountChange
 }: {
   grant: Grant;
   /** A run id carried from Activity; the page opens its record once, on arrival. */
@@ -69,6 +71,13 @@ export function RunsPage({
   deviceOnline?: boolean;
   /** Switch to the Terminal (the drawer's own tab); absent when no terminal is available. */
   onOpenTerminal?: () => void;
+  /** Kept mounted while another local-tools tab is active; hidden pages keep their rows and record. */
+  hidden?: boolean;
+  /**
+   * The count of loaded history rows, or null while unknown (not read yet, offline, or a failed
+   * first read). A caller may show it as a badge without adding a second read or any polling.
+   */
+  onCountChange?: (count: number | null) => void;
 }) {
   const t = useTr();
   const offline = deviceOnline === false;
@@ -111,8 +120,10 @@ export function RunsPage({
   const focused = useRef<string | null>(null);
   const focusRef = useRef<string | null>(focusRunId);
   const onFocusConsumedRef = useRef(onFocusConsumed);
+  const onCountChangeRef = useRef(onCountChange);
   focusRef.current = focusRunId;
   onFocusConsumedRef.current = onFocusConsumed;
+  onCountChangeRef.current = onCountChange;
 
   // Leaving an open record — for another run, a different machine or Close — retires its status.
   // `begin()` invalidates a read still in flight, so a late answer cannot describe the new row.
@@ -134,6 +145,7 @@ export function RunsPage({
       if (historyGate.stale(ticket)) return;
       listed.current = true;
       setHistory(rows);
+      onCountChangeRef.current?.(rows.length);
       setHistoryNote(historyNoteFor(rows, tr));
       const target = focusRef.current;
       if (target && focused.current !== target && showRef.current({ id: target } as RunRecord, true)) {
@@ -187,6 +199,8 @@ export function RunsPage({
     setDetailId(null);
     setDetailError(null);
     setFullCommand(false);
+    // A reset, a device switch or an offline machine leaves the count unknown until a read lands.
+    onCountChangeRef.current?.(null);
     // A MACHINE THE FLEET SAYS IS DOWN IS NOT ASKED — the read cannot reach it, and the page would
     // sit on "Reading the device's run history…" until the console's dial timed out.
     if (offline) {
@@ -341,7 +355,11 @@ export function RunsPage({
   const noteText = historyNote === HISTORY_READING ? readingHistory(t) : historyNote;
 
   return (
-    <div className="runs-page records-workspace">
+    <div
+      className="runs-page records-workspace"
+      hidden={hidden || undefined}
+      data-lf-runs-hidden={hidden ? "true" : undefined}
+    >
       <PageHeading
         level={2}
         title={t("运行历史", "Run history")}

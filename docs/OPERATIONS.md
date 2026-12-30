@@ -56,7 +56,7 @@ The local page is **React 19**, built into one HTML file and embedded by `summri
 ```bash
 cd device/console-page/web
 npm ci && npm run typecheck && npm test && npm run build
-npm run gate:local              # real-browser gate: 8 legs (local, home, states, layout, access, update, devices, en)
+npm run gate:local              # real-browser gate: 9 legs (local, home, states, layout, access, update, devices, records, en)
 cd ../../..
 scripts/build-web.sh --check    # fails when the committed dist/index.html or wasm freshness is stale
 ```
@@ -254,6 +254,22 @@ tool, caller/target, credential kind/id, holder, session, epoch, duration, statu
 `error`, `refused`, `sent_unacked`, …), a bounded sentence and diagnostics (`credential_name`,
 `error_kind`, `run_id`, `exit_code`). No arguments, output, bearer token or grant signature is
 stored. Local `/mcp` calls live in the local `events.jsonl` journal, not the group file.
+
+**Operation records and repro-loop reports.** `<data>/records.jsonl` is an append-only journal of
+record operations (save/update/delete/restore/use/purge) replayed on boot; `<data>/loops.jsonl`
+holds the newest 50 loop reports (at most 1 MiB). Both belong to the device and are copied with
+the rest of `<data>` by a backup/restore; nothing about them is synced to a group. No manual
+cleanup is needed: deleted records move to the recycle bin (200 records / 8 MiB) and the oldest
+deleted records are evicted automatically; the journal compacts itself atomically when it outgrows
+`2 * retained bytes + 1 MiB`, and a failed compaction leaves the old journal in place and retries
+on the next write (visible as `compaction_failures` / `compaction_pending` in
+`records.search`/`records.list` usage). A corrupt journal line (for example after an unclean
+shutdown) is skipped and counted in `usage.skipped_lines`; the valid lines still replay and the
+device still boots. `records.manage {id, op:"purge"}` is only the optional operator action for
+permanently removing one record already in the recycle bin. Audit rows reference record/loop ids
+only — record bodies, action arguments and raw outputs never enter the audit journal or a loop
+report. A running loop found at boot is marked `interrupted` and is never resumed; a restart
+loses the live loop, not its report.
 
 **Activity (advisory, partial).** The page's group Activity (设置 → 设备与群组 → 活动) reads
 `GET /api/group/audit?limit=200`, which fans out to every canonical member with a

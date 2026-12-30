@@ -1083,6 +1083,52 @@ describe("RunsPage", () => {
       view.unmount();
     }
   });
+
+  it("reports the loaded history count and keeps a hidden page's selection without refetching", async () => {
+    mocked.mockImplementation(async (_grant, name) => {
+      if (name === "runs.list") return JSON.stringify([HELLO, CARGO]);
+      if (name === "runs.get") return JSON.stringify(HELLO);
+      throw new Error(`the test did not expect ${name}`);
+    });
+    const onCountChange = vi.fn();
+    const view = render(<RunsPage grant={GRANT} onCountChange={onCountChange} />);
+    fireEvent.click(await screen.findByRole("button", { name: "echo hello" }));
+    await screen.findByRole("region", { name: "Run record" });
+    await waitFor(() => expect(onCountChange).toHaveBeenLastCalledWith(2));
+
+    view.rerender(<RunsPage grant={GRANT} onCountChange={onCountChange} hidden />);
+    expect(view.container.querySelector(".runs-page")).toHaveAttribute("hidden");
+    expect(view.container.querySelector(".runs-detail")).not.toBeNull();
+    expect(called("runs.list")).toHaveLength(1);
+    expect(called("runs.get")).toHaveLength(1);
+
+    view.rerender(<RunsPage grant={GRANT} onCountChange={onCountChange} hidden={false} />);
+    expect(view.container.querySelector(".runs-page")).not.toHaveAttribute("hidden");
+    expect(view.container.querySelector(".runs-detail")).not.toBeNull();
+    expect(called("runs.list")).toHaveLength(1);
+
+    // Going offline clears the history and makes the count unknown instead of keeping a stale badge.
+    view.rerender(<RunsPage grant={GRANT} deviceOnline={false} onCountChange={onCountChange} />);
+    await waitFor(() => expect(onCountChange).toHaveBeenLastCalledWith(null));
+  });
+
+  it("reports zero for an empty history and stays unknown until the first read lands", async () => {
+    let resolveList!: (value: string) => void;
+    const pending = new Promise<string>((resolve) => {
+      resolveList = resolve;
+    });
+    mocked.mockReturnValueOnce(pending);
+    const onCountChange = vi.fn();
+    render(<RunsPage grant={GRANT} onCountChange={onCountChange} />);
+    await waitFor(() => expect(onCountChange).toHaveBeenLastCalledWith(null));
+    expect(onCountChange.mock.calls.some(([count]) => typeof count === "number")).toBe(false);
+
+    await act(async () => {
+      resolveList("[]");
+      await pending;
+    });
+    await waitFor(() => expect(onCountChange).toHaveBeenLastCalledWith(0));
+  });
 });
 
 describe("RunsPage Chinese locale", () => {

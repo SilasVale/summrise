@@ -56,10 +56,15 @@ in **Chinese**. Never print or commit tokens, credentials or private keys.
   gated to its own origin; the local OS account is the operator boundary. There is no sign-in
   page, operator token, operator session cookie, public console origin or vendor cloud in the
   runtime path. AI tokens are client credentials and never grant page/admin rights.
-- **Current page shape.** Rail **工作台** / **设置**; 设置 tabs **AI 接入**, **更新**, **设备与群组**,
-  **高级**. The task thread is the read-only record, with the read-only **操作显示** card (newest
-  real frame, one **放大** dialog), the **本机工具** drawer (终端 / 文件 / 运行 / 屏幕), and the 2.2.14
-  desktop workbench only under **高级 → 旧版桌面视图（调试）**. The page declares `approval_ui=0` and
+- **Current page shape.** Rail **工作台** / **操作档案** / **设置**; 设置 tabs **AI 接入**, **更新**,
+  **设备与群组**, **高级**. The task thread is the read-only record, with the read-only **操作显示**
+  card (newest real frame, one **放大** dialog), the **本机工具** drawer (终端 / 文件 / 运行 / 屏幕),
+  and the 2.2.14 desktop workbench only under **高级 → 旧版桌面视图（调试）**. **操作档案** (`#records`,
+  `#records/<id>`) is this machine's operation-record dashboard: list/search/status/tag filters,
+  create/edit with revision conflict reload, delete to the recycle bin and restore/purge
+  confirmations, copy Markdown, repro actions and loop history, and a running-loop card whose only
+  control is **停止**. It shows no review/approval control and calls nothing when a remote machine is
+  selected. The page declares `approval_ui=0` and
   renders no pause, approval, takeover/handback, end, cancel or retry control; break-glass lives
   in the tray/menu **Stop AI Work** / **Resume AI Work** and `scripts/operator-stop`. See
   `docs/PRODUCT.md` for the 18 design rules.
@@ -67,9 +72,11 @@ in **Chinese**. Never print or commit tokens, credentials or private keys.
   explicit non-empty machine list) require `X-Summrise-Client-Id` + `X-Summrise-Client-Name`
   (optional `X-Summrise-Client-Version`) on every `tools/call` and a running task for non-ambient
   work (`client_identity_required` / `task_required`). `task.begin` requires a title, plan is
-  optional. `txn` is internal and never shown to AI or the page. The AI surface is 38 core + 19
-  full = 57 advertised + 7 operator-only/internal (`txn.*`, `browser.cast`,
-  `plugins.add/remove/restart`); the page/legacy catalogue stays 64. Profiles filter
+  optional. `txn` is internal and never shown to AI or the page. The AI surface is 49 core + 19
+  full = 68 advertised + 8 operator-only/internal (`txn.*`, `browser.cast`,
+  `plugins.add/remove/restart`, `records.manage`); the page/legacy catalogue stays 76. Records
+  and loops ride the same task gate and audit, and `records.manage` is refused `-32602` on AI
+  doors. Profiles filter
   `tools/list` only; authorization is unchanged.
 - **Group is hostless.** No fixed group host, no host address, no host aggregate or host-minted
   grants. Members replicate admin-signed state, approve changes together, and call a target
@@ -80,6 +87,20 @@ in **Chinese**. Never print or commit tokens, credentials or private keys.
   session state is boot-scoped, audit is durable; opening-tail rows are marked replay and ignored
   by the page's AI state. `operator.tasks_cleared` and authoritative task-list reads reconcile the
   list (the 2.2.20 ghost-row fix).
+- **Operation records and repro loops are device-local evidence, never a review queue.**
+  `records.*` store structured procedures in `<data>/records.jsonl` and `loops.*` run a record's
+  `repro.actions` as a background device job reported in `<data>/loops.jsonl`; both stay on the
+  machine, never sync to a group, and never carry raw outputs, screenshots, file bodies or
+  secrets (records apply conservative server-side redaction and mark `redacted: true`). Nothing
+  requires an operator to review, approve or confirm a record or a loop: ordering comes from
+  lexical relevance, the last loop result, use count and update time. `task.begin` may suggest up
+  to 3 `related_records`; `task.end({record})` validates first (invalid → task stays running),
+  saves under the reserved `task-end:<task_id>` key, and a storage failure never blocks ending.
+  A loop never prompts for approval (a policy `ask_tools` entry makes the tool unloopable,
+  `loop_tool_denied`), runs only the credential's already-allowed tools inside
+  `repro.workspace_root`, is never resumed after a restart (`interrupted`), and outlives the task
+  that started it. The contract is [CONNECT-MCP.md](docs/CONNECT-MCP.md) "Operation records" and
+  "Repro loops"; the design is [MASTER-DESIGN.md](docs/MASTER-DESIGN.md).
 - **Approvals and operator control are page-only.** Approval, pause, resume, takeover, handback
   and end are decided on the executing machine's local page; the AI cannot self-approve,
   self-resume, edit policy or reclaim a session. With `approval_ui=0`, an Ask fails fast

@@ -38,9 +38,13 @@ export const DESKTOP_TAIL_LINE_MAX = 160;
 
 // ── Task sets and summaries ─────────────────────────────────────────────────────────────────
 
-/** Legacy `handed_over` rows are still active work; completed/aborted/expired rows are not. */
+/**
+ * Whether the AI is still operating this task. A legacy `handed_over` row was taken over by the
+ * operator: it remains visible as active work, but the AI is paused and has no live card, so it
+ * must never be counted or announced as running.
+ */
 export function desktopTaskIsRunning(task: AiTask): boolean {
-  return task.state === "running" || task.state === "handed_over";
+  return task.state === "running";
 }
 
 function compareActivityNewestFirst(left: AiTask, right: AiTask): number {
@@ -53,7 +57,7 @@ function compareActivityNewestFirst(left: AiTask, right: AiTask): number {
   return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
 }
 
-/** Running tasks (including legacy handed-over rows), newest activity first; pure and stable. */
+/** AI-running tasks, newest activity first; pure and stable. Legacy handed-over rows are excluded. */
 export function desktopRunningTasks(tasks: readonly AiTask[]): AiTask[] {
   return tasks.filter(desktopTaskIsRunning).sort(compareActivityNewestFirst);
 }
@@ -188,6 +192,16 @@ export function desktopTopbarStatus(input: {
   const count = running.length;
   const failure = running.some(desktopTaskHasFailure);
   if (count === 0) {
+    // A legacy handed-over card has no live card and the AI is paused: say so instead of claiming
+    // AI activity or an idle machine that still holds a handed-over task.
+    if (known.some((task) => task.state === "handed_over")) {
+      return {
+        tone: "muted",
+        text: remote
+          ? t("只读观察 · 已交接", "Read-only · handed over")
+          : t("已交接 · AI 已暂停", "Handed over · AI paused")
+      };
+    }
     return {
       tone: "idle",
       text: remote ? t("只读观察 · 空闲 · 无任务运行中", "Read-only · Idle · no task running") : t("空闲 · 无任务运行中", "Idle · no task running")

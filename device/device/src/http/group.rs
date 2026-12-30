@@ -2045,7 +2045,7 @@ mod tests {
         assert_eq!(
             tools.len(),
             registry_count - crate::operator::access::AI_INTERNAL_TOOLS.len(),
-            "the default fleet scope is every registry tool except the seven internal/operator-only tools: {create}"
+            "the default fleet scope is every registry tool except the eight internal/operator-only tools: {create}"
         );
 
         // A blank name is refused before any host call.

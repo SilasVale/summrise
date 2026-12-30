@@ -108,7 +108,7 @@ Open Summrise (or `http://127.0.0.1:<port>/` on this machine). There is no sign-
 token or session cookie: the page is served on loopback and guarded by the loopback/same-origin
 gate, so if you can open it on the box, you are the operator.
 
-The page is one local page: one left rail **工作台** / **设置**, one topbar; 设置 has tabs **AI 接入**,
+The page is one local page: one left rail **工作台** / **操作档案** / **设置**, one topbar; 设置 has tabs **AI 接入**,
 **更新**, **设备与群组** and **高级**. The **工作台** is the one-task page's task-thread record: the
 read-only `操作显示` card inside a running task (honest live/paused/disconnected badge, newest real
 frame, one `放大` dialog with 画面/终端/命令 tabs; a watched task that ends keeps its final frame in
@@ -129,6 +129,14 @@ subfolder instead of truncating or calling the folder unreadable. A typed device
 machine could not read the folder; only a transport failure says to check that the machine is
 online. The device itself can page any folder.
 
+**操作档案.** The third rail destination is this machine's operation-record dashboard
+(`#records`, `#records/<record-id>`): search, last-loop status and tag filters, a record's steps,
+verification, notes, tags, optional repro actions and provenance, loop history, and create/edit
+with conflict reload. Delete moves a record to the recycle bin (restore or permanently delete
+from there). A running repro loop shows a progress card with **停止**; the page never starts a
+loop, adds no review/approval control and sends no records request when a remote machine is
+selected (records stay on each machine).
+
 Break-glass stop/resume is outside the page: the desktop tray/menu **Stop AI Work** / **Resume AI
 Work** and `scripts/operator-stop` (§4 and [`OPERATIONS.md`](OPERATIONS.md)). The page declares
 `approval_ui=0`, so an `ask_tools` / `browser_actions=ask` policy fails fast with
@@ -140,7 +148,7 @@ Onboarding is one card with three choices: **Use this machine only**, **Create a
 **Join a group**; while local there is no group entry, and joining later is via 设置 → 设备与群组
 (the group panel) and onboarding. [`PRODUCT.md`](PRODUCT.md) owns the page shape and rules;
 [`MASTER-DESIGN.md`](MASTER-DESIGN.md) owns the design rationale and page rules. The local-origin
-real-browser gate is `npm run gate:local` in `device/console-page/web` (8 legs: local, home,
+real-browser gate is `npm run gate:local` in `device/console-page/web` (9 legs: local, home,
 states, layout, access, update, devices, en).
 
 ## 4. Connect a client
@@ -193,13 +201,28 @@ facts and the approval/emergency-stop reference. The full client contract is
    value is shown once (connection code) and stored only as a hash. `last_used` is not tracked
    per call; use Activity to see calls. AI tokens are client credentials, never a way to sign in
    to the page or gain admin rights.
-5. **Profiles.** By default an AI credential gets the lean **core** profile (38 tools); the
+5. **Profiles.** By default an AI credential gets the lean **core** profile (49 tools); the
    **full** profile (assigned per credential; the one-button **连接 AI** path uses the core
-   default) adds 19 management tools (57 advertised); 7 tools are operator-only/internal —
-   `txn.*`, `browser.cast` and `plugins.add`/`remove`/`restart` — and are never advertised to AI.
-   The AI full profile keeps `plugins.list`/`inspect`/`logs`; the page/legacy catalogue stays at
-   64 tools. Profiles filter `tools/list` only (list-only: authorization is unchanged); the exact
-   38/19/7 split is pinned in `device/device/src/operator/access.rs`.
+   default) adds 19 management tools (68 advertised); 8 tools are operator-only/internal —
+   `txn.*`, `browser.cast`, `plugins.add`/`remove`/`restart` and `records.manage` — and are never
+   advertised to AI. The AI full profile keeps `plugins.list`/`inspect`/`logs`; the page/legacy
+   catalogue stays at 76 tools. Profiles filter `tools/list` only (list-only: authorization is
+   unchanged); the exact 49/19/8 split is pinned in `device/device/src/operator/access.rs`.
+   A token minted before records and loops keeps its signed tool snapshot; re-mint it (or edit
+   its tool scope) to give that client `records.*` / `loops.*`.
+6. **Operation records and repro loops.** The core profile includes seven record tools
+   (`records.save/update/delete/restore/get/search/list`) and four loop tools
+   (`loops.start/status/stop/list`). They ride the task gate: the AI calls `task.begin` first;
+   `task.begin` may return up to three `related_records`, and `task.end` accepts an optional
+   `record` that is validated, saved and linked to the task before it ends (an invalid record
+   leaves the task running; a storage failure still ends the task and reports `saved:false`).
+   Records live only on this machine under `<data>/records.jsonl`; there is **no operator review,
+   approval or confirmation step** for a record. A record's optional `repro.actions` can be run as
+   a background loop (`loops.start`), which uses only tools the starting credential, profile and
+   policy already allow, never prompts for approval, and is stopped by `loops.stop` or the
+   tray/menu **Stop AI Work**. Schemas, caps and errors are in
+   [`CONNECT-MCP.md`](CONNECT-MCP.md#operation-records) and
+   [`CONNECT-MCP.md`](CONNECT-MCP.md#repro-loops).
 
 ## 5. Make the first call
 
@@ -297,8 +320,8 @@ record.
 
 Plugin mutations are **operator-only**: the page installs, removes and restarts; an AI
 full-profile credential keeps `plugins.list`/`inspect`/`logs` only, and an AI call to
-`plugins.add`/`remove`/`restart` is refused with `-32602` (the AI surface is 38 core + 19 full =
-57 advertised + 7 operator-only/internal). Plugin code runs unsandboxed as the device user —
+`plugins.add`/`remove`/`restart` is refused with `-32602` (the AI surface is 49 core + 19 full =
+68 advertised + 8 operator-only/internal). Plugin code runs unsandboxed as the device user —
 install only code you trust. A plugin tool is a tool like any other: with the default empty
 `ask_tools` it executes automatically; under an explicit ask policy it needs an approval-capable
 local page to decide.

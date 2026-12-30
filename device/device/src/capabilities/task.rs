@@ -13,7 +13,7 @@ use summrise_core::task::{
     TaskTextError, TASK_IDLE_MAX_MS, TASK_IDLE_MIN_MS, TASK_LIST_MAX_LIMIT,
 };
 
-use crate::capabilities::Ctx;
+use crate::capabilities::{records, Ctx};
 use crate::mcp::{parse, ToolError, TASK_TITLE_INVALID_HINT};
 use crate::txns::TaskError;
 
@@ -58,6 +58,9 @@ struct EndArgs {
     /// answers a named `-32602` argument error rather than a serde shape message.
     outcome: Option<String>,
     reason: Option<String>,
+    /// Optional operation record, same content fields as `records.save`; validated before the task
+    /// ends and saved under the reserved key. A missing or failing record never blocks ending.
+    record: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -163,7 +166,25 @@ pub async fn call(
                     payload,
                 );
             }
-            Ok(begin.task.begin_json().to_string())
+            let mut badge = begin.task.begin_json();
+            // §5.1 of the records design: related operation records are a suggestion, never a
+            // precondition. Lexical matching over the task title and plan steps; empty means the
+            // field is omitted. Failure to match leaves the badge exactly as it was.
+            let plan_steps: Vec<String> = begin
+                .task
+                .plan
+                .as_ref()
+                .map(|plan| plan.iter().map(|step| step.title.clone()).collect())
+                .unwrap_or_default();
+            let related = ctx
+                .records
+                .related(&begin.task.title, &plan_steps, 3, &|id| {
+                    ctx.loops.evidence_for(id)
+                });
+            if !related.is_empty() {
+                badge["related_records"] = json!(related);
+            }
+            Ok(badge.to_string())
         }
         "task.update" => {
             let arguments: UpdateArgs = parse(arguments, tool)?;
@@ -222,6 +243,45 @@ pub async fn call(
                 ),
                 None => None,
             };
+            let record_attempted = arguments
+                .record
+                .as_ref()
+                .is_some_and(|value| !value.is_null());
+            // Ownership/state is checked before the record is validated or saved: a foreign holder
+            // cannot attach a record to someone else's task, and an invalid record leaves the task
+            // running untouched.
+            let Some(pre) = ctx.txns.task(&id) else {
+                return Err(task_error(tool, TaskError::Unknown));
+            };
+            crate::txns::check_task_owner(&pre, &ctx.holder)
+                .map_err(|error| task_error(tool, error))?;
+            let content = match arguments.record.as_ref().filter(|value| !value.is_null()) {
+                Some(value) => Some(records::parse_task_end_record(value)?),
+                None => None,
+            };
+            let mut saved: Option<records::Record> = None;
+            let mut save_failure: Option<records::RecordsError> = None;
+            if let Some(content) = content {
+                match records::save_task_end_record(ctx, content, &pre) {
+                    Ok(record) => saved = Some(record),
+                    // Validation happened before the save; an Invalid here means the store refused
+                    // content the pre-check accepted, which is still a `record_invalid` and must
+                    // leave the task running (never a silent "saved:false").
+                    Err(error) if error.code() == "record_invalid" => {
+                        return Err(ToolError::Declined {
+                            kind: "record_invalid",
+                            message: format!(
+                                "{tool}: record_invalid: {error}; next: {}",
+                                error.next()
+                            ),
+                            data: Some(error.data()),
+                        });
+                    }
+                    // Storage failure never blocks ending: the receipt carries the error and the
+                    // task still ends.
+                    Err(error) => save_failure = Some(error),
+                }
+            }
             let task = ctx
                 .txns
                 .end_task(&id, &ctx.holder, state, reason.as_deref(), now)
@@ -233,7 +293,40 @@ pub async fn call(
                 Some(ctx.trace),
                 task.ended_event(reason.as_deref(), Some(ctx.trace)),
             );
-            Ok(task.receipt_json().to_string())
+            let mut receipt = task.receipt_json();
+            if record_attempted {
+                receipt["record"] = match (&saved, &save_failure) {
+                    (Some(record), _) => json!({
+                        "saved": true,
+                        "id": record.id,
+                        "revision": record.revision,
+                    }),
+                    (None, Some(error)) => json!({
+                        "saved": false,
+                        "error": {
+                            "code": error.code(),
+                            "message": error.to_string(),
+                            "next": error.next(),
+                        },
+                    }),
+                    (None, None) => json!({ "saved": false }),
+                };
+            }
+            let for_task = ctx.records.count_for_task(id.as_str());
+            receipt["records"] = json!({ "for_task": for_task });
+            // The hint closes the flywheel for a substantial task that ended with no record at all.
+            // A task that already tried to save and failed has the error's own `next`; the hint
+            // would only repeat it for a task that has already ended.
+            let non_trivial = task.plan.as_ref().is_some_and(|plan| !plan.is_empty())
+                || task.calls >= 3
+                || task.sessions.len() >= 3
+                || task.duration_ms() >= 30_000;
+            if !record_attempted && non_trivial && for_task == 0 {
+                receipt["record_hint"] = json!(
+                    "This task was non-trivial and has no operation record. If the procedure is repeatable, next time save one (records.save, or pass `record` to task.end) with title, scenario, steps, verification, notes and tags."
+                );
+            }
+            Ok(receipt.to_string())
         }
         "task.status" => {
             let arguments: StatusArgs = parse(arguments, tool)?;

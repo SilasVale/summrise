@@ -122,6 +122,8 @@ pub(crate) async fn record_task_expiry(
         client_name,
         client_version,
         caller_device_id: caller_device_id.as_deref(),
+        loop_id: None,
+        started_by: None,
     };
     audit
         .begin_enriched(
@@ -191,6 +193,10 @@ pub(crate) struct AuditIdentity<'a> {
     /// The AI client's self-reported name/version (bounded attribution, never identity).
     pub(crate) client_name: Option<&'a str>,
     pub(crate) client_version: Option<&'a str>,
+    /// The repro loop an action row (or a `loops.*` call) belongs to, when any.
+    pub(crate) loop_id: Option<&'a str>,
+    /// The holder identity that started the loop, when any.
+    pub(crate) started_by: Option<&'a str>,
 }
 
 /// One `begin` line: the authorization decision was made and the capability is about to run.
@@ -254,6 +260,12 @@ struct AuditBegin<'a> {
     client_name: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     client_version: Option<&'a str>,
+    /// The repro loop this row belongs to; additive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    loop_id: Option<&'a str>,
+    /// The holder identity that started the loop; additive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_by: Option<&'a str>,
 }
 
 /// One `end` line: the call returned. `error_kind` is a closed set of names, never a message and
@@ -314,6 +326,12 @@ struct AuditEnd<'a> {
     client_name: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     client_version: Option<&'a str>,
+    /// The repro loop this row belongs to; additive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    loop_id: Option<&'a str>,
+    /// The holder identity that started the loop; additive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_by: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     duration_ms: Option<u64>,
     /// Closed outcome word: `"ok"`, `"refused"` or `"error"`. `ok`/`error_kind` keep their exact
@@ -545,6 +563,8 @@ impl Audit {
             client_id: identity.client_id,
             client_name: identity.client_name,
             client_version: identity.client_version,
+            loop_id: identity.loop_id,
+            started_by: identity.started_by,
         })
         .await
     }
@@ -585,6 +605,8 @@ impl Audit {
             client_id: None,
             client_name: None,
             client_version: None,
+            loop_id: None,
+            started_by: None,
         })
         .await
     }
@@ -676,6 +698,8 @@ impl Audit {
                 client_id: identity.client_id,
                 client_name: identity.client_name,
                 client_version: identity.client_version,
+                loop_id: identity.loop_id,
+                started_by: identity.started_by,
                 duration_ms,
                 result,
             })

@@ -400,8 +400,8 @@ async fn full_ai_token_plugin_mutations_are_refused_without_side_effects_while_t
         .collect();
     assert_eq!(
         names.len(),
-        57,
-        "the full AI profile is 57 tools: {names:?}"
+        68,
+        "the full AI profile is 68 tools: {names:?}"
     );
     for kept in ["plugins.list", "plugins.inspect", "plugins.logs"] {
         assert!(names.contains(&kept), "full keeps {kept}: {names:?}");

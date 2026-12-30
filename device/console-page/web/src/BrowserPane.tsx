@@ -90,7 +90,8 @@ export function BrowserPane({
   deviceId = null,
   deviceOnline,
   openBrowser,
-  onOpenBrowserHandled
+  onOpenBrowserHandled,
+  active = true
 }: {
   grant: Grant;
   /** The machine this view draws, so a failed launch is remembered per machine. */
@@ -103,6 +104,11 @@ export function BrowserPane({
   openBrowser?: { url: string; nonce: number };
   /** Called once the address is in the field. */
   onOpenBrowserHandled?: () => void;
+  /**
+   * Whether the pane's host is on screen. A hidden host is not the document's hidden tab: the live
+   * view keeps its toggle and target, but its timer does not ask the device for pictures nobody sees.
+   */
+  active?: boolean;
 }) {
   const t = useTr();
   const offline = deviceOnline === false;
@@ -530,7 +536,7 @@ export function BrowserPane({
     };
 
     const startTimer = () => {
-      if (timer !== undefined || document.hidden) return;
+      if (timer !== undefined || document.hidden || !active) return;
       timer = window.setInterval(() => {
         if (!document.hidden) void tick();
       }, LIVE_MS);
@@ -539,7 +545,7 @@ export function BrowserPane({
     // A hidden tab does not keep asking the device for pictures nobody can see. Coming back visible
     // restarts the interval only while the toggle is still on, which is the only way this effect runs.
     const onVisibility = () => {
-      if (document.hidden) stopTimer();
+      if (document.hidden || !active) stopTimer();
       else startTimer();
     };
 
@@ -550,7 +556,7 @@ export function BrowserPane({
       stopTimer();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [live, grant, deviceId, offline, target]);
+  }, [live, active, grant, deviceId, offline, target]);
 
   const toggleLive = () => {
     if (live) {

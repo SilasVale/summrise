@@ -7,7 +7,7 @@
 > `plugins.restart` are **not** in any AI profile: the local page (**本机 · 工具 → Plugins**; the
 > page bridge keeps the calls) is the only install/remove/restart path, and an AI door (`/mcp`,
 > `/mcp/all`) does not advertise them and refuses a `tools/call` with `-32602`. The AI full
-> profile keeps `plugins.list`, `plugins.inspect` and `plugins.logs`; the 64-tool page catalogue
+> profile keeps `plugins.list`, `plugins.inspect` and `plugins.logs`; the 76-tool page catalogue
 > keeps all six. Install only trusted code: a plugin runs unsandboxed as the device user (SYSTEM
 > when the service runs as SYSTEM).
 
@@ -258,7 +258,7 @@ token scope and in Activity with no special case.
 **AI profile (2.2.15 A3):** `plugins.list`, `plugins.inspect` and `plugins.logs` are in the AI
 **full** profile; `plugins.add`, `plugins.remove` and `plugins.restart` are operator/page-only (not
 in any AI profile; AI doors refuse them with `-32602`). The page/legacy doors keep all six, and the
-64-tool page catalogue is unchanged.
+76-tool page catalogue keeps all six.
 
 **Add.** The hub canonicalises the path, requires a directory, reads and validates `plugin.json`,
 refuses a namespace or id that is taken, refuses a namespace that is a built-in capability, checks

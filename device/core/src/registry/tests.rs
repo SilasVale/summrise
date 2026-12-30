@@ -7,7 +7,7 @@
 use super::*;
 
 #[test]
-fn the_registry_declares_the_whole_surface_and_fifteen_capabilities() {
+fn the_registry_declares_the_whole_surface_and_seventeen_capabilities() {
     let tools: Vec<&str> = CAPABILITIES
         .iter()
         .flat_map(|capability| capability.tools)
@@ -16,10 +16,10 @@ fn the_registry_declares_the_whole_surface_and_fifteen_capabilities() {
 
     assert_eq!(
         CAPABILITIES.len(),
-        15,
-        "fifteen capabilities declare the surface"
+        17,
+        "seventeen capabilities declare the surface"
     );
-    assert_eq!(tools.len(), 64, "the surface is 64 tools");
+    assert_eq!(tools.len(), 76, "the surface is 76 tools");
     assert_eq!(
         tools,
         [
@@ -33,6 +33,18 @@ fn the_registry_declares_the_whole_surface_and_fifteen_capabilities() {
             "memory.search",
             "memory.list",
             "memory.export",
+            "records.save",
+            "records.update",
+            "records.delete",
+            "records.restore",
+            "records.get",
+            "records.search",
+            "records.list",
+            "records.manage",
+            "loops.start",
+            "loops.status",
+            "loops.stop",
+            "loops.list",
             "terminal.create",
             "terminal.write",
             "terminal.read",
@@ -102,7 +114,7 @@ fn the_destructive_flag_is_the_declared_value() {
     // row at all. **One of those, `system.process_kill`, is destructive** — a kill signal that
     // anyone could send through a token that never consented, with the flag that authorizes it
     // unasserted.
-    let expected: [(&str, bool); 64] = [
+    let expected: [(&str, bool); 76] = [
         ("files.read", false),
         ("files.write", true),
         ("files.mkdir", false),
@@ -113,6 +125,18 @@ fn the_destructive_flag_is_the_declared_value() {
         ("memory.search", false),
         ("memory.list", false),
         ("memory.export", false),
+        ("records.save", true),
+        ("records.update", true),
+        ("records.delete", true),
+        ("records.restore", true),
+        ("records.get", false),
+        ("records.search", false),
+        ("records.list", false),
+        ("records.manage", true),
+        ("loops.start", true),
+        ("loops.status", false),
+        ("loops.stop", true),
+        ("loops.list", false),
         ("terminal.create", true),
         ("terminal.write", true),
         ("terminal.read", false),
@@ -428,7 +452,7 @@ fn every_tool_declares_its_transaction_policy() {
         .flat_map(|capability| capability.tools)
         .map(|tool| tool.name)
         .collect();
-    assert_eq!(declared.len(), 64, "the surface is 64 tools");
+    assert_eq!(declared.len(), 76, "the surface is 76 tools");
 
     let mut required = 0;
     for name in &declared {
@@ -449,8 +473,8 @@ fn every_tool_declares_its_transaction_policy() {
         "the three policies partition the surface"
     );
     assert_eq!(
-        required, 38,
-        "1 Bootstrap + 25 ExemptRead + 38 Required = 64"
+        required, 50,
+        "1 Bootstrap + 25 ExemptRead + 50 Required = 76"
     );
 
     // The other direction: a policy row for a name the registry does not declare is a stale row

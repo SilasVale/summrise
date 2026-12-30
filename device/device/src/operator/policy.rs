@@ -44,7 +44,7 @@ pub(crate) const BROWSER_ACTIONS: [&str; 5] = [
 ];
 
 /// The closed read-only set: these never ask and cannot be added to `ask_tools`.
-pub(crate) const READ_ONLY_TOOLS: [&str; 29] = [
+pub(crate) const READ_ONLY_TOOLS: [&str; 34] = [
     "state.get",
     "host.facts",
     "terminal.list",
@@ -74,6 +74,11 @@ pub(crate) const READ_ONLY_TOOLS: [&str; 29] = [
     "task.status",
     "task.list",
     "screen.capture",
+    "records.get",
+    "records.search",
+    "records.list",
+    "loops.status",
+    "loops.list",
 ];
 
 /// Most tool names one policy scope may ask for.

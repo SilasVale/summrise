@@ -13,9 +13,11 @@ pub mod files;
 pub mod forward;
 pub mod host;
 pub mod journal;
+pub mod loops;
 pub mod memory;
 pub mod monitor;
 pub mod plugins;
+pub mod records;
 pub mod runs;
 pub mod screen;
 pub mod state;
@@ -43,6 +45,8 @@ pub const IMAGE_FULL_SIDE: u32 = 4096;
 pub const DECLARED: &[&crate::registry::Capability] = &[
     &files::CAPABILITY,
     &memory::CAPABILITY,
+    &records::CAPABILITY,
+    &loops::CAPABILITY,
     &terminal::CAPABILITY,
     &browser::CAPABILITY,
     &monitor::CAPABILITY,

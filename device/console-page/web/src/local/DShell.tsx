@@ -1,6 +1,6 @@
 /**
- * The 2026-12-27 two-destination shell: one 56px topbar (brand, machine selector, status, language)
- * and one 68px labelled rail with 工作台 and 设置 only. No pending pill, task picker, avatar menu or
+ * The three-destination shell: one 56px topbar (brand, machine selector, status, language) and one
+ * 68px labelled rail with 工作台, 操作档案 and 设置. No pending pill, task picker, avatar menu or
  * page-level pause/approval controls. The old four-destination DTopbar/DRail remain in DWorkbench
  * for the retained 2.2.14 components/tests but are not mounted by the product page.
  */
@@ -12,14 +12,17 @@ import type { HomeStatus } from "./dHomeModel";
 export type DShellMachineOption = { key: string; name: string; online: boolean; remote: boolean };
 
 export type DShellProps = {
-  active: "home" | "settings";
+  active: "home" | "records" | "settings";
   machineOptions: readonly DShellMachineOption[];
   machineKey: string;
   onSelectMachine: (key: string) => void;
   status: HomeStatus;
   groupState: string;
   onHome: () => void;
+  onRecords: () => void;
   onSettings: () => void;
+  /** A loop is running on this machine; the records destination shows a quiet indicator. */
+  loopRunning?: boolean;
   children: ReactNode;
 };
 
@@ -39,6 +42,15 @@ function IconSettings() {
       <circle cx="9" cy="6" r="2.2" fill="currentColor" stroke="none" />
       <circle cx="15" cy="12" r="2.2" fill="currentColor" stroke="none" />
       <circle cx="8" cy="18" r="2.2" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function IconRecords() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M5 4h11l3 3v13H5z" />
+      <path d="M8 9h8M8 13h8M8 17h5" />
     </svg>
   );
 }
@@ -120,6 +132,29 @@ export function DShell(props: DShellProps) {
               <IconWorkbench />
             </span>
             <span className="rnav-label">{tr("工作台", "Workbench")}</span>
+          </button>
+          <button
+            type="button"
+            className={"rnav" + (props.active === "records" ? " on" : "")}
+            data-lf-rail-btn="records"
+            aria-current={props.active === "records" ? "page" : undefined}
+            title={tr("操作档案", "Records")}
+            aria-label={tr("操作档案", "Records")}
+            onClick={props.onRecords}
+          >
+            <span className="rnav-ico">
+              <IconRecords />
+            </span>
+            <span className="rnav-label">{tr("操作档案", "Records")}</span>
+            {props.loopRunning === true && (
+              <span
+                className="rnav-loop"
+                data-lf-rail-loop="running"
+                role="img"
+                aria-label={tr("循环中", "Loop running")}
+                title={tr("有循环正在运行，打开操作档案可停止", "A loop is running; open Records to stop it")}
+              />
+            )}
           </button>
           <button
             type="button"

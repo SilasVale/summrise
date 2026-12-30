@@ -73,6 +73,7 @@ import { ScreenPage } from "../ScreenPage";
 import { TerminalWorkspace } from "../TerminalWorkspace";
 import { callTool, type Grant } from "../terminal";
 import type { RunRecord } from "../runFormat";
+import { DRecords } from "./DRecords";
 import { cancelCall, clearTestTasks, endTask as endTaskApi, handback as handbackApi, takeover as takeoverApi } from "./operatorApi";
 import { readAccessClients } from "./accessApi";
 import type { PanelView } from "./LocalGroup";
@@ -572,6 +573,11 @@ export function LocalApp({
   const [localTools, setLocalTools] = useState<{ tab: DLocalTool; runId: string | null } | null>(null);
   const [filesDirty, setFilesDirty] = useState(false);
   const [filesSeen, setFilesSeen] = useState(false);
+  const [terminalSeen, setTerminalSeen] = useState(false);
+  const [runsSeen, setRunsSeen] = useState(false);
+  const [screenSeen, setScreenSeen] = useState(false);
+  const [runsCount, setRunsCount] = useState<number | null>(null);
+  const [recordsLoopRunning, setRecordsLoopRunning] = useState(false);
   const [filesLeave, setFilesLeave] = useState<{ token: number; commit: () => void } | null>(null);
   const lastLocalTool = useRef<DLocalTool>("terminal");
   const [windowOpenRequest, setWindowOpenRequest] = useState<{ window: AiWindowKind; nonce: number } | null>(null);
@@ -881,9 +887,11 @@ export function LocalApp({
             : tr("高级", "Advanced");
     document.title = onboarding
       ? C.titleSetup
-      : route.kind === "settings"
-        ? `${settingsLabel(route.tab)} · ${tr("设置", "Settings")} · Summrise`
-        : C.titleWorkbench;
+      : route.kind === "records"
+        ? `${tr("操作档案", "Records")} · Summrise`
+        : route.kind === "settings"
+          ? `${settingsLabel(route.tab)} · ${tr("设置", "Settings")} · Summrise`
+          : C.titleWorkbench;
   }, [onboarding, route, locale, C, tr]);
 
   const localEndpoint = status?.mcp.local ?? snapshot?.mcpEndpoint ?? `${window.location.origin}/mcp`;
@@ -1466,15 +1474,25 @@ export function LocalApp({
     [leaveLocalFiles]
   );
 
-  // Keep Files mounted once visited so switching tabs preserves the editor and folder. A fresh
-  // drawer starts with the file tab unvisited, so opening Terminal alone makes no file reads.
+  // Keep each visited local-tools tab mounted (hidden while another tab is active) so a tab switch
+  // preserves the Files draft/folder, attached Terminal sessions, Runs selection and Screen
+  // picture. A fresh drawer starts with only the requested tab mounted, so opening Terminal alone
+  // makes no file or run-history reads. Hidden Terminal/Screen stop their own feeds/timers via
+  // `visible`/`hidden`; Runs only ever reads on mount, device change or an explicit refresh.
   useEffect(() => {
     if (localTools === null) {
       setFilesSeen(false);
+      setTerminalSeen(false);
+      setRunsSeen(false);
+      setScreenSeen(false);
+      setRunsCount(null);
       setFilesLeave(null);
       return;
     }
     if (localTools.tab === "files") setFilesSeen(true);
+    else if (localTools.tab === "terminal") setTerminalSeen(true);
+    else if (localTools.tab === "runs") setRunsSeen(true);
+    else if (localTools.tab === "screen") setScreenSeen(true);
   }, [localTools]);
   const openTaskRun = useCallback(() => {
     if (taskForPage === null || selected.remote) return;
@@ -1652,13 +1670,18 @@ export function LocalApp({
 
   // ── Interactive / embedded window content (only mounted in its window) ─────────────────────
   const interactiveTerminal = (
-    <div className="lf-terminal-host" data-lf-tab-body="true" data-lf-tab="terminal">
+    <div
+      className="lf-terminal-host"
+      data-lf-tab-body="true"
+      data-lf-tab="terminal"
+      hidden={localTools?.tab !== "terminal" || undefined}
+    >
       <div className="terminal-page lf-terminal-page">
         <section className="panel terminal-panel">
           <TerminalWorkspace
             key={grant.deviceId}
             grant={grant}
-            visible
+            visible={localTools?.tab === "terminal" && taskForPage?.state !== "handed_over"}
             deviceOnline={selected.online}
             lastSeenMs={null}
             deviceName={selected.name}
@@ -1695,6 +1718,8 @@ export function LocalApp({
     <RunsPage
       grant={grant}
       focusRunId={localTools?.tab === "runs" ? localTools.runId : null}
+      hidden={localTools?.tab !== "runs"}
+      onCountChange={setRunsCount}
       onOpenTerminal={
         taskForPage?.state === "handed_over" ? undefined : () => selectLocalTool("terminal")
       }
@@ -1713,6 +1738,7 @@ export function LocalApp({
       grant={grant}
       deviceId={selected.id}
       view={screenView}
+      hidden={localTools?.tab !== "screen"}
       onViewChange={(next) => {
         setScreenView(next);
       }}
@@ -2324,16 +2350,28 @@ export function LocalApp({
       activeTab={localTools.tab}
       onSelectTab={selectLocalTool}
       onClose={closeLocalTools}
-      runsCount={null}
+      runsCount={runsCount}
     >
-      {localTools.tab === "terminal" && taskForPage?.state !== "handed_over" && interactiveTerminal}
+      {terminalSeen && taskForPage?.state !== "handed_over" && interactiveTerminal}
       {filesSeen && embeddedFiles}
-      {localTools.tab === "runs" && embeddedRuns}
-      {localTools.tab === "screen" && embeddedScreen}
+      {runsSeen && embeddedRuns}
+      {screenSeen && embeddedScreen}
     </DLocalToolsDrawer>
   ) : null;
 
   const goSettingsFromRail = () => goSettings(route.kind === "settings" ? route.tab : "access");
+  const goRecordsFromRail = () => go({ kind: "records", id: null });
+  // Records belong to this machine only. With a remote machine selected the page explains that
+  // and calls nothing, so the local grant is always this machine's and remote is an explicit flag.
+  const recordsNode = (
+    <DRecords
+      grant={selected.remote ? null : { deviceId: thisId, envelope: null }}
+      remote={selected.remote}
+      recordId={route.kind === "records" ? (route.id ?? undefined) : undefined}
+      onSelectRecord={(id) => go(id === null ? { kind: "records", id: null } : { kind: "records", id })}
+      onRunningLoopsChange={setRecordsLoopRunning}
+    />
+  );
   return (
     <div
       className="app d-app dh-app"
@@ -2347,7 +2385,7 @@ export function LocalApp({
     >
       {skipLink}
       <DShell
-        active={route.kind === "settings" ? "settings" : "home"}
+        active={route.kind === "records" ? "records" : route.kind === "settings" ? "settings" : "home"}
         machineOptions={machineOptions.map((option) => ({
           key: option.key,
           name: option.name,
@@ -2359,9 +2397,11 @@ export function LocalApp({
         status={homeStat}
         groupState={shellGroupState}
         onHome={goWorkbench}
+        onRecords={goRecordsFromRail}
         onSettings={goSettingsFromRail}
+        loopRunning={recordsLoopRunning}
       >
-        {route.kind === "settings" ? settingsNode : homeNode}
+        {route.kind === "settings" ? settingsNode : route.kind === "records" ? recordsNode : homeNode}
       </DShell>
       {liveOverlay}
       {localToolsDrawer}

@@ -461,6 +461,17 @@ async fn the_tool_list_is_exactly_the_registrys_tools() {
             "memory.search",
             "memory.list",
             "memory.export",
+            "records.save",
+            "records.update",
+            "records.delete",
+            "records.restore",
+            "records.get",
+            "records.search",
+            "records.list",
+            "loops.start",
+            "loops.status",
+            "loops.stop",
+            "loops.list",
             "terminal.create",
             "terminal.write",
             "terminal.read",
@@ -492,15 +503,16 @@ async fn the_tool_list_is_exactly_the_registrys_tools() {
         ],
         "the default /mcp surface is the core AI profile, in registry order"
     );
-    assert_eq!(names.len(), 38, "core profile tool count");
+    assert_eq!(names.len(), 49, "core profile tool count");
     assert!(
         names.iter().all(|name| !name.starts_with("txn.")
             && *name != "browser.cast"
             && *name != "browser.shutdown"
             && *name != "plugins.add"
             && *name != "plugins.remove"
-            && *name != "plugins.restart"),
-        "internal txn.*, browser.cast, operator-only plugin mutations and full-only management never appear in core: {names:?}"
+            && *name != "plugins.restart"
+            && *name != "records.manage"),
+        "internal txn.*, browser.cast, operator-only plugin mutations and records.manage, and full-only management never appear in core: {names:?}"
     );
     for tool in tools {
         let name = tool["name"].as_str().expect("a tool name");
@@ -591,7 +603,7 @@ async fn the_install_profile_is_opt_in_full_through_access_and_never_advertises_
             .as_array()
             .unwrap()
             .len(),
-        38
+        49
     );
     assert_eq!(
         clients["profiles"]["full"]["tools"]
@@ -639,7 +651,7 @@ async fn the_install_profile_is_opt_in_full_through_access_and_never_advertises_
     let message = message_json(client.request("tools/list", json!({})).await).await;
     let full = tool_names_of(&message);
     assert_eq!(full, expected_profile_tools(AiProfile::Full));
-    assert_eq!(full.len(), 57, "core 38 + full 19");
+    assert_eq!(full.len(), 68, "core 49 + full 19");
     for expected in [
         "forward.add",
         "forward.remove",
@@ -771,13 +783,18 @@ async fn fleet_caller_tools_list_uses_the_token_profile_and_legacy_doors_keep_th
     let reply = server.handle(&request, fleet).await;
     let full = tool_names_of(&reply);
     assert_eq!(full, expected_profile_tools(AiProfile::Full));
-    assert_eq!(full.len(), 57);
+    assert_eq!(full.len(), 68);
     assert!(full.iter().any(|name| name == "forward.add"));
     assert!(full.iter().any(|name| name == "browser.shutdown"));
     assert!(full.iter().any(|name| name == "plugins.list"));
     assert!(!full.iter().any(|name| name.starts_with("txn.")));
     assert!(!full.iter().any(|name| name == "browser.cast"));
-    for operator_only in ["plugins.add", "plugins.remove", "plugins.restart"] {
+    for operator_only in [
+        "plugins.add",
+        "plugins.remove",
+        "plugins.restart",
+        "records.manage",
+    ] {
         assert!(
             !full.iter().any(|name| name == operator_only),
             "the full profile never advertises the operator-only {operator_only}"
@@ -805,12 +822,17 @@ async fn fleet_caller_tools_list_uses_the_token_profile_and_legacy_doors_keep_th
     let page = tool_names_of(&server.handle(&request, Caller::Panel).await);
     assert_eq!(
         page.len(),
-        64,
+        76,
         "the page bridge catalogue is the whole registry"
     );
     assert!(page.iter().any(|name| name == "txn.begin"));
     assert!(page.iter().any(|name| name == "browser.cast"));
-    for operator_only in ["plugins.add", "plugins.remove", "plugins.restart"] {
+    for operator_only in [
+        "plugins.add",
+        "plugins.remove",
+        "plugins.restart",
+        "records.manage",
+    ] {
         assert!(
             page.iter().any(|name| name == operator_only),
             "the page bridge keeps the operator-only {operator_only} it installs plugins with"
@@ -826,7 +848,7 @@ async fn fleet_caller_tools_list_uses_the_token_profile_and_legacy_doors_keep_th
     let legacy_names = tool_names_of(&server.handle(&request, legacy).await);
     assert_eq!(
         legacy_names.len(),
-        64,
+        76,
         "legacy tokens keep the legacy catalogue"
     );
     assert!(legacy_names.iter().any(|name| name == "txn.begin"));
@@ -1063,7 +1085,7 @@ fn every_advertised_schema_is_a_real_object_schema() {
 fn every_schemas_required_set_is_the_parsers_required_set() {
     // The pairs, written out because the mapping is a fact of this module and not of a name
     // convention: a handler parses ONE struct, and this test needs to know which.
-    let pairs: [(&str, Required); 57] = [
+    let pairs: [(&str, Required); 69] = [
         (
             "files.read",
             Required::new(&["path"], &["root", "encoding", "cursor", "max_bytes"]),
@@ -1080,6 +1102,62 @@ fn every_schemas_required_set_is_the_parsers_required_set() {
         ("memory.search", Required::new(&["query"], &["limit"])),
         ("memory.list", Required::new(&[], &["limit", "tag"])),
         ("memory.export", Required::new(&[], &[])),
+        (
+            "records.save",
+            Required::new(
+                &["title", "scenario", "steps"],
+                &["verification", "notes", "tags", "repro", "key"],
+            ),
+        ),
+        (
+            "records.update",
+            Required::new(
+                &["id", "revision"],
+                &[
+                    "title",
+                    "scenario",
+                    "steps",
+                    "verification",
+                    "notes",
+                    "tags",
+                    "repro",
+                ],
+            ),
+        ),
+        ("records.delete", Required::new(&["id", "revision"], &[])),
+        ("records.restore", Required::new(&["id", "revision"], &[])),
+        ("records.get", Required::new(&["id"], &[])),
+        (
+            "records.search",
+            Required::new(
+                &[],
+                &[
+                    "query", "tags", "task_id", "from_ms", "to_ms", "limit", "deleted",
+                ],
+            ),
+        ),
+        (
+            "records.list",
+            Required::new(&[], &["tag", "limit", "deleted"]),
+        ),
+        ("records.manage", Required::new(&["id", "op"], &[])),
+        (
+            "loops.start",
+            Required::new(
+                &["record_id"],
+                &[
+                    "iterations",
+                    "interval_ms",
+                    "stop_on_failure",
+                    "max_duration_ms",
+                    "dry_run",
+                    "key",
+                ],
+            ),
+        ),
+        ("loops.status", Required::new(&["loop_id"], &["wait_ms"])),
+        ("loops.stop", Required::new(&["loop_id"], &[])),
+        ("loops.list", Required::new(&[], &["limit"])),
         (
             "terminal.create",
             Required::new(

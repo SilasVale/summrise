@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use crate::capabilities::{browser, forward, memory, monitor, runs, terminal};
+use crate::capabilities::{loops, records};
 use crate::config::Config;
 use crate::files_baseline::Baselines;
 use crate::plugins::host::PluginHost;
@@ -58,6 +59,8 @@ impl DeviceServer {
             store: Store::new(&config.install, &config.data, config.release()),
             release: config.release(),
             memory: Arc::new(memory::Memory::new(&config.data)),
+            records: Arc::new(records::Records::new(&config.data, "test", "")),
+            loops: Arc::new(loops::Loops::new(&config.data, "test", "")),
             terminal: Arc::new(terminal::PtyRegistry::new(
                 Store::new(&config.install, &config.data, config.release()),
                 audit.write_lock(),
@@ -96,6 +99,9 @@ impl DeviceServer {
     /// id minted after a restart can never equal one a previous boot left in the audit tail.
     pub(crate) fn with_txn_boot(mut self, boot: &str, device_wire_id: &str) -> DeviceServer {
         self.txns = Arc::new(TxnRegistry::with_device(boot, device_wire_id));
+        let prefix = summrise_core::task::device_prefix(device_wire_id);
+        self.records = Arc::new(records::Records::new(self.store.data_dir(), boot, &prefix));
+        self.loops = Arc::new(loops::Loops::new(self.store.data_dir(), boot, &prefix));
         self
     }
 

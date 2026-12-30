@@ -81,11 +81,11 @@ Accept: application/json, text/event-stream
   (DSH injects it into the model's system prompt; other clients see the same rules in tool
   descriptions and executable errors). Reconnect with `task.list` / `task.status` to recover a
   running task.
-- **`tools/list` is the advertised AI profile.** The core profile (38 tools) is advertised by
+- **`tools/list` is the advertised AI profile.** The core profile (49 tools) is advertised by
   default; a credential assigned the **full** profile (the per-credential profile switch; the
   one-button **连接 AI** path uses the core default) also sees 19 management
-  tools (57 advertised); the 7 operator-only/internal tools (`txn.*`, `browser.cast`,
-  `plugins.add/remove/restart`) are never advertised. The token's `tools` allowlist filters the list too. `txn.*` is never advertised and is
+  tools (68 advertised); the 8 operator-only/internal tools (`txn.*`, `browser.cast`,
+  `plugins.add/remove/restart`, `records.manage`) are never advertised. The token's `tools` allowlist filters the list too. `txn.*` is never advertised and is
   refused at call time on AI doors (§4). On `/mcp/all`, a multi-machine token's standard
   `tools/list` (no `arguments.device`) lists the gateway's own catalogue when its device is in
   scope, otherwise the first in-scope machine's catalogue; pass
@@ -107,7 +107,8 @@ stay exempt.
 |---|---|---|
 | Identity headers | `X-Summrise-Client-Id` required on every `tools/call`; `X-Summrise-Client-Name` required; `X-Summrise-Client-Version` optional. The gateway stamps the accepted hint; the target reads only the stamped value. | `client_identity_required`, with the missing header named and the next step in `structuredContent.next`; no side effect, no task |
 | Task | Any non-ambient call must belong to a running task owned by this holder (current or explicit `_meta.summrise.task`). `task.begin` starts one; `task.list` / `task.status` recover one after reconnect. | `task_required` before side effects, with `next: task.begin({title:"..."})`; no ad-hoc auto task is created |
-| Ambient reads | Session-free read-only tools (`state.get`, `host.facts`, `runs.list/get/status`, `plugins.list/inspect`, `task.list/status`, `terminal.list`, `browser.list`, `monitor.list/status`, `forward.list`, `system.process_list`, `journal.get/read/day`) need no task, but still need identity. | identity refusal only |
+| Operation records and repro loops | `records.*` and `loops.*` are non-ambient: they need a running task on the AI doors, and the task gate applies before any record or loop state changes. `records.manage` is operator-only and not part of any AI profile; the AI doors refuse it `-32602` before dispatch. | `task_required` / `-32602` (internal tool) |
+| Ambient reads | Session-free read-only tools (`state.get`, `host.facts`, `runs.list/get/status`, `plugins.list/inspect`, `task.list/status`, `terminal.list`, `browser.list`, `monitor.list/status`, `forward.list`, `system.process_list`, `journal.get/read/day`) need no task, but still need identity. `records.get/search/list` and `loops.status/list` are read-only for approval-policy purposes but are **not** ambient: on the AI doors they still need a running task. | identity refusal only |
 | Title / plan | `task.begin.title` is required and valid (1..=200 single line, no control characters); `plan` is optional (≤12 steps; invisible when absent). | `-32602` with `task_title_invalid`; no task |
 | End | `task.end` requires `outcome: "completed"|"aborted"`; `reason` is optional. | `-32602` / task state refusal; no state change |
 | Approval | No per-call approval surface on the page. A call that needs an Ask fails fast `approval_unavailable` / `no_approval_surface`; do not retry, tell the owner. | tool-level refusal |
@@ -127,8 +128,13 @@ other refusals prefix theirs with `<tool>: <code>: ` and also carry `structuredC
 - `task_ended`: `... the task is <completed|aborted>; begin a new task with \`task.begin\`` (a call that raced an end while waiting says `the task ended (<state>) while the approval waited`).
 
 `task.begin` answers a **work badge**: `{task_id, title, state, started_at_ms, plan, origin,
-client?, idle_timeout_ms, idle_expires_at_ms, next}`. `next` says how to continue under the task
-and how to end it; no per-call `task_id` is needed while it is the current task.
+client?, idle_timeout_ms, idle_expires_at_ms, next, related_records?}`. `next` says how to continue
+under the task and how to end it; no per-call `task_id` is needed while it is the current task.
+`related_records` is an optional array of at most 3 summaries `{id, title, tags, use_count,
+last_loop_state, updated_at_ms}` of this machine's operation records that lexically match the task
+title and plan steps (scenario/steps/tags too; relevance, then a successful recent repro, then
+`use_count`, then update time); it is omitted when nothing matches and carries no step bodies —
+read one with `records.get`.
 
 ## Task API — the way new clients work
 
@@ -137,9 +143,9 @@ old-client compatibility goal.
 
 | Tool | Arguments | Answer / behavior |
 |---|---|---|
-| `task.begin` | `title` (required, one line 1..=200), `plan?` (≤12 steps, each `{title}` 1..=80; bare strings accepted, objects always returned), `key?` (idempotency key scoped to the holder), `idle_timeout_ms?` (5 min..2 h, default 30 min); on `/mcp/all` also `device?` | Work badge `{task_id, title, state:"running", started_at_ms, plan, origin, client?, idle_timeout_ms, idle_expires_at_ms, next}`. The task lands on the target machine; holder = calling AI client (token + caller). Repeating `begin` with the same `key` and same title/plan returns the same task. Becomes the connection's/holder's current task. An invalid/missing title is `-32602` `task_title_invalid`. |
+| `task.begin` | `title` (required, one line 1..=200), `plan?` (≤12 steps, each `{title}` 1..=80; bare strings accepted, objects always returned), `key?` (idempotency key scoped to the holder), `idle_timeout_ms?` (5 min..2 h, default 30 min); on `/mcp/all` also `device?` | Work badge `{task_id, title, state:"running", started_at_ms, plan, origin, client?, idle_timeout_ms, idle_expires_at_ms, next, related_records?}`. The task lands on the target machine; holder = calling AI client (token + caller). Repeating `begin` with the same `key` and same title/plan returns the same task. Becomes the connection's/holder's current task. An invalid/missing title is `-32602` `task_title_invalid`. `related_records` suggests up to 3 locally matched operation records (see "Operation records"); it is omitted when none match. |
 | `task.update` | `task_id`, `title?`, `plan?` (at least one; `plan: []` clears) | `{task_id, state, title, plan, current_step}`; holder only, while running; audited. |
-| `task.end` | `task_id`, `outcome: "completed"\|"aborted"`, `reason?` (≤200) | Receipt `{task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms}` plus `browser_pages: {closed, kept, failed}` when the task-end browser sweep ran. Ends the task and its call permission; closes the task's browser pages (each page that really closed is announced as a closed `task.session`; kept/failed pages stay open and are reported honestly in `browser_pages`), keeps terminal Sessions and Runs for the operator. Ended task → `task_ended`. |
+| `task.end` | `task_id`, `outcome: "completed"\|"aborted"`, `reason?` (≤200), `record?` (the `records.save` content fields: `title`, `scenario`, `steps`, `verification?`, `notes?`, `tags?`, `repro?`; `key` accepted and ignored) | Receipt `{task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms, records: {for_task}}` plus `browser_pages: {closed, kept, failed}` when the task-end browser sweep ran, `record` when a `record` was passed, and `record_hint` when a non-trivial task (a plan, or ≥3 calls/sessions, or ≥30 s) ends with no record for it. `record` is validated first: an invalid record answers `record_invalid` and the task is **not** ended (fix it or omit it and retry). A valid record is saved under the reserved key `task-end:<task_id>` (task_id, client, run ids, machine and author filled by the device) and then the task ends; a storage refusal (`records_full`, `records_unwritable`) never blocks ending and the receipt carries `record: {saved:false, error:{code, message, next}}`. Success is `record: {saved:true, id, revision}`. Ends the task and its call permission; closes the task's browser pages (each page that really closed is announced as a closed `task.session`; kept/failed pages stay open and are reported honestly in `browser_pages`), keeps terminal Sessions and Runs for the operator. Ended task → `task_ended`. |
 | `task.status` | `task_id` | State, title, plan, current step, sessions (each `{id, kind, tool, state, started_at_ms, holder, target?}`; `kind` is `terminal`, `browser` or `run`, and `target` is the page target or run id), `session_limit` (the per-task attribution cap, 128), counters, `last_activity_ms`, `idle_expires_at_ms`, `ai_detached`/`detached_at_ms`, `paused`. Read-only for the holder. `task.list` summaries and task events carry the same additive `session_limit`. |
 | `task.list` | `limit?` | The caller's own tasks, newest first; recovery after disconnect or context loss. |
 
@@ -229,37 +235,221 @@ attributions; legacy bare automatic tasks rotate as above, while AI-door tasks d
 restart loses live tasks, sessions, pending approvals and handover; old ids
 answer `task_unknown`; no resurrection.
 
+## Operation records
+
+Operation records are this machine's durable, structured memory of reusable procedures: a title,
+the scenario (when to use it), ordered steps, how to verify success, pitfalls/notes, tags,
+provenance and an optional `repro` action list for `loops`. They are stored only on this machine
+in `<data>/records.jsonl` and never sync to a group; `/mcp/all` writes a record on the **target**
+device where the call runs. A record is operation guidance, not a log of tool output: raw outputs,
+screenshots, file bodies and secrets do not belong in it.
+
+- **Durability and limits.** The journal is append-only (one JSON line per `save`/`update`/
+  `delete`/`restore`/`use`/`purge`) and replayed on boot; a corrupt line is skipped and counted
+  (`usage.skipped_lines`) rather than failing the boot. When the journal exceeds
+  `2 * (active + recycle-bin bytes) + 1 MiB` it is atomically compacted (a failed rewrite keeps
+  the old journal, is counted in `usage.compaction_failures`, and is retried on the next write).
+  Active records are capped at **5,000 records / 64 MiB**; the recycle bin at **200 records /
+  8 MiB**, evicting the oldest deleted records automatically. One full record is at most
+  **16 KiB**; title 1..=120 characters (one line), scenario 1..=1000, steps 1..=20 of 1..=500,
+  verification/notes 0..=1000, tags up to 16 of 1..=64 (case-insensitively deduplicated).
+- **Provenance and evidence.** The device fills `id` (`rec-<device16>-<boot>-<seq>`), `revision`
+  (starts at 1; content edits, delete and restore increment it), `created_at_ms`, `updated_at_ms`,
+  `machine_id`, `task_id`, `client`, `run_ids`, `author`, `source` (`ai` or `operator`),
+  `use_count`, `last_used_at_ms`, `deleted` and `redacted`. The summary/evidence fields also
+  include `last_loop_state` / `last_loop_at_ms` derived from `loops.jsonl`; `records.get` adds
+  `last_loop` and `active_loop`. Nothing here is a human quality score: a failed loop is shown,
+  never hidden, and a record needs no operator review or confirmation to be saved, used, updated,
+  deleted or restored.
+- **Search and ranking.** `records.search` is local lexical matching (ASCII runs ≥2 characters
+  plus CJK bigrams) over title (weight 6), tags (4), scenario (3), steps (2 each, up to 3) and
+  verification/notes (1), combined with `tags`, `task_id`, `from_ms`, `to_ms` filters. Results are
+  ordered by relevance, then a recent successful loop (`last_loop_state: "ok"`), then `use_count`,
+  then `updated_at_ms`; without a query, newest update first. `records.list` is the no-query form.
+- **Redaction.** The tool text says not to paste secrets, and the device applies a conservative
+  scan before storage (PEM private-key blocks, `Bearer <token>`, known token prefixes such as
+  `sk-`/`ghp_`/`srm_`/`xox`, credential-like `name=value` / `"name": "value"` assignments and
+  `Authorization` values, including inside repro arguments). Matches are replaced with
+  `[已脱敏]` and the record is marked `redacted: true`. This is a safety net, not a secret
+  detector: the client must not write secrets in the first place.
+- **Audit.** Audit rows, action cards and events carry the tool name, the record id and the
+  outcome — never the record title, scenario, steps, notes, repro arguments or body.
+
+| Tool | Arguments | Answer / behavior |
+|---|---|---|
+| `records.save` | `title`, `scenario`, `steps` (required); `verification?`, `notes?`, `tags?`, `repro?`, `key?` | Creates a record; server fills provenance; answers `{saved:true, id, revision, title, redacted, created_at_ms, updated_at_ms, task_id, next}`. `key` (1..=200 characters) is an idempotency key: the same key with identical content returns the record it already saved (even after later updates); different content answers `record_key_conflict`. Keys beginning with `task-end:` are reserved for `task.end` and refused as `record_invalid`. |
+| `records.update` | `id`, `revision`, at least one of `title`,`scenario`,`steps`,`verification`,`notes`,`tags`,`repro` | Replaces the fields passed (omit a field to keep it; `repro: null` clears it); `revision` must be current. Answers `{updated:true, id, revision, redacted, updated_at_ms, use_count}`; a stale revision answers `record_conflict` with `current_revision`. |
+| `records.delete` | `id`, `revision` | Moves an active record to the recycle bin (`deleted:true`, revision +1); a repeated delete naming the current revision is idempotent; stale revision → `record_conflict`. |
+| `records.restore` | `id`, `revision` | Restores a deleted record (`deleted:false`, revision +1); restoring an active record at its current revision is idempotent; the active caps apply. |
+| `records.get` | `id` | Full record plus `last_loop` and `active_loop` (null when none). An AI call counts one use (`use_count` +1, `last_used_at_ms`) and persists it; operator reads do not. Deleted records stay readable by id. |
+| `records.search` | `query?`, `tags?`, `task_id?`, `from_ms?`, `to_ms?`, `limit?` (default 10, max 50), `deleted?` (default false) | `{records, count, total, limit, deleted, usage}` of summaries `{id, title, scenario_preview, tags, revision, source, author, use_count, last_used_at_ms, updated_at_ms, task_id, machine_id, deleted, redacted, has_repro, last_loop_state, last_loop_at_ms}`; no step bodies. |
+| `records.list` | `tag?`, `limit?` (default 10, max 50), `deleted?` | The no-query form of `records.search`; summaries newest-updated first. |
+| `records.manage` | `id`, `op: "purge"` | **Operator/page-only** permanent delete of a record in the recycle bin (it must already be deleted, else `record_state`). Never advertised to AI; AI doors refuse it `-32602`; a non-operator holder is refused `operator_only` as defense in depth. Automatic recycle-bin cleanup never depends on it. |
+
+`records.save`, `records.update`, `records.delete` and `records.restore` are destructive tools for
+authorization purposes; `records.get`, `records.search`, `records.list` and the loop read tools are
+read-only (approval policy cannot ask for them), but all `records.*`/`loops.*` calls on the AI doors
+still require a running task and are audited as `loop_id`/`started_by`-aware where applicable.
+
+**Errors** (tool-level refusals; `structuredContent.code` and a model-readable sentence with the
+next step):
+
+| code | Cause | Next |
+|---|---|---|
+| `record_invalid` | a field is missing, too long, malformed, the full record exceeds 16 KiB, or an `expect` regex does not compile; `structuredContent.field` names it and `value`/`max` carry the measured number, never the content | fix the named field and retry; nothing was written |
+| `record_not_found` | no record with that id (or a malformed id); `well_formed` says which | use `records.search` / `records.list` to find the id |
+| `record_conflict` | `update`/`delete`/`restore` used a stale revision or the wrong bucket (updating a deleted record) | `records.get` for the current revision and retry |
+| `record_key_conflict` | the same idempotency key was used with different content (or different loop start parameters) | use a new key or resend the original content |
+| `records_full` | active count/bytes or recycle-bin count/bytes would exceed the cap; `bucket`, `count`, `count_max`, `bytes`, `bytes_max` | delete old or low-value records (they move to the recycle bin, which auto-cleans the oldest); retry |
+| `records_unwritable` | the journal append failed (permissions, disk) | check the data directory/disk, then retry; memory was not changed |
+| `record_state` | the operation does not apply to the record's current bucket (purging an active record) | delete it first, then purge |
+
+Repro actions inside a record are `repro: {workspace_root, actions: [{tool, arguments, expect?}]}`
+with 1..=20 actions; `tool` must be a loop-whitelist tool, `arguments` is the tool's own argument
+object and `expect` may carry `exit_code`, `output_matches`, `output_not_matches` or `ok: true`
+(see "Repro loops"). A record may be saved without `repro`; `loops.start` then answers
+`loop_not_ready`.
+
+## Repro loops
+
+A repro loop runs one record's `repro.actions` on this machine, repeatedly and serially, without
+asking for a new approval on each iteration. It grants **no new permission**: the loop runs as the
+credential that started it, and every action is re-checked at start and again before it executes.
+A loop is a device job: it runs in the background after `loops.start` answers, it belongs to the
+starting holder, and it is not stopped by `task.end` (it is stopped by `loops.stop`, the loop's own
+time budget/failure rule, or the operator's global pause / **Stop AI Work**).
+
+- **Start validation (synchronous, before any loop exists).** `loops.start` checks: the record
+  exists, is active and has `repro.actions` (`loop_not_ready` otherwise); `iterations`
+  1..=1000, `interval_ms` 0..=60,000, `max_duration_ms` 1,000..=28,800,000 (defaults 1, 0,
+  3,600,000); at most **one running loop per device** (`loop_limit`, with the running `loop_id`
+  when one exists); the `key` replay/conflict rules; every action's tool is in the loop
+  whitelist — `runs.exec`, `runs.status`, `files.read/write/list`, `browser.open/navigate/eval/
+  click/type/screenshot/close`, `screen.capture`, `terminal.create/read/write/close` — and for
+  each action: the AI profile includes the tool, `authorize` allows it, the approval policy
+  (`ask_tools` / `browser_actions`) does **not** ask for it (an Ask is refused
+  `loop_tool_denied` with `reason: "requires_approval"` and never prompts; the operator's global
+  pause counts the same way), the tool's own schema and semantic rules pass, and every path is
+  inside `workspace_root`. A refusal registers no loop and runs nothing.
+- **Workspace and path rules.** `repro.workspace_root` must be an existing directory inside this
+  device's files root (relative paths resolve against the files root), or inside its shared root;
+  it is captured at start. Every `files.*` path and `runs.exec.cwd` must resolve inside
+  `workspace_root` (`..` and escapes are refused), and is rewritten for the tool's own convention
+  before dispatch: `files.*` paths stay relative to the files/shared root and `runs.exec.cwd` to
+  the files root. `runs.exec` can only run when `workspace_root` is in the files root (not the
+  shared root). The workspace root is **not a sandbox**: paths are checked, but a command that
+  runs may still touch anything its OS user can.
+- **Execution.** Actions run one at a time, in order; an iteration is the whole list. Each action
+  goes through the ordinary tool dispatch with its own audit `begin`/`end` pair carrying
+  `loop_id`, `started_by`, `task_id`, the loop call trace (`loop-<loop_id>-it<iteration>-<audit>`)
+  and the ordinary holder/credential/client facts, but no body or output. A failed action fails
+  its iteration: with `stop_on_failure: true` (default) the loop stops after that iteration; with
+  `false` it continues and ends `failed` once any iteration failed. `expect` is evaluated per
+  action: an omitted/empty `expect` passes when the call succeeds and a `runs.exec` exits 0; a
+  written `expect` requires every present field (`exit_code` exact; `output_matches` /
+  `output_not_matches` case-insensitive regular expressions over the run's stdout+stderr, a
+  `files.read` content or the raw tool answer; `ok: true` means the call itself did not fail).
+- **States and lifecycle.** `running` → `ok` (every iteration passed) | `failed` (a failure, the
+  time budget `max_duration`, or a start-time validation loss) | `stopped` (`loops.stop`, the
+  operator's global pause / **Stop AI Work**) | `interrupted` (a device restart; a loop found
+  `running` at boot is marked `interrupted` with `stop_reason: "restart"` and is **never**
+  resumed). `loops.stop` is idempotent: on a running loop it sets the stop flag (the worker stops
+  before the next action); on a terminal loop it returns the terminal state unchanged with
+  `stop_requested: false`, `already_terminal: true`. `loops.status {wait_ms?}` waits up to 30 s
+  for a terminal state.
+- **Reports and bounds.** Reports live in `<data>/loops.jsonl` (newest 50 loops, at most 1 MiB;
+  oldest loops leave first, and one oversized report's oldest iteration rows are dropped with
+  `iterations_truncated: true`). A report carries identities, counters, timestamps, per-action
+  `{tool, outcome, exit_code?, run_id?, error?}` and a **≤1 KiB** `failure_preview`; it never
+  holds raw stdout/stderr, screenshots or file bodies — the `run_id` / terminal session is the
+  pointer to the full output. A `loops.start` idempotency `key` (1..=200 characters) returns the
+  same loop for the same start parameters (`replayed: true`, no second worker) and answers
+  `record_key_conflict` for different parameters; the raw key is never stored.
+- **Evidence back into records.** `loops.jsonl` is the source of `last_loop` / `last_loop_state` /
+  `last_loop_at_ms` / `active_loop` on `records.get`, `records.search`/`list` summaries and
+  `task.begin`'s `related_records`. A failed loop is shown as `failed` (with the failed iteration
+  in `last_loop`) and remains searchable so the AI can fix the record; the record itself is not
+  auto-edited.
+
+| Tool | Arguments | Answer / behavior |
+|---|---|---|
+| `loops.start` | `record_id`; `iterations?` (1..=1000, default 1), `interval_ms?` (0..=60,000, default 0), `stop_on_failure?` (default true), `max_duration_ms?` (1,000..=28,800,000, default 3,600,000), `dry_run?`, `key?` | Validates synchronously, then starts the background worker and answers `{loop_id, state:"running", record_id, record_title, record_revision, iterations, interval_ms, stop_on_failure, max_duration_ms, actions_count, actions_hash, started_at_ms, started_by, task_id, next:{status, stop, hint}}`. `dry_run: true` answers `{loop_id, state:"dry_run", dry_run:true, ..., actions, estimated_calls}` and starts nothing (it does not register a loop or enter `loops.jsonl`). |
+| `loops.status` | `loop_id`, `wait_ms?` (0..=30,000, default 0) | The loop view: `loop_id`, `state`, `iteration`, `iterations`, `completed_iterations`, `failures`, `failed_iteration`, `last_error`, `started_at_ms`, `ended_at_ms`, `stop_reason`, `record_id`, `record_title`, `record_revision`, `actions_hash`, `actions_count`, `started_by`, `task_id`, `interval_ms`, `stop_on_failure`, `max_duration_ms`, `iterations_log` (each `{iteration, started_at_ms, duration_ms, ok, actions:[...], failure_preview?}`), `iterations_truncated`, `failure_preview`. |
+| `loops.stop` | `loop_id` | `{loop_id, state, stop_requested, already_terminal, completed_iterations, failures, next}`. Graceful: the current action finishes, then the loop stops `stopped`; a terminal loop is returned unchanged. |
+| `loops.list` | `limit?` (default 10, max 50) | `{loops:[{loop_id, state, record_id, record_title, record_revision, iterations, completed_iterations, failures, failed_iteration, last_error, started_at_ms, ended_at_ms, stop_reason, started_by, task_id, actions_count, actions_hash, last_iteration?, failure_preview?}], count, limit, next}` newest first. |
+
+A minimal record with a repro and a start:
+
+```json
+{
+  "title": "Check the repository gates",
+  "scenario": "Before pushing a change on this machine",
+  "steps": ["Run scripts/check.sh --fast", "Read the summary"],
+  "verification": "the script exits 0 and prints that every gate passed",
+  "tags": ["runbook", "release"],
+  "repro": {
+    "workspace_root": ".",
+    "actions": [
+      {
+        "tool": "runs.exec",
+        "arguments": { "command": "sh", "args": ["-c", "scripts/check.sh --fast"] },
+        "expect": { "exit_code": 0, "output_matches": "ok" }
+      }
+    ]
+  }
+}
+```
+
+```json
+{ "record_id": "rec-…", "iterations": 3, "interval_ms": 1000, "key": "gate-check-1" }
+```
+
+**Errors:** `loop_not_ready` (unknown/removed record, inactive/deleted record, or no
+`repro.actions`; `reason` says which), `loop_tool_denied` (tool not whitelisted, profile/scope/
+grant does not allow it, or approval policy asks; `reason`: `not_whitelisted` / `not_allowed` /
+`profile` / `requires_approval`, never a prompt), `loop_limit` (a loop is already running — data
+names `loop_id` — or iterations/interval/max duration is out of bounds), `loop_not_found`
+(`loops.status`/`loops.stop` named a loop outside the retained window; use `loops.list`),
+`record_invalid` (action arguments fail the tool's schema/semantic rules, a regex does not
+compile, or a path/`workspace_root` is outside the allowed root; `field` names the action path),
+`record_key_conflict` (key reused with different start parameters), and the task gate's
+`task_required` on the AI doors. A loop's `started_by`, `task_id` and `loop_id` appear on its
+action audit rows; the loop does not stop when its task ends.
+
 ## AI tool profiles and the built-in catalogue
 
-The device registry declares built-in tools in **15 capability groups** (`task`, `browser`,
-`terminal`, `runs`, `files`, `memory`, `monitor`, `system`, `host`, `screen`, `forward`, `state`,
-`journal`, `plugins`, and the internal `txn` group). The **AI surface is lean**:
+The device registry declares built-in tools in **17 capability groups** (`task`, `browser`,
+`terminal`, `runs`, `files`, `memory`, `records`, `loops`, `monitor`, `system`, `host`, `screen`,
+`forward`, `state`, `journal`, `plugins`, and the internal `txn` group). The **AI surface is
+lean**:
 
-- **Core profile (default, 38 tools):** `task.begin/update/end/status/list`;
+- **Core profile (default, 49 tools):** `task.begin/update/end/status/list`;
   `browser.open/navigate/eval/click/type/screenshot/close/list`;
   `terminal.create/write/read/resize/close/list/screen/goal`; `runs.exec/status/list/get`;
   `files.read/write/mkdir/list`; `memory.append/update/delete/search/list/export`;
+  `records.save/update/delete/restore/get/search/list`; `loops.start/status/stop/list`;
   `state.get`, `host.facts`, `screen.capture`.
 - **Full profile (optional, per AI credential via the profile switch; the one-button **连接 AI** path uses the core default):** adds 19 management tools —
   `forward.add/remove/list`; `monitor.add/remove/list/probe/status`;
   `plugins.list/inspect/logs`; `system.process_list/process_kill/net_test`;
   `journal.get/read/day`; `host.restart`; `browser.shutdown`.
-- **Never advertised to AI (7 operator-only/internal tools):** `txn.begin`, `txn.commit`,
-  `txn.abort`, the page's `browser.cast`, and the operator-only plugin mutations
+- **Never advertised to AI (8 operator-only/internal tools):** `txn.begin`, `txn.commit`,
+  `txn.abort`, the page's `browser.cast`, the operator-only plugin mutations
   `plugins.add`/`plugins.remove`/`plugins.restart` (2.2.15 A3: installing a plugin runs
-  unsandboxed code as the device user, so only the local page installs it). The 64-tool registry
-  is exactly 38 core + 19 full-only + 7 operator-only/internal (`AI_CORE_TOOLS` /
-  `AI_FULL_TOOLS` / `AI_INTERNAL_TOOLS` in `device/device/src/operator/access.rs`; the page's
-  `GET /api/local/clients` `profiles` table is the same split). **AI doors refuse the seven at
-  call time with JSON-RPC `-32602`** — the message names the tool and points at the advertised
-  tools / Task API / operator page — before any task or transaction is created and before any
-  target-side audit row (`/mcp` writes no audit row for the refusal; on `/mcp/all` the gateway
-  records the refused attempt in its own caller-side audit); they are not callable on AI doors
-  even if authorization alone would allow the token. A fleet token minted from the page gets the
-  default scope of the 57 advertised tools (the 64-tool registry except these seven); none of the
-  seven is in any AI profile. The page bridge, the local page and legacy/grant/principal doors
-  keep internal paths; `txn` never appears on the page, no aliases map `txn.*` to Tasks, and there
-  is no old-client compatibility.
+  unsandboxed code as the device user, so only the local page installs it), and the optional
+  record purge `records.manage` (permanent deletion from the recycle bin; automatic recycle-bin
+  cleanup never depends on it). The 76-tool registry is exactly 49 core + 19 full-only + 8
+  operator-only/internal (`AI_CORE_TOOLS` / `AI_FULL_TOOLS` / `AI_INTERNAL_TOOLS` in
+  `device/device/src/operator/access.rs`; the page's `GET /api/local/clients` `profiles` table is
+  the same split). **AI doors refuse the eight at call time with JSON-RPC `-32602`** — the
+  message names the tool and points at the advertised tools / Task API / operator page — before
+  any task or transaction is created and before any target-side audit row (`/mcp` writes no audit
+  row for the refusal; on `/mcp/all` the gateway records the refused attempt in its own
+  caller-side audit); they are not callable on AI doors even if authorization alone would allow
+  the token. A fleet token minted from the page gets the default scope of the 68 advertised tools
+  (the 76-tool registry except these eight); none of the eight is in any AI profile. The page
+  bridge, the local page and legacy/grant/principal doors keep internal paths; `txn` never
+  appears on the page, no aliases map `txn.*` to Tasks, and there is no old-client compatibility.
 - **Profiles filter `tools/list` only**, never authorization; the token's `tools` allowlist also
   filters the list. A non-internal tool not listed for a profile still follows existing
   authorization if called (list-only semantics, by design). Internal tools are not advertised at
@@ -285,6 +475,8 @@ authoritative schema of every tool the machine advertises):
 | `runs` | `runs.exec`, `runs.status`, `runs.list`, `runs.get` | core | a Run is not a PTY; output default 64 KiB, explicit `max_output_bytes` up to 1 MiB local / 128 KiB over `/mcp/all`; over-cap output is not retained (`next: null`, redirect to file, no re-run hint); history keeps previews only, past output not paged |
 | `files` | `files.read`, `files.write`, `files.mkdir`, `files.list` | core | read default 64 KiB, paging with `cursor` / `max_bytes` up to 1 MiB local (128 KiB text / 640 KiB base64 over `/mcp/all`); a file >1 MiB is refused, not paged; `files.list` without `offset` returns an array and refuses a >1000-entry directory (the refusal message names `offset`); with `offset` it returns `{entries, offset, total, next_offset}` (≤1000 entries per page, `next_offset: null` at the end); `root` and `offset` are in the schema; writes/mkdir ask by default |
 | `memory` | `memory.append`, `memory.update`, `memory.delete`, `memory.search`, `memory.list`, `memory.export` | core (memory core subset; exact membership pinned) | device-local memory store |
+| `records` | `records.save`, `records.update`, `records.delete`, `records.restore`, `records.get`, `records.search`, `records.list`, `records.manage` | core (7: save/update/delete/restore/get/search/list); `records.manage` operator/page-only, never AI | device-local operation records in `<data>/records.jsonl`; append-only, compacted; active 5,000 / 64 MiB, recycle bin 200 / 8 MiB, 16 KiB per record; see "Operation records" |
+| `loops` | `loops.start`, `loops.status`, `loops.stop`, `loops.list` | core | repro loops over one record's `repro.actions`: one running loop per device, serial actions, reports in `<data>/loops.jsonl` (newest 50 / 1 MiB); runs as the starting credential and never prompts; see "Repro loops" |
 | `monitor` | `monitor.add`, `monitor.remove`, `monitor.list`, `monitor.probe`, `monitor.status` | full | up to 16 watched targets |
 | `system` | `system.process_list`, `system.process_kill`, `system.net_test` | full | process inspection/kill, TCP test |
 | `host` | `host.facts`, `host.restart` | `host.facts` core; `host.restart` full | host facts; restart through the launcher |
@@ -551,10 +743,11 @@ remote Tasks read-only and cannot act on them.
   `warning` that says so. `last_used` is not tracked per call; use Activity, whose rows can be
   searched by token name (`credential_name`) when the row was written after
   2.2.12. **A token's `tools` list is a snapshot from its mint time.** A page-minted token without
-  an explicit list gets the *current default*: the 57 advertised AI tools — the 64-tool registry
-  except the seven operator-only/internal tools (`txn.begin`, `txn.commit`, `txn.abort`,
-  `browser.cast`, `plugins.add`, `plugins.remove`, `plugins.restart`; the 2.2.12–2.2.14 default
-  was 60 tools without the first four). When a
+  an explicit list gets the *current default*: the 68 advertised AI tools — the 76-tool registry
+  except the eight operator-only/internal tools (`txn.begin`, `txn.commit`, `txn.abort`,
+  `browser.cast`, `plugins.add`, `plugins.remove`, `plugins.restart`, `records.manage`; earlier
+  snapshots were 60 tools before the plugin hardening and 57 before records/loops were added).
+  When a
   later release adds tools, older tokens keep their signed snapshot: they still work, and the
   credential API reports the token's tool count against the current default plus `missing_tools`,
   `extra_tools` and a stale-scope warning. Re-mint the token and update the client to pick up newer tools (for
@@ -563,14 +756,18 @@ remote Tasks read-only and cannot act on them.
   had 57 tools, missing `task.*` and `browser.click`/`browser.type` and carrying the four internal
   entries; the other three had 39 or 52). They were not rotated automatically; on 2026-12-24 the
   five active tokens were re-minted to the 60-tool default with the same names and device scopes,
-  the pre-2.2.12 snapshots were revoked, and the two DSH clients were updated. A later default
-  change again leaves older tokens on their signed snapshots until an operator re-mints them.
+  the pre-2.2.12 snapshots were revoked, and the two DSH clients were updated. Later default
+  changes (the 68-tool default) again leave older tokens on their signed snapshots until an
+  operator re-mints them; `GET /api/group/tokens` reports `missing_tools` (for example
+  `records.*`/`loops.*` on a 60-tool token) and `extra_tools`.
 - **New tokens include `task.*`** (not in the internal control-plane exclusion; exempt from the
   working-transaction requirement but still subject to the token's `tools` allowlist). Old tokens
   without `task.*` need not work; no old-token control-plane bypass exists. A new token no longer
-  includes the seven operator-only/internal tools by default (they were never advertised to AI and
+  includes the eight operator-only/internal tools by default (they were never advertised to AI and
   remain refused on AI doors); tokens minted before 2.2.15 keep their signed 60-tool snapshots and
-  show `extra_tools` in **设置 → AI 接入** (the clients API) until re-minted.
+  show `extra_tools` in **设置 → AI 接入** (the clients API) until re-minted. A token minted
+  before records and loops (or from a 60-tool snapshot) keeps working for its existing tools; to
+  let its client use `records.*`/`loops.*`, re-mint it or edit its tool scope.
 - **Page caller grant** — internal, short-lived, signed by the caller device for one page
   caller→target call; never an AI credential, never accepted on `/mcp/all`, never shown to the
   operator. A page grant presented to `/mcp/all` is refused.
@@ -599,10 +796,10 @@ merges the revocation/removal.
   `params.arguments.device` selects another machine's catalogue. The target never forwards to a
   second device.
 - `tools/list` accepts `params.capability` / `params.capabilities`; canonical dotted names are
-  advertised; no duplicate flat aliases. `txn.*`, `browser.cast` and the operator-only plugin
-  mutations (`plugins.add`/`remove`/`restart`) are not advertised and are refused (`-32602`) at
-  call time on this door. A default fleet token minted from the page excludes the seven
-  operator-only/internal tools from its scope (57 tools).
+  advertised; no duplicate flat aliases. `txn.*`, `browser.cast`, the operator-only plugin
+  mutations (`plugins.add`/`remove`/`restart`) and `records.manage` are not advertised and are
+  refused (`-32602`) at call time on this door. A default fleet token minted from the page
+  excludes the eight operator-only/internal tools from its scope (68 tools).
 - **Answers over `/mcp/all` are capped for the 1 MiB mesh frame.** Explicit pages clamp to 128 KiB
   raw text (`files.read` text, `runs.exec`, `browser.eval`) / 640 KiB encoded base64
   (`files.read`) / 96 KiB raw (`terminal.read`) with a `note`, and every `next` hint asks for a

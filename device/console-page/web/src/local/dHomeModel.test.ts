@@ -136,6 +136,25 @@ describe("the home status matrix", () => {
       homeStatus({ ...base, tasks: [failedRunning, task({ id: "task-other" }), task({ id: "task-more" })], selected: null }).text
     ).toBe("3 个任务运行中 · 有失败步骤");
 
+    // A legacy handed-over task has no live card and the AI is paused: the topbar must not claim
+    // AI activity. A hydrated list row carries paused=true, so this also proves that flag does not
+    // turn the handover into a generic pause.
+    const handedOver = task({ id: "task-hand", state: "handed_over", paused: true });
+    expect(homeStatus({ ...base, tasks: [handedOver], selected: handedOver })).toEqual({
+      kind: "handed_over",
+      tone: "muted",
+      text: "已交接 · AI 已暂停"
+    });
+    expect(homeStatus({ ...base, tasks: [handedOver], selected: handedOver, locale: "en" })).toEqual({
+      kind: "handed_over",
+      tone: "muted",
+      text: "Handed over · AI paused"
+    });
+    expect(homeStatus({ ...base, tasks: [handedOver, done], selected: handedOver }).text).toBe("已交接 · AI 已暂停");
+    expect(
+      homeStatus({ ...base, tasks: [task({ id: "task-hand", state: "handed_over" }), running], selected: running }).text
+    ).toBe("AI 正在操作");
+
     const detached = task({ aiDetached: true });
     expect(homeStatus({ ...base, tasks: [detached], selected: detached })).toEqual({ kind: "disconnected", tone: "warn", text: "AI 已断开" });
 
@@ -166,6 +185,13 @@ describe("the home status matrix", () => {
     expect(homeStatus({ ...base, remote: true, tasks: [running], selected: running, locale: "en" }).text).toBe(
       "Read-only · 1 task running"
     );
+    const remoteHanded = task({ id: "task-hand", state: "handed_over" });
+    expect(homeStatus({ ...base, remote: true, tasks: [remoteHanded], selected: remoteHanded })).toEqual({
+      kind: "handed_over",
+      tone: "muted",
+      text: "只读观察 · 已交接"
+    });
+    expect(homeStatus({ ...base, remote: true, tasks: [remoteHanded], selected: remoteHanded }).text).not.toContain("AI 正在操作");
     // The local operator pause does not govern the remote machine.
     expect(homeStatus({ ...base, remote: true, tasks: [running], selected: running, operatorPaused: true }).kind).toBe("running");
     // A remote task's own paused flag is named, without the local "AI 已暂停" claim.
@@ -194,7 +220,9 @@ describe("the home status matrix", () => {
     expect(otherRunningCount(tasks, null)).toBe(2);
     expect(otherRunningCount([], "task-1")).toBe(0);
     const third = task({ id: "task-3", state: "handed_over", lastActivityMs: 5_000 });
-    expect(otherRunningTasks([...tasks, third], "task-1").map((entry) => entry.id)).toEqual(["task-3", "task-2"]);
+    // A legacy handed-over task is not AI-running: there is no live card to follow or count.
+    expect(otherRunningTasks([...tasks, third], "task-1").map((entry) => entry.id)).toEqual(["task-2"]);
+    expect(otherRunningCount([...tasks, third], "task-1")).toBe(1);
     expect(otherRunningTasks(tasks, "missing").map((entry) => entry.id)).toEqual(["task-1", "task-2"]);
   });
 });

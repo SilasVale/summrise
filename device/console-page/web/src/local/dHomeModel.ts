@@ -19,6 +19,7 @@ export type HomeStatusKind =
   | "idle"
   | "history"
   | "running"
+  | "handed_over"
   | "paused"
   | "disconnected"
   | "reconnecting"
@@ -128,6 +129,15 @@ export function homeStatus(input: {
     }
     if (count === 1) return { kind: "running", tone: "operating", text: t("AI 正在操作", "AI is working") };
     return { kind: "running", tone: "operating", text: en ? `${count} tasks running` : `${count} 个任务运行中` };
+  }
+  // A legacy handed-over task keeps its place as active work, but the AI is paused and there is no
+  // live card: report the handover instead of claiming AI activity or an empty machine.
+  if (known.some((task) => task.state === "handed_over")) {
+    return {
+      kind: "handed_over",
+      tone: "muted",
+      text: remote ? t("只读观察 · 已交接", "Read-only · handed over") : t("已交接 · AI 已暂停", "Handed over · AI paused")
+    };
   }
   if (remote) {
     return {

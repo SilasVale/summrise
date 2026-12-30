@@ -12,6 +12,7 @@ mod media;
 mod misc;
 mod operator;
 mod plugins;
+mod records_loops;
 mod registry;
 mod runs_tests;
 mod sessions;

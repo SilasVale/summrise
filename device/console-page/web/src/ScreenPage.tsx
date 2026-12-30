@@ -36,7 +36,8 @@ export function ScreenPage({
   helperSession,
   sessions,
   openBrowser,
-  onOpenBrowserHandled
+  onOpenBrowserHandled,
+  hidden = false
 }: {
   grant: Grant;
   /** The machine the pane is about, so a launch that failed is remembered for THAT machine (the hundred-and-ninety-eighth list). */
@@ -73,6 +74,11 @@ export function ScreenPage({
   openBrowser?: { url: string; nonce: number };
   /** Called once the request above is in the address field. */
   onOpenBrowserHandled?: () => void;
+  /**
+   * Kept mounted while another local-tools tab is active so the capture and browser target stay.
+   * Hiding is a real inactive state: the browser's live timer stops until the page is shown again.
+   */
+  hidden?: boolean;
 }) {
   const t = useTr();
   const offline = deviceOnline === false;
@@ -167,7 +173,11 @@ export function ScreenPage({
   const nextStep = error ? refusalHint(error.detail ?? error.text, helperSession, t) : null;
 
   return (
-    <div className="screen-workspace">
+    <div
+      className="screen-workspace"
+      hidden={hidden || undefined}
+      data-lf-screen-hidden={hidden ? "true" : undefined}
+    >
       <div className="screen-view-head">
         <div className="seg" role="group" aria-label={t("屏幕视图", "Screen view")}>
           <button
@@ -210,6 +220,7 @@ export function ScreenPage({
           deviceId={deviceId ?? null}
           openBrowser={openBrowser}
           onOpenBrowserHandled={onOpenBrowserHandled}
+          active={!hidden}
         />
       ) : (
         <div className="media-workspace screen-desktop-workspace">

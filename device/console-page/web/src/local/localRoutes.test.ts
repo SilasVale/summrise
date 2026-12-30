@@ -74,6 +74,33 @@ describe("the local page's address table", () => {
     }
   });
 
+  it("resolves the operation-records page and one record, encoding the id in the address", () => {
+    for (const membership of [joined, notJoined]) {
+      expect(resolveHash("#records", membership)).toEqual({
+        known: true,
+        route: { kind: "records", id: null },
+        canonical: "#records"
+      });
+    }
+    expect(resolveHash("#records/rec-abc", joined)).toEqual({
+      known: true,
+      route: { kind: "records", id: "rec-abc" },
+      canonical: "#records/rec-abc"
+    });
+    expect(resolveHash("#records/rec%20a%2Fb", joined)).toEqual({
+      known: true,
+      route: { kind: "records", id: "rec a/b" },
+      canonical: "#records/rec%20a%2Fb"
+    });
+    // A record id is one path segment: empty, unencoded slashes, malformed escapes and overlong ids
+    // are not records addresses (they stay unknown, so the page does not move).
+    for (const hash of ["#records/", "#records/a/b", "#records/%E0%A4%A", "#records/%20", `#records/${"x".repeat(129)}`]) {
+      expect(resolveHash(hash, joined), hash).toEqual({ known: false, route: null, canonical: null });
+    }
+    expect(routeHash({ kind: "records", id: null })).toBe("#records");
+    expect(routeHash({ kind: "records", id: "rec a/b" })).toBe("#records/rec%20a%2Fb");
+  });
+
   it("redirects #access / #fleet/access to AI 接入 whether or not joined", () => {
     for (const membership of [joined, notJoined]) {
       for (const hash of ["#access", "access", "#fleet/access", "#device/access"]) {
@@ -141,6 +168,8 @@ describe("the local page's address table", () => {
 
   it("round-trips routes through routeHash", () => {
     expect(routeHash({ kind: "home" })).toBe("#home");
+    expect(routeHash({ kind: "records", id: null })).toBe("#records");
+    expect(routeHash({ kind: "records", id: "rec-1" })).toBe("#records/rec-1");
     for (const tab of SETTINGS_TABS) {
       expect(routeHash({ kind: "settings", tab })).toBe(`#settings/${tab}`);
     }

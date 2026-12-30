@@ -219,6 +219,61 @@ pub(crate) fn action_title(tool: &str, args: &Map<String, Value>) -> String {
         "memory.search" => "Search memory".to_owned(),
         "memory.list" => "List memory".to_owned(),
         "memory.export" => "Export memory".to_owned(),
+        // Record content (title, scenario, steps, notes, repro) is payload: a card says what kind
+        // of operation happened and which id it touched, never the recorded procedure or the
+        // task.end record's body.
+        "records.save" => "Save operation record".to_owned(),
+        "records.update" => format!(
+            "Update record {}",
+            bounded_arg(args, "id").unwrap_or_default()
+        )
+        .trim_end()
+        .to_owned(),
+        "records.delete" => format!(
+            "Delete record {}",
+            bounded_arg(args, "id").unwrap_or_default()
+        )
+        .trim_end()
+        .to_owned(),
+        "records.restore" => format!(
+            "Restore record {}",
+            bounded_arg(args, "id").unwrap_or_default()
+        )
+        .trim_end()
+        .to_owned(),
+        "records.get" => format!(
+            "Read record {}",
+            bounded_arg(args, "id").unwrap_or_default()
+        )
+        .trim_end()
+        .to_owned(),
+        "records.search" => "Search records".to_owned(),
+        "records.list" => "List records".to_owned(),
+        "records.manage" => format!(
+            "Purge record {}",
+            bounded_arg(args, "id").unwrap_or_default()
+        )
+        .trim_end()
+        .to_owned(),
+        "loops.start" => format!(
+            "Start repro loop for record {}",
+            bounded_arg(args, "record_id").unwrap_or_default()
+        )
+        .trim_end()
+        .to_owned(),
+        "loops.status" => format!(
+            "Check loop {}",
+            bounded_arg(args, "loop_id").unwrap_or_default()
+        )
+        .trim_end()
+        .to_owned(),
+        "loops.stop" => format!(
+            "Stop loop {}",
+            bounded_arg(args, "loop_id").unwrap_or_default()
+        )
+        .trim_end()
+        .to_owned(),
+        "loops.list" => "List loops".to_owned(),
         "monitor.add" => match host_port(args) {
             Some(target) => format!("Watch {target}"),
             None => "Watch host".to_owned(),

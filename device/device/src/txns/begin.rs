@@ -32,6 +32,12 @@ impl TxnRegistry {
         }
     }
 
+    /// The 16-hex device prefix task ids carry; the records and loops capabilities use the same
+    /// machine id so every id on this device joins.
+    pub(crate) fn device_prefix(&self) -> &str {
+        &self.device_prefix
+    }
+
     pub(super) fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner
             .lock()

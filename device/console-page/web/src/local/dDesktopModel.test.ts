@@ -9,6 +9,7 @@ import {
   desktopRunningTasks,
   desktopSelectedSummary,
   desktopTailLine,
+  desktopTaskIsRunning,
   desktopTaskFailures,
   desktopTaskHasFailure,
   desktopTaskLastTool,
@@ -127,7 +128,7 @@ function tails(over: Partial<TaskTails> = {}): TaskTails {
 }
 
 describe("desktopRunningTasks", () => {
-  it("keeps only running/handed_over rows, newest activity first, stable ties", () => {
+  it("keeps only AI-running rows, newest activity first, stable ties", () => {
     const tasks = [
       task({ id: "t-old", lastActivityMs: 1_000, startedAtMs: 500 }),
       task({ id: "t-b", lastActivityMs: 2_000, startedAtMs: 1_500 }),
@@ -139,10 +140,17 @@ describe("desktopRunningTasks", () => {
       task({ id: "t-null", lastActivityMs: null, startedAtMs: 100 })
     ];
     const before = tasks.map((item) => item.id);
-    expect(desktopRunningTasks(tasks).map((item) => item.id)).toEqual(["t-hand", "t-late", "t-a", "t-b", "t-old", "t-null"]);
+    expect(desktopRunningTasks(tasks).map((item) => item.id)).toEqual(["t-late", "t-a", "t-b", "t-old", "t-null"]);
     // Pure: the input array is not reordered.
     expect(tasks.map((item) => item.id)).toEqual(before);
     expect(desktopRunningTasks([])).toEqual([]);
+    // A legacy handed-over row is active work for the operator, but the AI is not running it and
+    // no live card exists: it must never enter the running set.
+    const handed = task({ id: "t-hand", state: "handed_over" });
+    expect(desktopTaskIsRunning(handed)).toBe(false);
+    expect(desktopTaskIsRunning(task({ id: "t-run", state: "running" }))).toBe(true);
+    expect(desktopRunningTasks([handed])).toEqual([]);
+    expect(desktopRunningTasks([handed, task({ id: "t-run" })]).map((item) => item.id)).toEqual(["t-run"]);
   });
 });
 
@@ -314,8 +322,12 @@ describe("desktopTopbarStatus", () => {
     expect(desktopTopbarStatus({ ...base, tasks: [c2Failed] })).toEqual({ tone: "warn", text: "1 个任务运行中 · 有步骤失败" });
     expect(desktopTopbarStatus({ ...base, tasks: [runningA, runningB] })).toEqual({ tone: "operating", text: "2 个任务运行中" });
     expect(desktopTopbarStatus({ ...base, tasks: [runningA, runningB, failed] })).toEqual({ tone: "warn", text: "3 个任务运行中 · 有步骤失败" });
-    // Legacy handed-over rows count as active; ended tasks do not.
-    expect(desktopTopbarStatus({ ...base, tasks: [task({ id: "h", state: "handed_over" }), task({ id: "c", state: "completed" })] })).toEqual({ tone: "operating", text: "AI 正在操作" });
+    // A legacy handed-over task is not AI-running: report the handover honestly instead of
+    // claiming AI activity; ended tasks still leave the idle state.
+    expect(desktopTopbarStatus({ ...base, tasks: [task({ id: "h", state: "handed_over" }), task({ id: "c", state: "completed" })] })).toEqual({ tone: "muted", text: "已交接 · AI 已暂停" });
+    expect(desktopTopbarStatus({ ...base, tasks: [task({ id: "h", state: "handed_over" })], locale: "en" })).toEqual({ tone: "muted", text: "Handed over · AI paused" });
+    // A running task beside a handed-over one counts only the running task.
+    expect(desktopTopbarStatus({ ...base, tasks: [task({ id: "h", state: "handed_over" }), runningA] })).toEqual({ tone: "operating", text: "AI 正在操作" });
   });
 
   it("reads a remote status honestly: read-only prefix, no local AI claim, failure text kept", () => {

@@ -20,7 +20,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::capabilities::{browser, forward, memory, monitor, runs, terminal};
+use crate::capabilities::{browser, forward, loops, memory, monitor, records, runs, terminal};
 use crate::config::{Config, Release};
 use crate::files_baseline::Baselines;
 use crate::plugins::host::PluginHost;
@@ -50,6 +50,7 @@ mod dispatch;
 mod door;
 mod finish;
 mod invoke;
+mod loop_runner;
 mod media;
 mod operator;
 mod operator_clear;

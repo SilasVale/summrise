@@ -25,6 +25,7 @@ impl DeviceServer {
         trace: &str,
         subject: Option<&Value>,
         control: Option<&crate::remote::CallControl>,
+        loop_driver: Option<std::sync::Arc<dyn crate::capabilities::loops::LoopDriver>>,
     ) -> Result<CapabilityAnswer, ToolError> {
         // **A CAPABILITY THAT DECLARES ITSELF IS ROUTED BY ITS MODULE (round 15).** The
         // declaration in `summrise_core::capabilities` is the one list; a capability that migrated
@@ -54,11 +55,16 @@ impl DeviceServer {
         }
         let result = if owned {
             let bus = self.bus();
+            // A loop-starting call carries a driver built from THIS call's authority; the worker
+            // keeps it after the call returns. No other capability gets one.
             let ctx = crate::capabilities::Ctx {
                 holder: holder.clone(),
                 files_root: &self.files_root,
                 files_shared_root: self.files_shared_root.as_deref(),
                 memory: self.memory.as_ref(),
+                records: self.records.as_ref(),
+                loops: &self.loops,
+                loop_driver: loop_driver.as_ref(),
                 terminal: self.terminal.as_ref(),
                 txns: self.txns.as_ref(),
                 browser: self.browser.as_ref(),

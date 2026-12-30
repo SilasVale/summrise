@@ -18,7 +18,7 @@ renders no pause, approval, takeover or end controls.
   work belongs to — not a hosted sandbox. Groups are hostless: every member holds the same
   signed group state and no machine is a host.
 - **One door, one Task language.** A Task API (`task.begin` → calls → `task.end`) with lean AI
-  profiles (38 core tools by default), plugin tools behind the same endpoint, and a record of
+  profiles (49 core tools by default), plugin tools behind the same endpoint, and a record of
   every call. The local door is `http://127.0.0.1:<port>/mcp`; a group's `/mcp/all` takes a fleet
   token and an explicit machine list.
 - **Automated by default; the token is the boundary.** Routine `terminal.*`, `files.*`, `runs.*`
@@ -28,10 +28,13 @@ renders no pause, approval, takeover or end controls.
   and every call is recorded and shown live on the read-only task thread. The backend Task API
   (pause, approval, takeover/handback, end) remains for compatibility and rollback; the page
   renders none of those controls, and the AI cannot change policy.
-- **A read-only operation desktop.** The local page has a **工作台** / **设置** rail: 设置 holds
+- **A read-only operation desktop.** The local page has a **工作台** / **操作档案** / **设置** rail: 设置 holds
   **AI 接入**, **更新**, **设备与群组** and **高级**. Running work shows a read-only **操作显示**
   card with the newest real frame and one **放大** dialog, and this machine's **本机工具**
-  drawer (终端 / 文件 / 运行 / 屏幕). The 2.2.14 desktop workbench is only under **高级 → 旧版桌面
+  drawer (终端 / 文件 / 运行 / 屏幕). **操作档案** is this machine's dashboard for the structured
+  procedures the AI records and the repro loops that replay them: no review or approval queue, just
+  evidence (recent loop results, use count, source and time), with optional edit, recycle-bin
+  restore and Stop for a running loop. The 2.2.14 desktop workbench is only under **高级 → 旧版桌面
   视图（调试）**. First-visit language follows the browser and a manual 中/EN switch persists.
   The page has no pause, approve/reject, takeover/handback, end, cancel or retry control, and
   nothing drives the screen, mouse or keyboard.

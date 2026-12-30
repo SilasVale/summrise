@@ -2,8 +2,9 @@
 //!
 //! A fleet token stores the tool allowlist that was current when it was minted. The default
 //! scope is every registered tool except the internal/operator-only tools
-//! (`operator::access::AI_INTERNAL_TOOLS`, currently 7 tools: `txn.*`, `browser.cast` and
-//! `plugins.add`/`remove`/`restart`, leaving 57 of the 64-tool registry). A later release can add
+//! (`operator::access::AI_INTERNAL_TOOLS`, currently 8 tools: `txn.*`, `browser.cast`,
+//! `plugins.add`/`remove`/`restart` and `records.manage`, leaving 68 of the 76-tool registry). A
+//! later release can add
 //! tools, so an old token can be missing new tools or carry internal extras (for example a token
 //! minted before the 2026-12-27 plugin hardening carries `plugins.add`/`remove`/`restart`); the
 //! token still works as signed, its stored tools are never rewritten, and the page reports the
@@ -129,14 +130,14 @@ mod tests {
     }
 
     #[test]
-    fn default_fleet_scope_is_the_57_tool_ai_surface_without_the_seven_internal_tools() {
+    fn default_fleet_scope_is_the_68_tool_ai_surface_without_the_eight_internal_tools() {
         let defaults = default_fleet_tools();
         let registry = all_registry_tools();
-        assert_eq!(registry.len(), 64, "the built-in registry count");
+        assert_eq!(registry.len(), 76, "the built-in registry count");
         assert_eq!(
             defaults.len(),
-            57,
-            "the default fleet scope is 64 registry tools minus 7 internal/operator-only tools"
+            68,
+            "the default fleet scope is 76 registry tools minus 8 internal/operator-only tools"
         );
         for internal in crate::operator::access::AI_INTERNAL_TOOLS {
             assert!(
@@ -166,7 +167,7 @@ mod tests {
             .into_iter()
             .filter(|name| !name.starts_with("txn.") && name != "browser.cast")
             .collect();
-        assert_eq!(old_scope.len(), 60, "the pre-hardening default scope");
+        assert_eq!(old_scope.len(), 72, "the pre-hardening default scope");
         assert!(old_scope.iter().any(|name| name == "plugins.add"));
 
         let defaults = default_fleet_tools();
@@ -174,14 +175,14 @@ mod tests {
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
         // The stored scope is reported as signed (no format migration / silent rewrite).
-        assert_eq!(row["tools"].as_array().map(Vec::len), Some(60), "{row}");
+        assert_eq!(row["tools"].as_array().map(Vec::len), Some(72), "{row}");
         assert!(row["tools"]
             .as_array()
             .unwrap()
             .iter()
             .any(|tool| tool == "plugins.add"));
-        assert_eq!(row["tool_count"], 60, "{row}");
-        assert_eq!(row["default_tool_count"], 57, "{row}");
+        assert_eq!(row["tool_count"], 72, "{row}");
+        assert_eq!(row["default_tool_count"], 68, "{row}");
         assert_eq!(row["missing_tools"], serde_json::json!([]), "{row}");
         let extras: Vec<&str> = row["extra_tools"]
             .as_array()
@@ -191,16 +192,21 @@ mod tests {
             .collect();
         assert_eq!(
             extras,
-            vec!["plugins.add", "plugins.remove", "plugins.restart"],
-            "the three plugin mutations are diagnosed as extras: {row}"
+            vec![
+                "records.manage",
+                "plugins.add",
+                "plugins.remove",
+                "plugins.restart"
+            ],
+            "the three plugin mutations and records.manage are diagnosed as extras: {row}"
         );
         assert_eq!(row["scope_stale"], true, "{row}");
 
         // A token minted with the current default is neither missing nor extra.
         let rows = token_rows(&[token("fresh", defaults.clone())], &[], &defaults);
         let row = &rows[0];
-        assert_eq!(row["tool_count"], 57, "{row}");
-        assert_eq!(row["default_tool_count"], 57, "{row}");
+        assert_eq!(row["tool_count"], 68, "{row}");
+        assert_eq!(row["default_tool_count"], 68, "{row}");
         assert_eq!(row["extra_tools"], serde_json::json!([]), "{row}");
         assert_eq!(row["missing_tools"], serde_json::json!([]), "{row}");
         assert_eq!(row["scope_stale"], false, "{row}");

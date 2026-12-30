@@ -279,9 +279,10 @@
   background: #fff;
 }
 
-/* Files stays mounted (hidden) while another tab is active so its draft survives; the page's own
-   display rule would otherwise beat the hidden attribute. */
-.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-body > .files-page[hidden] {
+/* Every visited tab stays mounted (hidden) while another tab is active so its state survives
+   (Files draft, Terminal sessions, Runs record, Screen picture); the pages' own display rules
+   would otherwise beat the hidden attribute. */
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-body > [hidden] {
   display: none !important;
 }
 

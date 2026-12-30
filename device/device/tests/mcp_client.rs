@@ -316,6 +316,17 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
             "memory.search",
             "memory.list",
             "memory.export",
+            "records.save",
+            "records.update",
+            "records.delete",
+            "records.restore",
+            "records.get",
+            "records.search",
+            "records.list",
+            "loops.start",
+            "loops.status",
+            "loops.stop",
+            "loops.list",
             "terminal.create",
             "terminal.write",
             "terminal.read",
@@ -347,12 +358,16 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
         ],
         "the default /mcp surface is the core AI profile, in registry order"
     );
-    assert_eq!(advertised.len(), 38, "core profile tool count");
+    assert_eq!(advertised.len(), 49, "core profile tool count");
     assert!(
         advertised.iter().all(|name| !name.starts_with("txn.")
             && *name != "browser.cast"
-            && *name != "browser.shutdown"),
-        "internal txn.*, browser.cast and full-only management never appear in core: {advertised:?}"
+            && *name != "browser.shutdown"
+            && *name != "plugins.add"
+            && *name != "plugins.remove"
+            && *name != "plugins.restart"
+            && *name != "records.manage"),
+        "internal txn.*, browser.cast, operator-only plugin mutations and records.manage, and full-only management never appear in core: {advertised:?}"
     );
     for tool in &tools {
         let declared = summrise_core::registry::tool(&tool.name)
@@ -422,8 +437,8 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
         clients["profiles"]["core"]["tools"]
             .as_array()
             .map(Vec::len),
-        Some(38),
-        "the core profile table has its 38 tools: {clients}"
+        Some(49),
+        "the core profile table has its 49 tools: {clients}"
     );
     assert_eq!(
         clients["profiles"]["full"]["tools"]
@@ -479,7 +494,12 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
         .await
         .expect("full tools/list answers through the real client");
     let full_names: Vec<&str> = full.iter().map(|tool| tool.name.as_ref()).collect();
-    let operator_only = ["plugins.add", "plugins.remove", "plugins.restart"];
+    let operator_only = [
+        "plugins.add",
+        "plugins.remove",
+        "plugins.restart",
+        "records.manage",
+    ];
     let expected_full: Vec<&str> = summrise_core::registry::CAPABILITIES
         .iter()
         .flat_map(|capability| capability.tools)
@@ -490,9 +510,9 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
         .collect();
     assert_eq!(
         full_names, expected_full,
-        "full profile is the registry minus txn.*, browser.cast and the operator-only plugin mutations"
+        "full profile is the registry minus txn.*, browser.cast and the operator-only tools (plugin mutations and records.manage)"
     );
-    assert_eq!(full_names.len(), 57, "full profile tool count");
+    assert_eq!(full_names.len(), 68, "full profile tool count");
     assert!(
         full_names.contains(&"forward.add") && full_names.contains(&"browser.shutdown"),
         "full adds management: {full_names:?}"

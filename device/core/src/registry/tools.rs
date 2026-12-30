@@ -40,6 +40,8 @@ pub struct Capability {
 pub const CAPABILITIES: &[Capability] = &[
     crate::capabilities::files::CAPABILITY,
     crate::capabilities::memory::CAPABILITY,
+    crate::capabilities::records::CAPABILITY,
+    crate::capabilities::loops::CAPABILITY,
     crate::capabilities::terminal::CAPABILITY,
     crate::capabilities::browser::CAPABILITY,
     crate::capabilities::monitor::CAPABILITY,

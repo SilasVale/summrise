@@ -3,6 +3,8 @@
  *
  * One local origin, one hash tree:
  *   #home                       the workbench (recent tasks + one task thread)
+ *   #records                    operation records (this machine's reusable procedures)
+ *   #records/<id>               one operation record
  *   #settings/access            AI 接入: DSH connect, invite, manual MCP
  *   #settings/update            update & rollback
  *   #settings/devices           devices & groups (local machine facts + group pages)
@@ -50,6 +52,7 @@ export const SETTINGS_TAB_LABELS: Record<SettingsTab, string> = {
 
 export type LocalRoute =
   | { kind: "home" }
+  | { kind: "records"; id: string | null }
   | { kind: "settings"; tab: SettingsTab; group?: FleetPage };
 
 export const HOME_HASH = "#home";
@@ -84,6 +87,9 @@ export function machineKey(id: string): string {
 /** The route's canonical hash. */
 export function routeHash(route: LocalRoute): string {
   if (route.kind === "home") return HOME_HASH;
+  if (route.kind === "records") {
+    return route.id === null || route.id === "" ? "#records" : `#records/${encodeURIComponent(route.id)}`;
+  }
   return `#settings/${route.tab}`;
 }
 
@@ -131,6 +137,20 @@ export function resolveHash(hash: string, { joined }: { joined: boolean }): Reso
 
   // Canonical addresses.
   if (raw === "home") return HOME;
+  if (raw === "records") return { known: true, route: { kind: "records", id: null }, canonical: "#records" };
+  if (raw.startsWith("records/")) {
+    const rest = raw.slice("records/".length);
+    if (rest === "" || rest.includes("/") || rest.length > 256) return UNKNOWN;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(rest);
+    } catch {
+      return UNKNOWN;
+    }
+    const id = decoded.trim();
+    if (id === "" || id.length > 128) return UNKNOWN;
+    return { known: true, route: { kind: "records", id }, canonical: `#records/${encodeURIComponent(id)}` };
+  }
   if (raw === "settings") return settings("access");
   if (raw.startsWith("settings/")) {
     const rest = raw.slice("settings/".length);

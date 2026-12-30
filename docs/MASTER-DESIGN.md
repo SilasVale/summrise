@@ -94,8 +94,8 @@ recorded. The living docs are now the 2.2.21 set and the old doc tree is removed
 | Hub and group | Hub switched to **2.2.21** `role: node` (health `2.2.21`); group `Local` **3/3** online as observed at the hub; oracle target moved `100.85.163.159:48477` → `59730`; backup `/var/backups/summrise-pre-2.2.21-20261230T031545Z`. | `hub-switch.log`; `hub-health-after.json`; `hub-fleet-after.json`; `hub-stage.log` |
 | Rollout and live checks | **9VH and 84T both on 2.2.21** (`ROLLOUT_OK`; previous 2.2.20). **D2 PASS** (9VH 18.66 s / 84T 26.84 s; 62 calls each); **Files live PASS** (9VH 247; 84T **1168** = 1129 files + 39 folders, 2 pages, Files tab rows=1168; diagnosed case was 1167 = 1129 + 38); **LIVE_VERIFY PASS** (hub 2.2.21 role node; hard contract; A1/A2/A3; group 3/3; policy `member_page_destructive=false`). **Rollback drills on both devices PASS** (`DEVICE_ROLLBACK_DRILL PASS`): 9VH 2.2.21→2.2.20→2.2.21, roll-forward 52.8 s; 84T 2.2.21→2.2.20→2.2.21, rollback POST transport error `0x80072EE2` (~39.8 s) while health confirmed 2.2.20, roll-forward 115.8 s. **R-3 rerun (target-authoritative merge): PASS** — DSH exit 0, task `task-fe209fc2c119e368-626b4c-7`, 19 calls, 0 refusals; standard fanout was partial (`rows=20 r3=19 task_rows=0 target=0 gaps=5 verdict=FAIL`) at the 1.5 s peer budget, while the direct 84T local-audit merge is `rows=20 r3=19 task_rows=18 target=18 gaps=0`, 14/14 checks PASS. **Cleanup/revoke complete:** 9VH cleared 4, tasks_after 0; 84T cleared 4 and preserved one unrelated real work task `task-fe209fc2c119e368-626b4c-6`; hub loopback cleared 6; probe token `release-probe-221` revoked (HTTP 200, file removed); cleanup receiver stopped; no MCP target call after cleanup. | `EVIDENCE.md`; `rollout.log`; `d2-browser-221.log`; `files-live-221.log`; `live-verify.log`; `device-rollback-221.log`; `r3-audit-direct.log`; `cleanup.log` |
 | Docs | The operator decision is a 12-file living set (`README.md`, `AGENTS.md`, `docs/README.md`, `docs/MASTER-DESIGN.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/RELEASE.md`, `docs/OPERATIONS.md`, `docs/CONNECT-MCP.md`, `docs/QUICKSTART.md`, `docs/PROTOCOL-REFERENCE.md`, `docs/PLUGINS.md`); the old `docs/design/`, `docs/history/`, `docs/operations/`, `docs/MAINTENANCE.md`, `docs/mcp-endpoint.md` and `docs/PILOT.md` were removed from the current tree in the 2.2.21 docs closeout (git history preserves them). The living docs carry the **2.2.21** current block; the 2.2.21 release `EVIDENCE.md` (191 lines) and the fix evidence in `2.2.21-local-tools/EVIDENCE.md` are complete. | `docs/README.md`; `docs/RELEASE.md`; `EVIDENCE.md`; `2.2.21-local-tools/EVIDENCE.md` |
-| Page | Rail **工作台 / 设置**; 设置 tabs **AI 接入 / 更新 / 设备与群组 / 高级**; one-task task thread + read-only **`操作显示`** card + **`本机工具`** drawer; 2.2.14 desktop workbench only under **高级 → 旧版桌面视图（调试）**; no pause/approval/takeover/end control; `approval_ui=0`; bundle `dist/index.html` 11,317.64 kB. | `docs/MASTER-DESIGN.md §4.3, §5.1`; `device/console-page/web/dist/index.html` |
-| AI doors and contract | `POST /mcp` (install token) and `POST /mcp/all` (fleet token); hard contract enforced: `X-Summrise-Client-Id` + `X-Summrise-Client-Name` on every `tools/call` and a running task for non-ambient work (`client_identity_required` / `task_required`); AI surface **38 core + 19 full = 57 advertised + 7 operator-only/internal** (64-tool registry). | `docs/CONNECT-MCP.md`; `docs/MASTER-DESIGN.md §3.2–3.4`; `device/device/src/operator/access.rs` |
+| Page | Rail **工作台 / 操作档案 / 设置**; 设置 tabs **AI 接入 / 更新 / 设备与群组 / 高级**; one-task task thread + read-only **`操作显示`** card + **`本机工具`** drawer; machine-local operation-record dashboard (`#records`, `#records/<id>`) with repro/loop history and Stop for a running loop; 2.2.14 desktop workbench only under **高级 → 旧版桌面视图（调试）**; no pause/approval/takeover/end control; `approval_ui=0`; bundle `dist/index.html` 11,427.53 kB. | `docs/MASTER-DESIGN.md §4.3, §5.1`; `device/console-page/web/dist/index.html` |
+| AI doors and contract | `POST /mcp` (install token) and `POST /mcp/all` (fleet token); hard contract enforced: `X-Summrise-Client-Id` + `X-Summrise-Client-Name` on every `tools/call` and a running task for non-ambient work (`client_identity_required` / `task_required`); AI surface **49 core + 19 full = 68 advertised + 8 operator-only/internal** (76-tool registry). | `docs/CONNECT-MCP.md`; `docs/MASTER-DESIGN.md §3.2–3.4`; `device/device/src/operator/access.rs` |
 | Trust | **E2a internal-trust Authenticode only** (root SHA-256 `6b67429e20201ba7a214cde0497c001898d3afc2d31084ad8331993d745adc40`; 7 payload files + Setup signed/verified in installer CI; root installed on 9VH/84T). **Not public trust**; E2b is OWNER/open; SmartScreen may still warn on machines without the root. | `docs/MASTER-DESIGN.md §5.6`; `release-body-2.2.21.md` |
 | Acceptance | **Accepted canary, PARTIAL / WAIVED**, signed 2026-12-20; not a full `R-1`..`R-6` PASS. `R-3` NOT RUN on 2026-12-20; later R-3 reruns (2.2.18/2.2.19/2.2.20) are recorded separately and do not convert that row. `R-1` visual/serial, `R-5` scale, `S5.2` pilot and `B4` external pilot remain waived/pending; E2b public trust, E1 landing deploy, E3 macOS and E4 cadence remain OWNER/open. The 2.2.21 release is not a new sign-off. | `docs/RELEASE.md`; `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md` |
 | Remaining work | **None for the 2.2.21 release/closeout.** The 2.2.21 docs closeout placed `docs/MASTER-DESIGN.md`, updated the 12 living docs, removed the old doc tree (git history keeps it) and ran the gates; the docs commit/CI are recorded in `/home/zss/lf-evidence/2.2.21-release/EVIDENCE.md`. All release checks — rollout, D2, 84T Files live proof, live verify, both rollback drills, R-3 target-authoritative merge, cleanup and probe-token revoke — are recorded there. Open OWNER items remain as listed under Acceptance. | `EVIDENCE.md`; `2.2.21-local-tools/EVIDENCE.md` |
@@ -199,18 +199,18 @@ record. Evidence is the current doc or code path; the tests are mapped in *How t
 
 | ID | Requirement | State | Where it lives / evidence |
 |---|---|---|---|
-| FR-1 | **One local page and one operator boundary.** Serve the embedded React 19 single-HTML page on loopback; rail **工作台 / 设置**; settings tabs **AI 接入 / 更新 / 设备与群组 / 高级**; no login, operator token, cookie or public console; loopback + same-origin gate; local OS account is the operator boundary; one page works with no group and no network. | CURRENT | `device/console-page/web/src/local/`; `device/device/src/http/gate.rs`; `docs/PRODUCT.md`; `docs/MASTER-DESIGN.md §4.3, §5.1` |
+| FR-1 | **One local page and one operator boundary.** Serve the embedded React 19 single-HTML page on loopback; rail **工作台 / 操作档案 / 设置**; settings tabs **AI 接入 / 更新 / 设备与群组 / 高级**; no login, operator token, cookie or public console; loopback + same-origin gate; local OS account is the operator boundary; one page works with no group and no network. | CURRENT | `device/console-page/web/src/local/`; `device/device/src/http/gate.rs`; `docs/PRODUCT.md`; `docs/MASTER-DESIGN.md §4.3, §5.1` |
 | FR-2 | **One task, one thread, read-only.** The workbench body is the task list + selected task record; plan (optional), calls/activity, output, images, files, `操作显示` live card; no chat input, no user bubbles, no human task control; remote group Tasks are read-only; the 2.2.14 desktop workbench is only an Advanced debug entry. | CURRENT | `device/console-page/web/src/local/DHome.tsx`; `DShell.tsx`; `DLiveDisplay.tsx`; `docs/MASTER-DESIGN.md §4.3, §5.1` |
 | FR-3 | **AI doors and access.** Local `/mcp` (install token) and group `/mcp/all` (fleet token) with MCP 2025-06-18; one-button **连接 AI** access (connection code + QR, merged connected list, `断开`); manual MCP and 30-minute read-only under **高级选项**; policy/epoch change requires re-issue. | CURRENT | `device/device/src/http/mcp` / `entry`; `docs/CONNECT-MCP.md`; `docs/MASTER-DESIGN.md §3.2–3.4, §4.3` |
 | FR-4 | **Task API and hard contract.** `task.begin/update/end/status/list`; required identity headers and a running Task for non-ambient AI work; optional plan; holder ownership; no ad-hoc auto task on AI doors; exec-friendly errors; reconnect recovery via `task.list`/`task.status`. | CURRENT | `device/core/src/task.rs`; `device/device/src/mcp`; `docs/MASTER-DESIGN.md §3.2–3.3`; `docs/CONNECT-MCP.md` |
-| FR-5 | **Capabilities and tool surface.** Built-in registry in 15 groups; AI **38 core + 19 full = 57 advertised**; 7 operator-only/internal never advertised and refused on AI doors (64 registry); plugins appear behind the same doors; AI-only answer shaping; operator-only plugin install. | CURRENT | `device/device/src/operator/access.rs`; `device/core/src/capabilities/`; `docs/CONNECT-MCP.md:257-373` |
+| FR-5 | **Capabilities and tool surface.** Built-in registry in 17 groups; AI **49 core + 19 full = 68 advertised**; 8 operator-only/internal never advertised and refused on AI doors (76 registry); plugins appear behind the same doors; AI-only answer shaping; operator-only plugin install. | CURRENT | `device/device/src/operator/access.rs`; `device/core/src/capabilities/`; `docs/CONNECT-MCP.md:257-373` |
 | FR-6 | **Files and large folders.** `files.list` 1000/page; `offset` paging envelope; Files tab follows `next_offset` to 5000 entries then names the count and points to terminal/subfolder; device refusals are not reported as network failures; `files.read`/write caps. | CURRENT | `device/device/src/capabilities/files*`; `device/console-page/web/src/FilesPage.tsx`; `docs/MASTER-DESIGN.md §3.8`; `/home/zss/lf-evidence/2.2.21-local-tools/EVIDENCE.md`; `files-live-221.log` |
 | FR-7 | **Live state and events.** One `/events` SSE per page (`?approval_ui=0`); replay tail marked `replay:true`; task/call/operator/observation events; page presence from active connections; no polling/heartbeat; bounded reads only on boot/reconnect/after unknown; disconnect shown immediately. | CURRENT | `device/device/src/http/events_local.rs`; `device/console-page/web/src/liveActivity.ts`; `localFeed.ts`; `docs/MASTER-DESIGN.md §3.5, §5.2` |
 | FR-8 | **Truthful errors and next steps.** Stable codes; device sentences vs transport sentences; no misleading "check online" for a typed device refusal; activity rows show plain-language refusal labels, not raw codes; approval honesty (`approval_unavailable`); 404 handling does not resurrect ghosts. | CURRENT | `FilesPage.tsx`; `docs/MASTER-DESIGN.md §3.11, §5.1`; `docs/CONNECT-MCP.md` |
 | FR-9 | **Device update, restart, rollback.** **更新** owns check, restart (confirmed, via `host.restart`), and restore previous; same-version / no-previous honest states; launcher verifies signed release and performs the handoff; data/ACL/keys preserved; rollback handshake and dedup. | CURRENT | `device/device/src/http/update_ops.rs`; `DUpdateRollback.tsx`; `docs/RELEASE.md`; `/home/zss/lf-evidence/2.2.21-release/` |
 | FR-10 | **Private hostless group.** Create with offline recovery-anchor public key; join by invite; signed group state; admin co-sign/quorum; anchor recovery; direct one-hop calls; fleet tokens verified at target; group audit fanout; remote read-only observation; `member_page_destructive=false` default. | CURRENT | `device/device/src/group/**`; `docs/MASTER-DESIGN.md §4.5, §5.5`; `docs/ARCHITECTURE.md` |
 | FR-11 | **Audit and activity.** Local audit on each call; group rows audit at caller and target; client identity + `task_id`/`run_id`/`session_id`/`txn_id`; plain-language refusals; group Activity fanout partial/read-only; admin/token lifecycle events not in the feed; local-only history stays local. | CURRENT | `device/device/src/http/audit_query.rs`; `docs/ARCHITECTURE.md:225-234`; `docs/CONNECT-MCP.md:662-680` |
-| FR-12 | **Localization and responsive shell.** First-visit language follows the browser (`zh` → 中文, else English), manual 中/EN persists; Chinese chrome with technical nouns preserved; narrow/390 layouts; keyboard/Esc/focus; reduced motion. | CURRENT | `device/console-page/web/src/local/locale.ts`; `local.css`; `docs/MASTER-DESIGN.md §5.1`; `gate:local` 8 legs |
+| FR-12 | **Localization and responsive shell.** First-visit language follows the browser (`zh` → 中文, else English), manual 中/EN persists; Chinese chrome with technical nouns preserved; narrow/390 layouts; keyboard/Esc/focus; reduced motion. | CURRENT | `device/console-page/web/src/local/locale.ts`; `local.css`; `docs/MASTER-DESIGN.md §5.1`; `gate:local` 9 legs |
 | FR-13 | **Break-glass and release test cleanup.** Tray/menu **Stop AI Work** / **Resume AI Work**, `scripts/operator-stop`, `POST /api/local/operator/stop` (pause all, cancel in-flight calls/pending approvals, audit `operator.paused` reason `operator_stop`); `清除发布测试任务 (N)` clears only ended release/acceptance probe tasks and states its scope, the kept running count and the result inline. | CURRENT | `DHome.tsx`; `device/device/src/http/operator.rs`; `docs/PRODUCT.md`; `docs/MASTER-DESIGN.md §5.1` |
 | FR-14 | **Trust chain.** Signed release document + per-role sidecars; E2a internal-trust Authenticode for Windows payload and Setup; installer CI signs and verifies; managed devices import the internal root; release mirror/pointer/verify; rollback to previous. | CURRENT | `device/installer/signing/`; `.github/workflows/installer.yml`; `docs/MASTER-DESIGN.md §5.6`; `scripts/check-e2a-signing.mjs` |
 
@@ -237,7 +237,7 @@ the page and its tests are held to.
 | **No human-control on the page** | No pause/resume, approve/reject, takeover/handback, end/cancel/retry control on the workbench or group pages. `approval_ui=0` on the page's `/events` connection; an Ask fails fast `approval_unavailable` instead of parking. Break-glass is outside the page: tray/menu, `scripts/operator-stop`, local operator API. This is an operator decision (A1/A2), not an omission. | `docs/PRODUCT.md`; `docs/MASTER-DESIGN.md §4.3, §5.1`; `device/device/src/http/events_local.rs`; `liveActivity.ts` |
 | **Read-only observation** | `操作显示` and its `放大` dialog are read-only; browser/terminal frames have no editable cursor/input; no CUA; `observe` has no input/write/close route; group pages observe remote Tasks read-only. | `docs/MASTER-DESIGN.md §3.5, §4.3, §5.1` |
 | **Chinese / English** | First visit follows the browser (`zh` → 中文, else English; a stored manual 中/EN wins). Chinese chrome keeps technical nouns (`Terminal`, `Files`, `Runs`, tool names, paths, commands, IDs). The `本机工具` drawer is Chinese in 中文 and English in English; English default stays byte-identical. | `docs/MASTER-DESIGN.md §5.1`; `localAiCopy.ts`; `locale.ts` |
-| **Responsive layout** | Gate checks at 1600/980/760/390; no horizontal scroll; the 390px drawer, `放大` dialog and legacy overlay are checked; no mobile bottom bar or second rail; one `aria-current="page"`; keyboard order and Esc/focus rules. | `gate:local` 8 legs; `DHome.test.tsx`; `DLiveDisplay.test.tsx`; `DMachinePages.test.tsx`; `local.css` |
+| **Responsive layout** | Gate checks at 1600/980/760/390; no horizontal scroll; the 390px drawer, `放大` dialog and legacy overlay are checked; no mobile bottom bar or second rail; one `aria-current="page"`; keyboard order and Esc/focus rules. | `gate:local` 9 legs; `DHome.test.tsx`; `DLiveDisplay.test.tsx`; `DMachinePages.test.tsx`; `local.css` |
 | **Local-only privacy** | Page and `/mcp` are loopback; no login, operator token, cookie, public origin or vendor cloud in the runtime path. AI tokens are client credentials, never page rights. The page never reads group state just to draw itself; local work works with no group/network. Group Activity is advisory and partial; local-only rows never leave the machine. | `docs/PRODUCT.md:157-162,213-228`; `gate.rs`; `docs/ARCHITECTURE.md:336-344` |
 | **Windows target** | Windows lifecycle suite on `windows-latest`; Electron shell, native titlebar/tray, NSIS Setup, signed `.exe`s, Windows code-page decoding for runs. Linux hosts the hub node/broker/relay; macOS is a provisional smoke only. | `.github/workflows/ci.yml`; `device/desktop-electron/`; `device/console-page/`; `docs/OPERATIONS.md` |
 | **3-machine group** | The canary `Local` group is 3/3: vm2 hub node (`role: node`) and 9VH/84T; a group is a set of machines sharing one signed state, not a host/port. Product cap is 16 members. | `hub-fleet-after.json`; `docs/ARCHITECTURE.md`; `docs/MASTER-DESIGN.md §4.5` |
@@ -260,7 +260,7 @@ The page explicitly states this posture (`docs/MASTER-DESIGN.md §4.3, §5.1`).
 | NFR-2 | **Reliability and offline-first.** Local page, tasks, tools and terminal work with no group/network; a broker/relay outage stops new rendezvous, not local work; a partition keeps last merged state; no automatic retry of non-idempotent calls; lease/queue caps have explicit refusals; update is verified and rollback-able. | Local listener; local state; boot-scoped tasks; explicit errors (`target_unreachable`, `Retry-After`, `timeout`, `Busy`); launcher handoff; data/ACL preservation. | Partition/rejoin notes; group tests; rollback drills (2.2.21 recorded; 2.2.20 historical); `gate:local` offline/home legs. |
 | NFR-3 | **Performance and latency.** Live updates are pushed, not polled; observation is coalesced ≤2 fps and bounded; deadlines are classed (30/60/630 s gateway); the page takes bounded reads only on boot/reconnect; UI motion 120–180 ms and reduced-motion complete. | `/events` + SSE; `observe.follow`; `CallControl`; deadline hierarchy; `bounded reads`; design rules. | Event tests; observation caps; `gate:local` states; live verify. |
 | NFR-4 | **Capacity and bounded resources.** Every list/stream/queue is capped; a full queue/limit is an explicit `Busy`/limit error, not unbounded growth; task capacity and idle eviction are explicit; group caps bound all-to-all fan-out. | See Phase 6 for every cap. | Unit tests, cap checks, R-5 (waived), 16-member fan-out not proven (open). |
-| NFR-5 | **Accessibility.** Keyboard-first: skip link, focus visible, Esc closes sheets/dialogs and restores focus, one `aria-current="page"`, tablist for window tabs, WCAG AA token contract, no horizontal overflow at 390, reduced motion. | Design rules 7–8, token test, `gate:local` 8 legs. | `cargo test -p summrise-console-page`; page tests; independent a11y audit evidence; R-1/R-6 waivers remain. |
+| NFR-5 | **Accessibility.** Keyboard-first: skip link, focus visible, Esc closes sheets/dialogs and restores focus, one `aria-current="page"`, tablist for window tabs, WCAG AA token contract, no horizontal overflow at 390, reduced motion. | Design rules 7–8, token test, `gate:local` 9 legs. | `cargo test -p summrise-console-page`; page tests; independent a11y audit evidence; R-1/R-6 waivers remain. |
 | NFR-6 | **Localization.** Bilingual page and docs style; browser-language first visit; persisted manual choice; exact UI strings tested; no raw codes in visible activity copy. | `locale.ts`; copy tables; tests. | Page suite; `gate:local` `en` leg. |
 | NFR-7 | **Maintainability and release integrity.** One-writer rules (only serving app writes state; only launcher writes app binary); signed release documents; sidecars; page markers; freshness checks; static gates; docs truth discipline; no stale current blocks. | Cargo workspace; `summrise-launch`; release 8-role/22-asset bundle; `page-markers.json`; `scripts/check.sh`; `build-web.sh --check`. | CI; release pipeline; this master's doc index. |
 | NFR-8 | **Observability and auditability.** Every call audits; local and group scope; client/task/session/txn attribution; activity is partial but honest; no per-frame audit; task/session live state is boot-scoped and audit is durable. | Audit DB + journal; group audit fanout; events. | Audit tests; R-3; live verify. |
@@ -269,12 +269,14 @@ The page explicitly states this posture (`docs/MASTER-DESIGN.md §4.3, §5.1`).
 
 ## 1.6 MoSCoW and explicit non-goals
 
-**MUST — the committed product (the 2.2.21 snapshot).** Local loopback page with no login and no
-public origin; one-task read-only workbench with `操作显示` and `本机工具`; **工作台 / 设置** rail and
+**MUST — the committed product.** Local loopback page with no login and no
+public origin; one-task read-only workbench with `操作显示` and `本机工具`; **工作台 / 操作档案 / 设置** rail and
 the four settings tabs; `/mcp` and `/mcp/all`; the hard contract (headers + running task); the Task
-API; 38/19/7 tool split; bounded outputs and image blocks; one `/events` stream with replay
+API; 49/19/8 tool split (records + loops on the AI core profile, `records.manage` operator-only);
+bounded outputs and image blocks; one `/events` stream with replay
 marking; observation SSE; hostless 3-machine group with signed state, direct calls and anchor
-recovery; truthful errors; files paging to 5000; update/restart/rollback; one-button AI access;
+recovery; truthful errors; files paging to 5000; operation records and repro loops with no review
+queue; update/restart/rollback; one-button AI access;
 clear test tasks; audit/activity; bilingual/responsive page; E2a-signed Windows artifacts; Windows
 target; `approval_ui=0` and no task controls on the page; break-glass outside the page. These are
 implemented and gated as described in this document.
@@ -377,12 +379,14 @@ A group is **not** a sixth noun: it is a set of machines sharing one signed grou
 | **Policy** | Two distinct things with the same word: **(a) device-local approval policy** (`ask_tools`, `browser_actions`, per verified credential key; default `ask_tools` empty, browser actions allow; never keyed by `clientInfo`); **(b) group policy** (e.g. `member_page_destructive`, limits/settings), an admin-signed fence choice. | Approval policy revision + per-credential entries; group policy fields, epoch. | (a) the target device (local page route; default automatic; corrupt file fails closed to more asking); (b) group admins via fence; anchor for recovery. | Approval policy via local API/legacy UI; group policy via page. Current page has no approval-policy editor. |
 | **Task** | One AI work unit on the target machine. Contains Calls, creates/attributes Sessions, and is the holder boundary. | `task_id` = `task-<device16>-<boot>-<seq>` (closed format); title; optional plan; state; origin (`api`; legacy `auto`/`legacy_txn` only on old paths); holder; client; counters; timestamps; `session_limit`; flags `paused`, `ai_detached`. | Target device (mints, owns store, enforces holder); AI holder acts through the Task API. | AI holder (`task.*`); local page (`/api/local/tasks`); remote group pages read-only via `observe.follow` summaries. |
 | **Plan / Step** | Optional ordered plan (≤12 steps, each `{title}` 1..80, bare strings accepted on input, objects on output). A Step is one plan item; one Step may contain several Calls via `_meta.summrise.plan_step`. An AI declaration, not a fact. | `plan[]`, `current_step`, step index. | Task holder (`task.begin`/`task.update`); server validates bounds. | AI and page; absent plan shows no fraction. |
+| **Operation record** | This machine's durable, structured procedure memory: scenario, ordered steps, verification, notes, tags, provenance and an optional `repro` action list. Append-only journal `<data>/records.jsonl`, replayed and self-compacting; device-local only, never synced to a group; no review/approval stage. | `id` (`rec-<device16>-<boot>-<seq>`); revision; content; `task_id`/`run_ids`/`client`/`machine_id`/`author`/`source`/times; `use_count`/`last_used_at_ms`; `deleted`/`redacted`; derived `last_loop_state`/`last_loop_at_ms`. | Target device stores, validates, redacts and ranks; AI holder writes through `records.*`/`task.end`; operator page may view, create/edit, delete, restore and permanently purge a recycle-bin record. | AI via `records.*`, `task.begin` `related_records`, `task.end` receipt; local page; never group-synced. |
+| **Repro loop** | A background device job that runs one record's `repro.actions` (1..=20 whitelisted tool calls) serially for 1..=1000 iterations, with a duration budget, expectations and a bounded report. At most one running loop per device; not nested; outlives the task that started it; a restart marks it `interrupted` and never resumes it. | `id` (`loop-<device16>-<boot>-<seq>`); record id/revision/title; actions hash/count; state (`running`/`ok`/`failed`/`stopped`/`interrupted`); counters; `started_by`/`task_id`; iteration log; `failure_preview` ≤1 KiB; key hash. Reports in `<data>/loops.jsonl` (newest 50 / 1 MiB). | Target device (`loops` capability + `mcp/loop_runner.rs`): start-time and per-action preflight under the starting credential; worker executes through the ordinary audited dispatch. | AI via `loops.*`; records evidence (`last_loop`/`active_loop`); audit rows carry `loop_id`/`started_by`; local page shows loop history and can Stop a running loop (it never starts one). |
 | **Call** | One `tools/call`: one action card and one audit begin/end pair. | Trace; tool; scrubbed argument summary; task; session; optional plan step; duration; result/refusal. | Target device authorizes, executes and audits; title is server-derived from tool + normalized args, never AI display copy. | Page activity/calls; AI result; audit/Activity. |
 | **Record / audit row** | Durable audit evidence in the local SQLite record and journal; group call rows also audit at caller and target. | `scope` (`local`/`group`), actor (client identity/token/page holder), tool, decision/outcome, `refusal`, `error_kind`, `credential_name`, `task_id`/`run_id`/`session_id`/`txn_id`, duration, trace. | Each device writes its own; group Activity fans out group-scope rows from reachable members; local-only rows never leave. | Page Activity; operators via `/api/group/audit`; not a public ledger. |
 | **Session** | A live object a stateful tool returns and a window can show: terminal (PTY/SSH/serial), browser page, run; `Files` and `Screen` are not Sessions. | Session id/kind (`terminal`, `browser`, `run`); holder; task attribution; tool; state. `run:<run id>`, `browser:<target>`; each Task may attribute ≤128 Sessions. | Target device; holder owns read/write/close; foreign access refused. | AI holder; page observation; remote task summaries don't reveal holder/credential. |
 | **Client (AI client)** | An MCP client connected over a door (DSH, other clients, probe). | `X-Summrise-Client-Id` (stable `[A-Za-z0-9._-]{1,64}`), `X-Summrise-Client-Name` (1..80), optional version; `initialize.clientInfo` fallback only on non-enforced/legacy doors; token. | Target device attributes; client id scopes fleet holder; never authorization. | Page `AI 连接`; audit/events; task summaries. |
 | **Holder** | Owner of a Task, Session or working transaction: an AI client (token + caller), the local page operator (`panel` + stable page-holder id), the install door or a mesh peer. | `token:<record>:<caller>#<client_id>` for a fleet holder; connection-scoped install holder; `panel`/page-holder for page workflows; peer for mesh. | Target device binds/verifies; only the holder reads/writes/closes its Task/Session; moving a bearer to another caller loses Sessions. | Enforced in tools and observation; page never auto-attaches to a foreign Session. |
-| **Capability / Tool** | A named group of tools with one job (15 groups incl. internal `txn`). Registry tools carry schema, required set, default-policy annotations. | Tool name (dotted canonical), group, profile (`core`/`full`/internal), token allowlist; page catalogue 64. | Device registry; profile filters `tools/list` only; token allowlist and policy still authorize; internal tools refused on AI doors. | AI `tools/list`; page Tools under Advanced; audit/action cards. |
+| **Capability / Tool** | A named group of tools with one job (17 groups incl. internal `txn`). Registry tools carry schema, required set, default-policy annotations. | Tool name (dotted canonical), group, profile (`core`/`full`/internal), token allowlist; page catalogue 76. | Device registry; profile filters `tools/list` only; token allowlist and policy still authorize; internal tools refused on AI doors. | AI `tools/list`; page Tools under Advanced; audit/action cards. |
 | **Grant / Token** | Standing authorization, not per-call approval. Install token (64-hex local), fleet token (`srm_…`; explicit non-empty machine list, tools snapshot, `allow_destructive`, expiry, issuer, epoch, revocation hash), page caller grant (short-lived signed, never AI/page), and the recovery anchor key pair (offline, not a token). | Token kind/id/hash; scope; epoch; revocation; expiry; name. | Target verifies on every call; group admin mints/revokes; `GET /api/group/tokens` admin-only; policy fence/epoch bumps revoke fleet tokens. | Page access + group panel; target; never rendered inline as token text. |
 | **Event / Stream** | The live signals: one local `/events` SSE (self-only), observation SSE (`/api/local/observe`), group `observe.follow` stream → `/api/group/observe`, and group task discovery (`observe.tasks`/`observe.task`). | Event name, task/call/session/trace, seq/at_ms, replay flag on opening tail; stream caps. | Target device pushes from source events; no polling/heartbeat; page consumes. | Page; group member pages read-only; bounded fallbacks. |
 | **Update / Release / Rollback** | The release document, pointer, `SHA256SUMS`, `READY`, assets and per-role sidecars; the launcher's `current`/`previous` pointer state and verified apply; the page's rollback request. | Version, channel, source SHA, asset names/SHA-256, sidecars, signatures; pointer SHA (605 bytes); current/previous/rollback eligibility. | Release pipeline signs/verifies/publishes; launcher is the only writer of the app binary; page requests rollback on this machine only. | Page **更新**; launcher; release evidence. |
@@ -729,25 +733,25 @@ ending its running probes. Running Tasks and operator work are never cleared.
 
 ## 3.4 Tool surface and profiles
 
-The registry declares built-in tools in **15 capability groups**: `task`, `browser`, `terminal`,
-`runs`, `files`, `memory`, `monitor`, `system`, `host`, `screen`, `forward`, `state`, `journal`,
-`plugins`, and the internal `txn` group. The AI surface is lean:
+The registry declares built-in tools in **17 capability groups**: `task`, `browser`, `terminal`,
+`runs`, `files`, `memory`, `records`, `loops`, `monitor`, `system`, `host`, `screen`, `forward`,
+`state`, `journal`, `plugins`, and the internal `txn` group. The AI surface is lean:
 
 | Profile | Count | Tools |
 |---|---|---|
-| **Core** (default AI surface) | **38** | `task.begin/update/end/status/list` (5); `browser.open/navigate/eval/click/type/screenshot/close/list` (8); `terminal.create/write/read/resize/close/list/screen/goal` (8); `runs.exec/status/list/get` (4); `files.read/write/mkdir/list` (4); `memory.append/update/delete/search/list/export` (6); `state.get`, `host.facts`, `screen.capture` (3). |
+| **Core** (default AI surface) | **49** | `task.begin/update/end/status/list` (5); `browser.open/navigate/eval/click/type/screenshot/close/list` (8); `terminal.create/write/read/resize/close/list/screen/goal` (8); `runs.exec/status/list/get` (4); `files.read/write/mkdir/list` (4); `memory.append/update/delete/search/list/export` (6); `records.save/update/delete/restore/get/search/list` (7); `loops.start/status/stop/list` (4); `state.get`, `host.facts`, `screen.capture` (3). |
 | **Full** (optional per verified AI credential; the one-button **连接 AI** path uses core) | **19** | `forward.add/remove/list` (3); `monitor.add/remove/list/probe/status` (5); `plugins.list/inspect/logs` (3); `system.process_list/process_kill/net_test` (3); `journal.get/read/day` (3); `host.restart` (1); `browser.shutdown` (1). No tool appears in both profiles. |
-| **Operator-only / internal** (never advertised to AI) | **7** | `txn.begin`, `txn.commit`, `txn.abort`; `browser.cast`; `plugins.add`, `plugins.remove`, `plugins.restart`. |
+| **Operator-only / internal** (never advertised to AI) | **8** | `txn.begin`, `txn.commit`, `txn.abort`; `browser.cast`; `plugins.add`, `plugins.remove`, `plugins.restart`; `records.manage`. |
 
-**Counts:** 38 core + 19 full = **57 advertised AI tools**; 57 + 7 = **64-tool registry**. The
-page/legacy catalogue stays 64. A fleet token minted from the page gets the default scope of the 57
-advertised tools (the 64 registry except the seven); page-minted temporary read-only tokens use the
+**Counts:** 49 core + 19 full = **68 advertised AI tools**; 68 + 8 = **76-tool registry**. The
+page/legacy catalogue stays 76. A fleet token minted from the page gets the default scope of the 68
+advertised tools (the 76 registry except the eight); page-minted temporary read-only tokens use the
 core profile; the page's token/profile API is `GET /api/local/clients`, `POST
 /api/local/clients/profile`, `GET/POST /api/group/tokens` (admin-only). The split is pinned by
 `AI_CORE_TOOLS`/`AI_FULL_TOOLS`/`AI_INTERNAL_TOOLS` in `device/device/src/operator/access.rs`.
 
-**Refusal of the seven on AI doors.** The stateful `/mcp` and token-holding `/mcp/all` targets refuse
-all seven at call time with JSON-RPC `-32602` naming the tool and pointing at the advertised tools /
+**Refusal of the eight on AI doors.** The stateful `/mcp` and token-holding `/mcp/all` targets refuse
+all eight at call time with JSON-RPC `-32602` naming the tool and pointing at the advertised tools /
 Task API / operator page, **before any Task or transaction and before any target-side audit row**.
 `/mcp` refuses at its protocol entry and writes no audit row; on `/mcp/all` the target refuses before
 its own audit and the gateway records only the refused attempt in its caller-side audit. They stay
@@ -770,6 +774,8 @@ advertised twice; `/mcp/all` does not advertise duplicate flat aliases.
 | `runs` | `exec/status/list/get` | core | A Run is not a PTY; output default 64 KiB; explicit up to 1 MiB local / 128 KiB group; over-cap not retained (`next:null`); history keeps previews only. |
 | `files` | `read/write/mkdir/list` | core | Read default 64 KiB, paging up to 1 MiB local (128 KiB text / 640 KiB base64 group); >1 MiB file refused, not paged; list 1000/page; writes/mkdir ask only if configured. |
 | `memory` | `append/update/delete/search/list/export` | core | Device-local memory store. |
+| `records` | `save/update/delete/restore/get/search/list/manage` | core (7); `manage` operator/page-only, never AI | Device-local operation records (`<data>/records.jsonl`): append-only journal, atomic compaction, active 5,000 / 64 MiB, recycle bin 200 / 8 MiB, 16 KiB/record, conservative redaction; no review/approval stage. See §3.13. |
+| `loops` | `start/status/stop/list` | core | Repro loops run a record's `repro.actions` as a background device job; one running loop per device, serial actions, no new permission (a policy Ask is refused `loop_tool_denied`, never prompted), reports in `<data>/loops.jsonl` (50 / 1 MiB). See §3.13. |
 | `monitor` | `add/remove/list/probe/status` | full | Up to 16 watched targets. |
 | `system` | `process_list/process_kill/net_test` | full | Process inspection/kill, TCP test. |
 | `host` | `facts/restart` | `host.facts` core; `host.restart` full | Host facts; restart through the launcher. |
@@ -1013,7 +1019,7 @@ verifies membership/credential itself. Route families (not exhaustive; authorita
   an existing token (the credential API reports tool count vs current default plus
   `missing_tools`/`extra_tools`/stale warning; re-mint to pick up new tools). The page's **连接 AI**
   default: `AI <n>`, `device_ids` this machine only, `allow_destructive: true`, no `tools` (current
-  default 57 advertised tools), no expiry; **临时只读连接** (advanced): this machine,
+  default 68 advertised tools), no expiry; **临时只读连接** (advanced): this machine,
   `tools = PINNED_PROFILES.core`, `allow_destructive: false`, 1800 s. A token is standing
   authorization, not per-call approval. **No `last_used` per call**; Activity rows carry
   `credential_name` when written after 2.2.12.
@@ -1379,6 +1385,83 @@ and no-old-client aliases are not part of new AI flows. `task_required` is **cur
 current page does not render approval/pause/takeover/end controls, so the corresponding errors
 reach it only via the backend/legacy viewer or API operator.
 
+## 3.13 Operation records and repro loops
+
+**Why.** Work that succeeded on this machine is usually repeatable on it: run these checks, watch
+these pitfalls, verify this output. The device keeps that as structured, queryable procedure memory
+and can replay its captured actions, so the next AI task starts from evidence rather than from
+scratch. The implementation is `device/device/src/capabilities/records` and
+`.../capabilities/loops`, wired through `mcp/loop_runner.rs`; the full client contract (schemas,
+field bounds, errors, `next` hints) is [CONNECT-MCP.md](CONNECT-MCP.md) "Operation records" and
+"Repro loops".
+
+**Operation record.** Content: `title` (one line 1..=120), `scenario` (1..=1000), 1..=20 `steps`
+(1..=500 each), `verification`/`notes` (0..=1000), up to 16 tags (1..=64), optional `repro`
+(`workspace_root` + 1..=20 actions `{tool, arguments, expect?}`). Server-owned: `id`
+(`rec-<device16>-<boot>-<seq>`), `revision` (starts 1; content edit/delete/restore increment it),
+`created_at_ms`/`updated_at_ms`, `machine_id`, `task_id`, `client`, `run_ids`, `author`/`source`
+(`ai` or `operator`), `use_count`/`last_used_at_ms`, `deleted`, `redacted`. Active cap 5,000
+records / 64 MiB; recycle bin 200 / 8 MiB with automatic oldest-first eviction; one record ≤16 KiB.
+`<data>/records.jsonl` is append-only (`save`/`update`/`delete`/`restore`/`use`/`purge` lines);
+boot replay skips and counts corrupt lines; compaction atomically rewrites the retained set when
+the journal exceeds `2 * (active + bin bytes) + 1 MiB`, and a failed rewrite keeps the old journal
+and retries on the next write. A write reaches memory only after the append succeeds. Optimistic
+revisions return `record_conflict` with the current revision; an idempotency `key` (stored only as
+a hash) returns the same record for identical content and `record_key_conflict` otherwise, and
+keeps working after the record is updated. Conservative redaction replaces credential-shaped
+spans (`Bearer …`, token prefixes, PEM private keys, credential assignments, including inside repro
+arguments) with `[已脱敏]` and marks the record `redacted: true`. Records never hold raw outputs,
+screenshots, file bodies or secrets, and audit rows/action cards never carry record bodies.
+
+**Flywheel and ranking.** Records are device-local and never sync to a group; `/mcp/all` writes on
+the target device. There is no review queue and no "operator approved" state: standing comes from
+facts. `records.search` ranks by lexical relevance (ASCII runs ≥2 + CJK bigrams; title 6, tags 4,
+scenario 3, each step 2 up to 3 steps, verification/notes 1), then a successful recent loop
+(`last_loop_state: "ok"`), then `use_count`, then `updated_at_ms`; failed loops stay searchable and
+visible. `records.get` from an AI holder counts one use. `task.begin` injects up to 3
+`related_records` summaries (no step bodies) from the task title + plan steps with the same rank;
+no match omits the field and matching failure is not fatal. `task.end` accepts `record`: validate
+first (invalid → `record_invalid`, task not ended), save under the reserved `task-end:<task_id>` key
+(so retries cannot duplicate), then end; `records_full`/`records_unwritable` never block ending and
+the receipt carries `record: {saved:false, error}`; the receipt adds `record`, `records.for_task`
+and `record_hint` when a non-trivial task (plan, or ≥3 calls/sessions, or ≥30 s) ends with no
+record. A `records.save` key beginning with `task-end:` is refused so the reserved namespace stays
+the task's. Audit rows, action cards and task events carry ids/outcomes, never bodies.
+
+**Repro loop.** `loops.start {record_id, iterations?, interval_ms?, stop_on_failure?,
+max_duration_ms?, dry_run?, key?}` validates synchronously, then runs in the background:
+iterations 1..=1000 (default 1), interval 0..=60,000 ms (default 0), `stop_on_failure` default
+true, `max_duration_ms` 1,000..=28,800,000 (default 3,600,000); one running loop per device (a
+second start is `loop_limit`); serial non-nested actions; `dry_run` answers the parsed actions and
+planned call count and starts nothing. **No new permission:** the loop runs as the starting
+credential, and each action is preflighted at start and again before execution: whitelist
+(`runs.exec/status`, `files.read/list/write`, `browser.open/navigate/eval/click/type/screenshot/
+close`, `screen.capture`, `terminal.create/read/write/close`), AI profile, authorization, approval
+policy (an Ask is refused `loop_tool_denied`, never prompted — a loop cannot wait for a person),
+tool schema/semantic rules, and path containment. `workspace_root` must be an existing directory
+inside the files root or shared root; every `files.*` path and `runs.exec.cwd` must resolve inside
+it, and is rewritten for the tool's own root convention; `runs.exec` requires the files root, not
+the shared root. This is path containment, not a sandbox: a command runs with the device user's OS
+abilities. Each action goes through ordinary audited dispatch with `loop_id`, `started_by`,
+`task_id` and a `loop-<loop_id>-it<n>-<audit>` trace; expectations are `exit_code` exact,
+case-insensitive `output_matches`/`output_not_matches` regex over run output / `files.read` content
+/ the raw answer, or `ok: true`; an omitted expectation passes a successful call (and exit 0 for a
+run). States: `running` → `ok` | `failed` (failure, budget, start-time validation loss) | `stopped`
+(`loops.stop`, operator pause/Stop AI Work) | `interrupted` (restart; never resumed). `loops.stop`
+is idempotent and graceful (the current action finishes); `loops.status` can wait up to 30 s.
+`<data>/loops.jsonl` keeps the newest 50 reports in ≤1 MiB (oldest loops leave first; an oversized
+report drops old iteration rows and marks `iterations_truncated`), with per-action tool/outcome/
+exit code/run id, a ≤1 KiB `failure_preview`, and no raw output. `loops.list`/`status`/`stop` and
+`loops.start`'s key replay (`replayed: true`, no second worker) are bounded and audited; a loop is
+not stopped by its task ending. Evidence flows back: `last_loop`/`active_loop` on `records.get`,
+`last_loop_state`/`last_loop_at_ms` on summaries and `related_records`.
+
+**Closed codes added:** `record_invalid`, `record_not_found`, `record_conflict`,
+`record_key_conflict`, `records_full`, `records_unwritable`, `record_state`, `operator_only` (defense
+in depth for `records.manage`), `loop_not_ready`, `loop_tool_denied`, `loop_limit`,
+`loop_not_found`; `loops.start` key reuse with different parameters answers `record_key_conflict`.
+All ride the existing refusal shape (sentence + `structuredContent.code` + `next`).
+
 ## 3.12 Stale or unverified contract text (do not copy blindly)
 
 | Text | Status / resolution |
@@ -1506,7 +1589,7 @@ flowchart TB
         Electron["SummriseDesktop.exe (Electron shell, native titlebar/tray)"]
         Helper["summrise-helper.exe (Chrome launch, screen capture)"]
         subgraph PageBox["Local page (React 19 single HTML, loopback origin)"]
-            UI["工作台 / 设置 ... 任务线程 / 操作显示 / 本机工具"]
+            UI["工作台 / 操作档案 / 设置 ... 任务线程 / 操作显示 / 本机工具 / 档案与循环"]
             Events["/events?approval_ui=0 (one SSE)"]
         end
         subgraph Runtime["summrise-device runtime (loopback listener, browser gate)"]
@@ -1574,7 +1657,7 @@ flowchart TB
   |        | loads                                                                    |
   |        v                                                                          |
   | Local page: React 19 single HTML (loopback)                                      |
-  |   工作台 / 设置 ... 任务线程 / 操作显示 / 本机工具      <--- /events SSE ----------+|
+  |   工作台 / 操作档案 / 设置 ... 任务线程 / 操作显示 / 本机工具 / 档案与循环 <--- /events SSE ----------+|
   |        | bounded reads + POST actions                                            |
   |        v                                                                          |
   | +----------------------- summrise-device runtime (loopback) -------------------+  |
@@ -1614,8 +1697,9 @@ flowchart TB
 
 ## 4.3 Local page information architecture
 
-The page is one local origin (`http://127.0.0.1:<port>/`), one shell, one hash tree. The 2.2.18–2.2.21
-shape is **工作台 / 设置**; the 2.2.8 four-rail page is historical. The exact rail/topbar dimensions
+The page is one local origin (`http://127.0.0.1:<port>/`), one shell, one hash tree. The current
+shape is **工作台 / 操作档案 / 设置**; 2.2.18–2.2.21 had 工作台 / 设置, and the 2.2.8 four-rail page is
+historical. The exact rail/topbar dimensions
 and breakpoints live in `device/console-page/web/src/local/local.css` (the approved shell comments
 208px rail / 52px topbar; the page is checked at 1600/980/760/390). Do not treat CSS numbers as a
 contract in this document; the layout gate is the proof.
@@ -1623,16 +1707,18 @@ contract in this document; the layout gate is the proof.
 **Topbar:** brand; machine selector (`本机 · <name>` or a remote machine, which opens its read-only
 thread); one status chip; 中/EN language switch. It has no pause, approval, pending, group or avatar
 menu (those belong to the earlier surfaces; the group panel is opened from 设备与群组). The page
-title mirrors the route (`工作台` / settings tab). The topbar status uses honest live states
+title mirrors the route (`工作台` / `操作档案` / settings tab). The topbar status uses honest live states
 (`AI 正在操作`, `AI 已暂停`, `AI 已断开`, `1 个任务运行中`, idle, reconnecting, remote read-only).
 
-**Rail:** **工作台** (`#home`) and **设置** (`#settings/`). The rail has no brand/machine selector
-(those are in the topbar), no second rail, no mobile bottom bar. Exactly one navigation item carries
-`aria-current="page"`; the settings tabs are the second level.
+**Rail:** **工作台** (`#home`), **操作档案** (`#records`, `#records/<id>`) and **设置**
+(`#settings/`). The rail has no brand/machine selector (those are in the topbar), no second rail,
+no mobile bottom bar. Exactly one navigation item carries `aria-current="page"`; the settings tabs
+are the second level. The 操作档案 item shows a small marker while a loop runs on this machine.
 
 | Region | Content | Behaviour / states |
 |---|---|---|
 | **工作台** | Recent-tasks column + selected Task thread; empty state with `连接 AI` and `本机工具`; `操作显示` card on a running Task; `本机工具` drawer; group panel/sheets when opened from 设备与群组; `清除发布测试任务 (N)` with inline scope and result when ended test records exist. | The thread is read-only. No chat input, no user-message bubbles, no pause/approval/takeover/end/cancel/retry control. A remote machine's thread is read-only with a remote note. |
+| **操作档案** (`#records`, `#records/<id>`) | This machine's operation records: search/debounce, last-loop state filter (all / failed / recycle bin), tag filter, recent/most-used sort, list with usage (active and recycle-bin counts), detail with provenance, steps, verification, notes, tags, repro actions, loop history and last-loop/active-loop facts, create/edit form (repro JSON), delete and permanent-delete confirmations, restore, copy Markdown, and a running-loop progress card with **停止**. | Optional dashboard, not a review queue: no pending/reviewed/approved/enabled field or control. Revision conflicts reload the latest revision instead of overwriting. A remote machine shows a machine-local explanation and sends no records/loops request. The page never starts a loop. A loop's Stop ends the device job after the current action; a stop/read failure keeps its real reason visible. |
 | **AI 接入** (`#settings/access`) | One-button **连接 AI** (zero inputs) → connection code auto-copied + QR; `AI 连接` merged list (a note distinguishes the built-in **本机 AI** credential from page-created **AI 1/AI 2** connections) with name, plain status (`已连接` / `等待连接` / `最近使用 HH:MM`), scope (`仅这台电脑` / `N 台电脑`), lifetime, permission, `断开`; **高级选项** (closed): 30-min read-only connection, manual MCP facts, approval/emergency-stop note. | Joined: mints a this-machine, long-lived, operating fleet token; standalone: `/api/local/connect` → local install schema. No client name/scope/lifetime/profile/endpoint/token-type inputs on the first level. No token rendered inline. Policy change requires re-issue. |
 | **更新** (`#settings/update`) | Current version; update check; restart (`host.restart`, confirmed); restore previous version with honest no-previous/same-version states. | Update check is `POST /api/panel/update` + re-read `/api/local/update`; restart is explicit and disruptive; rollback is per device and starts the verified previous build. No AI task control. |
 | **设备与群组** (`#settings/devices`) | Device card (name, version, group; machine ID/page URL/data dir folded under `技术信息`); group overview (online machines, my role; group name/ID/status/members/anchor folded under details); group sub-pages 总览/机器/活动; `群组管理` panel (invite, pending changes, recovery, promote/remove/rename/sync/pair/leave folded under `更多管理操作`). | Group pages appear only while joined; remote machine 本机 pages are read-only notices. Group activity is advisory/partial. Pending proposals show human titles/states and local times. No remote approve/pause/takeover/end. |
@@ -1644,7 +1730,7 @@ key, the `summrise-device hostless-genesis anchor-keygen` command and the `复�
 generation/download in the page); join takes the invite link/code. The footer notes the local-only
 exit and the tray stop. The same group create/join remains reachable from the group panel.
 
-**Task thread (two-rail, one-task shape; `DHome.tsx`, `DLiveDisplay.tsx`):**
+**Task thread (three-rail, one-task shape; `DHome.tsx`, `DLiveDisplay.tsx`):**
 
 - **Eyebrow / header:** `AI 任务` when live, `历史任务` when past (no `· 只读` suffix, no footer
   `只读记录`); title; state; source (`本机 AI` / client name+version when present); one read-only
@@ -1715,10 +1801,10 @@ version / no previous version; empty/error with Retry; narrow/390; no unbounded 
 `summrise-device` is the long-lived process supervised by `summrise-launch` under a per-data-directory
 lock. It is the **authority** for everything local:
 
-- **Capabilities and tools.** Fifteen groups: `files`, `memory`, `terminal`, `browser`, `monitor`,
-  `runs`, `system`, `host`, `screen`, `forward`, `state`, `journal`, `plugins`, `task`, internal
-  `txn`. The registry owns schemas, required sets, policy annotations and the lean AI profiles
-  (38 core / 19 full / 7 internal). Plugin tools appear behind the same MCP surface; plugin children
+- **Capabilities and tools.** Seventeen groups: `files`, `memory`, `records`, `loops`, `terminal`,
+  `browser`, `monitor`, `runs`, `system`, `host`, `screen`, `forward`, `state`, `journal`,
+  `plugins`, `task`, internal `txn`. The registry owns schemas, required sets, policy annotations
+  and the lean AI profiles (49 core / 19 full / 8 internal). Plugin tools appear behind the same MCP surface; plugin children
   run as the device user and are installed only from the local page.
 - **MCP doors and page channels.** `/mcp` (install token, stateful), `/mcp/all` (fleet token,
   stateless, one mesh hop), `/api/local/mcp` (page bridge), `/api/group/mcp` (page group proxy),
@@ -2059,8 +2145,10 @@ probe-token revoke, and the 2.2.21 docs closeout followed as this document and t
 ## 5.1 (a) One-task-one-thread and the foolproof page rules
 
 **Decision.** The workbench is one task thread plus a separate recent-tasks list and a `本机工具`
-drawer. The first-level layout is **工作台 / 设置** with settings tabs **AI 接入 / 更新 / 设备与
-群组 / 高级**. The thread is a read-only record: no chat input, no user bubbles, no
+drawer. The first-level layout is **工作台 / 操作档案 / 设置** with settings tabs **AI 接入 / 更新 / 设备与
+群组 / 高级**. 操作档案 is the machine-local procedure dashboard (records, repro actions, loop
+history, and Stop for a running loop; no review/approval step and no loop start). The thread is a
+read-only record: no chat input, no user bubbles, no
 pause/approval/takeover/end/cancel/retry control, no CUA. A running Task carries an inline,
 read-only `操作显示` card (action line, plan step, honest badge, current step's real frame, `放大` dialog).
 The 2.2.14 desktop workbench is retained only under **高级 → 旧版桌面视图（调试）**. The thread is
@@ -2140,7 +2228,7 @@ page declares `approval_ui=0`; break-glass is outside the page. *(this section; 
 - **Visual/a11y limits:** R-1 visual/serial and an independent a11y audit are waived/limited; token
   contrast tests and `gate:local` cover a lot but are not a substitute for an independent audit.
 
-**How verified.** Page typecheck, jsdom suite, `build-web.sh --check`, `gate:local` 8 fixture legs
+**How verified.** Page typecheck, jsdom suite, `build-web.sh --check`, `gate:local` 9 fixture legs
 (local, home, states, layout, access, update, devices, en), real-browser D2 on 9VH/84T (**2.2.21
 PASS**: 18.66 s / 26.84 s, 62 calls each; 2.2.20 historical), layout at 1600/980/760/390, `noClippedBoxes`/`noOverflowingContent`,
 live/legacy overlay checks and the 2.2.19 quiet-thread/browser-language/clear-tests tests.
@@ -2306,7 +2394,7 @@ failed / 1 ignored; `summrise-device` 2447; `summrise-ops` 95); focused `files` 
 passed; `files_list_pages_with_offset_and_reports_the_total`; shared-root; registry schema tests;
 `every_schemas_required_set_is_the_parsers_required_set`); page typecheck; `TZ=UTC npm test` (217
 files / 4990 passed / 2 expected fail; `FilesPage.test.tsx` 44 passed); build; `build-web.sh --check`
-(exit 0); `gate:local` 8/8 legs including the drawer Files fixture split across two pages
+(exit 0); `gate:local` 9/9 legs including the drawer Files fixture split across two pages and the records fixture
 (`3 个条目：1 个文件夹，2 个文件。`, no alert); `git diff --check`. Live on 2.2.21:
 `files-live-221.log` — 84T `files.list total=1168 collected=1168 pages=2`, Files tab rows=1168,
 summary `1168 entries: 39 folders, 1129 files.`, no alert; 9VH 247, 1 page. Evidence:
@@ -2761,6 +2849,8 @@ caps/limits at the v2.2.21 snapshot, with why each matters.
 | `/events` | One SSE per page; **16** viewer tabs max; opening replay **newest 64 journal rows**; replay flag | `entry/stream.rs` (`MAX_VIEWERS_TOTAL`), `events_local.rs` | Bounds the live tail and page connections; deep history is via bounded reads/audit, not SSE. Page presence is derived from these connections. |
 | Task list / detail | `GET /api/local/tasks`: default **20**, max **64**; Task detail call cards max **64**; `/events` groups | `TASKS_LIST_MAX`, `TASK_CALLS_MAX` | Bounds the page's snapshot; the page requests `limit=64`; older calls are in the Task/audit record. |
 | Tasks | Live capacity **20**, per-holder **8**; ended retention **64**; **128** Sessions per Task; idle default **30 min** [5 min, 2 h]; reaper tick **5 min** | Task store/operator | Bounds live memory and browser pages; capacity eviction is explicit (`task.expired` reason `capacity`); idle expiry is last-resort, not interruption. |
+| Operation records | Active **5,000 records / 64 MiB**; recycle bin **200 / 8 MiB** (oldest deleted evicted automatically); one record **≤16 KiB**; journal compacts at **2 × retained + 1 MiB**; compaction failure keeps the old file and retries | `device/core/src/capabilities/records.rs` constants; `capabilities/records/store.rs` | Bounds the device-local procedure memory and its append-only journal without manual cleanup; cap overflow is `records_full` (delete then retry), a failed compaction never loses a write. |
+| Repro loops | **1 running loop per device**; iterations **1..=1000**; interval **0..=60,000 ms**; duration **1,000..=28,800,000 ms**; actions **1..=20** per record; `loops.jsonl` **newest 50 / 1 MiB**; failure preview **≤1 KiB** | `capabilities/loops`; `mcp/loop_runner.rs` | A loop must not monopolize the device or grow unbounded; concurrency is refused (`loop_limit`), reports stay bounded and never hold raw output, and a restart marks a running loop `interrupted`. |
 | Approvals | **32** pending process-wide, **4** per holder, **4** per Task; **10 decisions/s**; recent ring **32**; wait `min(call deadline, 60 s)` (TTL floor **500 ms**); `ask_tools` **≤64**; read-only tools never ask | Approval queue/policy | Bounds parking and abuse; with no approval viewer, an Ask fails fast. Policy edits are CAS/revision; corrupt policy fails to more asking. |
 | Access observations | Install **64** sessions, fleet **256** observed tokens, fleet active window **60 s**; no per-call `last_used` | `operator/access.rs` | Bounds the Access page's in-memory observations; active tokens are not individually tracked per call (Activity carries `credential_name` after 2.2.12). |
 | Group size | Current canary **3/3**; product cap **16 members**, **16 live invites**, **64 tokens including tombstones**, snapshot **≤1 MiB**, **one group per machine** | Fence/state caps; hostless architecture | Bounds all-to-all sync/fanout and state size. 16-member fanout/cold/load was not run (R-5 waived); 3/3 is proven, 16 is a design envelope. |
@@ -2931,7 +3021,7 @@ copy protected evidence files.
 | Format / lint / Windows compile | `cargo fmt --all -- --check`; workspace clippy `-D warnings`; `cargo xwin check --workspace --target x86_64-pc-windows-msvc` | Format/lint and Linux-side compile check (not Windows execution). |
 | Page typecheck / tests | `cd device/console-page/web && npm run typecheck && TZ=UTC npm test` (2.2.21: **217 files, 4990 passed, 2 expected fail**; `FilesPage.test.tsx` 44 passed) | jsdom page behavior, including paging/error/replay/reconcile/quiet-thread tests. |
 | Page build freshness | `npm run build`; `scripts/build-web.sh --check` (2.2.21 exit 0) | The committed bundle is fresh and matches the source/logic. |
-| Real-browser page gate | `cd device/console-page/web && npm run gate:local -- --evidence <dir>` (**8/8 legs**: local, home, states, layout, access, update, devices, en) | Local-origin browser behavior at 1600/980/760/390, drawer Files paging, live card, legacy overlay, etc. |
+| Real-browser page gate | `cd device/console-page/web && npm run gate:local -- --evidence <dir>` (**9/9 legs**: local, home, states, layout, access, update, devices, records, en) | Local-origin browser behavior at 1600/980/760/390, drawer Files paging, records CRUD/loop Stop, live card, legacy overlay, etc. |
 | Page markers | `tools/release/page-markers.json`; `page_markers_221.py`; `reconcile-page-markers.py`; live `page 200` with **44/44** markers, **41 required** | Page hooks/layout are present in the committed/served page; the live check asserts them. |
 | Static gates | `node scripts/check-no-console.mjs`, `check-hostless-copy.mjs`, `check-brand-assets.mjs`, `doc-gate-map.mjs`, `python3 scripts/check-monolith-ratchet.py`, `scripts/check-e2a-signing.mjs`, their node tests | No retired console/login/token-cookie paths; hostless copy; brand; doc/gate map; repo size ratchet; E2a root/workflow wiring. |
 | Source CI | 2.2.21 run `52559443813` on `ce9f3d65` — all five jobs success | Desktop, device Windows lifecycle, landing, console-web, device core. |

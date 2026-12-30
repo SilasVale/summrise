@@ -3,9 +3,10 @@
 //! The final AI surface is lean (D6/Q2 B, design §5): the **core** profile is the default and the
 //! **full** profile adds management tools. The two tables below are the one authoritative split
 //! the MCP doors filter `tools/list` with and the Access page reads through
-//! `GET /api/local/clients`. `txn.*`, `browser.cast` and the operator-only plugin mutations
-//! (`plugins.add`/`remove`/`restart`) are internal: they appear in neither profile and are never
-//! advertised to an AI client (the page/legacy doors still call them). The page's
+//! `GET /api/local/clients`. `txn.*`, `browser.cast`, the operator-only plugin mutations
+//! (`plugins.add`/`remove`/`restart`) and the operator-only record purge (`records.manage`) are
+//! internal: they appear in neither profile and are never advertised to an AI client (the
+//! page/legacy doors still call them). The page's
 //! `PINNED_PROFILES` is a copy of this table for the degraded (backend-404) path; this module is
 //! the source.
 //!
@@ -31,7 +32,7 @@ use summrise_core::ClientAttribution;
 /// The registry profile table: the **core** AI surface (default), in the pinned order.
 ///
 /// Membership is a registry fact (no new tool name here that the registry does not declare; the
-/// unit test below checks the partition of the 64-tool registry).
+/// unit test below checks the partition of the 76-tool registry).
 pub(crate) const AI_CORE_TOOLS: &[&str] = &[
     "task.begin",
     "task.update",
@@ -68,6 +69,17 @@ pub(crate) const AI_CORE_TOOLS: &[&str] = &[
     "memory.search",
     "memory.list",
     "memory.export",
+    "records.save",
+    "records.update",
+    "records.delete",
+    "records.restore",
+    "records.get",
+    "records.search",
+    "records.list",
+    "loops.start",
+    "loops.status",
+    "loops.stop",
+    "loops.list",
     "state.get",
     "host.facts",
     "screen.capture",
@@ -99,9 +111,11 @@ pub(crate) const AI_FULL_TOOLS: &[&str] = &[
 
 /// Registry tools that are **never advertised to an AI client** and are refused on AI doors:
 /// the internal legacy transaction machinery and the page's continuous browser cast, plus the
-/// operator-only plugin mutations. Installing a plugin runs unsandboxed code as the device user,
-/// so `plugins.add`/`remove`/`restart` stay on the page/legacy bridge and are not part of any AI
-/// profile; `plugins.list`/`inspect`/`logs` remain in full.
+/// operator-only plugin mutations and the operator-only permanent record purge. Installing a
+/// plugin runs unsandboxed code as the device user, so `plugins.add`/`remove`/`restart` stay on
+/// the page/legacy bridge and are not part of any AI profile; `plugins.list`/`inspect`/`logs`
+/// remain in full. `records.manage` is the page's optional purge of recycle-bin records; AI
+/// clients use `records.delete`/`records.restore`.
 pub(crate) const AI_INTERNAL_TOOLS: &[&str] = &[
     "browser.cast",
     "txn.begin",
@@ -110,6 +124,7 @@ pub(crate) const AI_INTERNAL_TOOLS: &[&str] = &[
     "plugins.add",
     "plugins.remove",
     "plugins.restart",
+    "records.manage",
 ];
 
 /// One AI credential's tools profile.
@@ -648,7 +663,7 @@ mod tests {
     #[test]
     fn the_profile_tables_partition_the_registry_and_hide_txn_and_cast() {
         let registry = registry_names();
-        assert_eq!(registry.len(), 64, "the built-in catalogue count");
+        assert_eq!(registry.len(), 76, "the built-in catalogue count");
         for tool in AI_CORE_TOOLS {
             assert!(
                 registry.contains(tool),
@@ -679,11 +694,11 @@ mod tests {
             hidden, expected_hidden,
             "every registry tool is in exactly one of core, full or internal (never advertised)"
         );
-        // The profile partition is a pinned fact: 38 core + 19 full-only advertised (57), plus
-        // 7 internal/operator-only tools of the 64-tool registry.
-        assert_eq!(AI_CORE_TOOLS.len(), 38, "core profile size");
+        // The profile partition is a pinned fact: 49 core + 19 full-only advertised (68), plus
+        // 8 internal/operator-only tools of the 76-tool registry.
+        assert_eq!(AI_CORE_TOOLS.len(), 49, "core profile size");
         assert_eq!(AI_FULL_TOOLS.len(), 19, "full-only profile size");
-        assert_eq!(AI_INTERNAL_TOOLS.len(), 7, "internal/operator-only size");
+        assert_eq!(AI_INTERNAL_TOOLS.len(), 8, "internal/operator-only size");
         for tool in ["plugins.list", "plugins.inspect", "plugins.logs"] {
             assert!(
                 AI_FULL_TOOLS.contains(&tool),
@@ -699,6 +714,7 @@ mod tests {
             "plugins.add",
             "plugins.remove",
             "plugins.restart",
+            "records.manage",
         ] {
             assert!(AI_INTERNAL_TOOLS.contains(&tool), "{tool} is internal");
             assert!(!AI_CORE_TOOLS.contains(&tool), "{tool} is not in core");

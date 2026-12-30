@@ -232,6 +232,71 @@ function createState({ joined, role = 'admin', scenario = joined ? 'multi' : 'em
       { id: 'mem-2', text: 'Release checklist: run gate:local and capture evidence before tagging.', tags: ['release'] }
     ],
     memorySeq: 2,
+    // 2.2.22 operation records: one reusable AI procedure with a repro, one whose last loop failed,
+    // one deleted record in the recycle bin, and one loop still running on the first record.
+    records: [
+      {
+        id: 'rec-gate-1', revision: 2, title: '修复 checkout 布局并验证跳转',
+        scenario: '结算页栅格错位或提交后没有跳到成功页时，用这套步骤复现、修复并验证。',
+        steps: ['打开 checkout 页面并记录错位区块', '修复栅格与订单摘要布局', '运行 npm test -- --run', '验证提交后跳到 /checkout/success'],
+        verification: '结账流程端到端通过，提交后 URL 为 /checkout/success。',
+        notes: '先确认本地服务已启动；截图不要写入档案。',
+        tags: ['checkout', 'e2e'],
+        repro: {
+          workspace_root: '/home/operator/project',
+          actions: [{ tool: 'runs.exec', arguments: { command: 'npm test -- --run', cwd: '/home/operator/project' }, expect: { exit_code: 0 } }]
+        },
+        created_at_ms: t - 360_000, updated_at_ms: t - 120_000, machine_id: DEVICE_ID, task_id: MAIN_ID,
+        run_ids: ['run-1'], source: 'ai', author: { kind: 'ai', name: 'DeepSeek Harness' },
+        updated_by: { kind: 'operator', name: 'operator' }, client: { name: 'DeepSeek Harness', version: '0.4.0' },
+        use_count: 3, last_used_at_ms: t - 180_000, redacted: false, deleted: false
+      },
+      {
+        id: 'rec-gate-2', revision: 1, title: '整理发布清单',
+        scenario: '准备 canary 发布时，按顺序核对版本号、标记和安装器资产。',
+        steps: ['确认 main 的 CI 全绿', '更新 page markers 版本', '打 tag 并等待安装器 CI'],
+        verification: 'verify-release 输出 PASS 且资产数为 22。',
+        notes: '安装器 CI 运行期间不要推送 main。',
+        tags: ['release'], created_at_ms: t - 900_000, updated_at_ms: t - 300_000, machine_id: DEVICE_ID, task_id: AUTO_ID,
+        run_ids: [], source: 'ai', author: { kind: 'ai', name: 'DeepSeek Harness' },
+        updated_by: { kind: 'ai', name: 'DeepSeek Harness' }, client: { name: 'DeepSeek Harness', version: '0.4.0' },
+        use_count: 1, last_used_at_ms: null, redacted: false, deleted: false
+      },
+      {
+        id: 'rec-gate-trash', revision: 3, title: '旧的临时排查记录',
+        scenario: '已过时的临时排查步骤。', steps: ['检查旧日志'], verification: '', notes: '', tags: ['temp'],
+        created_at_ms: t - 1_200_000, updated_at_ms: t - 600_000, machine_id: DEVICE_ID, task_id: null,
+        run_ids: [], source: 'ai', author: { kind: 'ai', name: 'DeepSeek Harness' },
+        updated_by: { kind: 'ai', name: 'DeepSeek Harness' }, client: { name: 'DeepSeek Harness', version: '0.4.0' },
+        use_count: 0, last_used_at_ms: null, redacted: false, deleted: true
+      }
+    ],
+    recordsSeq: 3,
+    loops: [
+      {
+        loop_id: 'loop-gate-run', record_id: 'rec-gate-1', record_title: '修复 checkout 布局并验证跳转', record_revision: 2,
+        state: 'running', iterations: 5, iteration: 2, current_iteration: 2, completed_iterations: 1, failures: 0,
+        failed_iteration: null, last_error: null, started_at_ms: t - 60_000, ended_at_ms: null, stop_reason: null,
+        interval_ms: 0, stop_on_failure: true, max_duration_ms: 1_800_000, actions_hash: '5c1e9a7b', actions_count: 1,
+        started_by: { kind: 'ai', name: 'DeepSeek Harness' }, task_id: MAIN_ID,
+        iterations_log: [
+          { iteration: 1, started_at_ms: t - 60_000, duration_ms: 920, ok: true, actions: [{ tool: 'runs.exec', outcome: 'ok', exit_code: 0, run_id: 'run-1', error: null }], failure_preview: null }
+        ]
+      },
+      {
+        loop_id: 'loop-gate-failed', record_id: 'rec-gate-2', record_title: '整理发布清单', record_revision: 1,
+        state: 'failed', iterations: 3, iteration: 2, current_iteration: 2, completed_iterations: 2, failures: 1,
+        failed_iteration: 2, last_error: 'runs.exec exited 1', started_at_ms: t - 300_000, ended_at_ms: t - 240_000, stop_reason: 'failed',
+        interval_ms: 0, stop_on_failure: true, max_duration_ms: 1_800_000, actions_hash: '9b7c2e41', actions_count: 1,
+        started_by: { kind: 'ai', name: 'DeepSeek Harness' }, task_id: AUTO_ID,
+        failure_preview: 'Error: expected URL /checkout/success, got /checkout?step=payment',
+        iterations_log: [
+          { iteration: 1, started_at_ms: t - 300_000, duration_ms: 800, ok: true, actions: [{ tool: 'runs.exec', outcome: 'ok', exit_code: 0, run_id: 'run-2', error: null }], failure_preview: null },
+          { iteration: 2, started_at_ms: t - 260_000, duration_ms: 1400, ok: false, actions: [{ tool: 'runs.exec', outcome: 'failed', exit_code: 1, run_id: 'run-3', error: 'runs.exec exited 1' }], failure_preview: 'Error: expected URL /checkout/success, got /checkout?step=payment' }
+        ]
+      }
+    ],
+    recordsCalls: [],
     panelCheckAt: t - 120_000,
     panelCheckTrigger: 'schedule',
     pendingPanelCheckAt: null,
@@ -263,6 +328,60 @@ function createState({ joined, role = 'admin', scenario = joined ? 'multi' : 'em
   return state;
 }
 
+function recordsUsageOf(state) {
+  const active = state.records.filter((record) => !record.deleted);
+  const deleted = state.records.filter((record) => record.deleted);
+  const bytes = (rows) => rows.reduce((sum, record) => sum + JSON.stringify(record).length, 0);
+  return {
+    active: active.length, active_max: 5000, active_bytes: bytes(active), active_max_bytes: 64 * 1024 * 1024,
+    deleted: deleted.length, deleted_max: 200, deleted_bytes: bytes(deleted), deleted_max_bytes: 8 * 1024 * 1024,
+    skipped_lines: 0, compaction_failures: 0, compaction_pending: false
+  };
+}
+
+function recordEvidenceOf(state, recordId) {
+  const finished = state.loops
+    .filter((loop) => loop.record_id === recordId && loop.state !== 'running' && loop.state !== 'stopping')
+    .sort((left, right) => (right.ended_at_ms ?? 0) - (left.ended_at_ms ?? 0));
+  const active = state.loops.find((loop) => loop.record_id === recordId && (loop.state === 'running' || loop.state === 'stopping')) ?? null;
+  const last = finished[0] ?? null;
+  return {
+    last_loop_state: last?.state ?? null,
+    last_loop_at_ms: last?.ended_at_ms ?? null,
+    last_loop: last === null ? null : {
+      loop_id: last.loop_id, state: last.state, at_ms: last.ended_at_ms ?? last.started_at_ms,
+      record_revision: last.record_revision, ...(last.failed_iteration !== null ? { failed_iteration: last.failed_iteration } : {})
+    },
+    active_loop: active === null ? null : {
+      loop_id: active.loop_id, state: active.state, iteration: Math.max(active.current_iteration ?? 0, active.completed_iterations ?? 0),
+      completed_iterations: active.completed_iterations, failures: active.failures, started_at_ms: active.started_at_ms,
+      record_revision: active.record_revision
+    }
+  };
+}
+
+function recordSummaryOf(state, record) {
+  const evidence = recordEvidenceOf(state, record.id);
+  return {
+    id: record.id, title: record.title, scenario_preview: record.scenario.slice(0, 160), tags: record.tags,
+    revision: record.revision, source: record.source, author: record.author, use_count: record.use_count,
+    last_used_at_ms: record.last_used_at_ms, updated_at_ms: record.updated_at_ms, task_id: record.task_id,
+    machine_id: record.machine_id, deleted: record.deleted, redacted: record.redacted,
+    has_repro: record.repro !== undefined && record.repro !== null,
+    last_loop_state: evidence.last_loop_state, last_loop_at_ms: evidence.last_loop_at_ms
+  };
+}
+
+function loopSummaryOf(loop) {
+  const { iterations_log: log, ...header } = loop;
+  return {
+    ...header,
+    ...(loop.state === 'running' ? { stop_requested: false } : {}),
+    last_iteration: Array.isArray(log) && log.length > 0 ? log[log.length - 1] : null,
+    failed_iteration_log: Array.isArray(log) ? log.find((entry) => entry.iteration === loop.failed_iteration) ?? null : null
+  };
+}
+
 function policyDoc(state) {
   const pending = state.demo.approval.state === 'pending' ? 1 : 0;
   return {
@@ -282,7 +401,7 @@ function clientsDoc(state) {
   return {
     v: 1,
     profiles: {
-      core: { tools: ['task.begin', 'task.update', 'task.end', 'task.status', 'task.list', 'browser.open', 'browser.navigate', 'browser.eval', 'browser.click', 'browser.type', 'browser.screenshot', 'browser.close', 'browser.list', 'terminal.create', 'terminal.write', 'terminal.read', 'terminal.resize', 'terminal.close', 'terminal.list', 'terminal.screen', 'terminal.goal', 'runs.exec', 'runs.status', 'runs.list', 'runs.get', 'files.read', 'files.write', 'files.mkdir', 'files.list', 'memory.append', 'memory.update', 'memory.delete', 'memory.search', 'memory.list', 'memory.export', 'state.get', 'host.facts', 'screen.capture', 'txn.begin'] },
+      core: { tools: ['task.begin', 'task.update', 'task.end', 'task.status', 'task.list', 'browser.open', 'browser.navigate', 'browser.eval', 'browser.click', 'browser.type', 'browser.screenshot', 'browser.close', 'browser.list', 'terminal.create', 'terminal.write', 'terminal.read', 'terminal.resize', 'terminal.close', 'terminal.list', 'terminal.screen', 'terminal.goal', 'runs.exec', 'runs.status', 'runs.list', 'runs.get', 'files.read', 'files.write', 'files.mkdir', 'files.list', 'memory.append', 'memory.update', 'memory.delete', 'memory.search', 'memory.list', 'memory.export', 'records.save', 'records.update', 'records.delete', 'records.restore', 'records.get', 'records.search', 'records.list', 'loops.start', 'loops.status', 'loops.stop', 'loops.list', 'state.get', 'host.facts', 'screen.capture', 'txn.begin'] },
       // A3 (2.2.15): plugins.add/remove/restart are operator/page-only; the AI full profile has 19.
       full: { tools: ['forward.add', 'forward.remove', 'forward.list', 'monitor.add', 'monitor.remove', 'monitor.list', 'monitor.probe', 'monitor.status', 'plugins.list', 'plugins.inspect', 'plugins.logs', 'system.process_list', 'system.process_kill', 'system.net_test', 'journal.get', 'journal.read', 'journal.day', 'host.restart', 'browser.shutdown', 'txn.begin'] }
     },
@@ -1181,6 +1300,17 @@ function handle(state, req, res) {
         { name: 'host.restart', description: 'Restart the Summrise app', annotations: { destructiveHint: true } },
         { name: 'plugins.list', description: 'List installed plugins', annotations: { readOnlyHint: true } },
         { name: 'memory.search', description: 'Search long-term memory', annotations: { readOnlyHint: true } },
+        { name: 'records.save', description: 'Save an operation record', annotations: { readOnlyHint: false } },
+        { name: 'records.update', description: 'Update an operation record', annotations: { readOnlyHint: false } },
+        { name: 'records.delete', description: 'Move an operation record to the recycle bin', annotations: { destructiveHint: true } },
+        { name: 'records.restore', description: 'Restore an operation record from the recycle bin', annotations: { readOnlyHint: false } },
+        { name: 'records.get', description: 'Read one operation record', annotations: { readOnlyHint: true } },
+        { name: 'records.search', description: 'Search operation records', annotations: { readOnlyHint: true } },
+        { name: 'records.list', description: 'List operation records', annotations: { readOnlyHint: true } },
+        { name: 'loops.start', description: 'Start a repro loop', annotations: { readOnlyHint: false } },
+        { name: 'loops.status', description: 'Read one loop status', annotations: { readOnlyHint: true } },
+        { name: 'loops.stop', description: 'Stop a loop', annotations: { readOnlyHint: false } },
+        { name: 'loops.list', description: 'List recent loops', annotations: { readOnlyHint: true } },
         { name: 'system.process_list', description: 'List background processes', annotations: { readOnlyHint: true } },
         { name: 'system.process_kill', description: 'End a background process', annotations: { destructiveHint: true } }
       ];
@@ -1202,6 +1332,7 @@ function handle(state, req, res) {
         return text(found.record);
       }
       if (name === 'runs.list') return text(allRunRecords(state));
+      if (name === 'screen.capture') return text({ data: PAGE_B64, width: 742, height: 488 });
       if (name === 'terminal.list') return text([]);
       if (name === 'files.list') {
         // A subfolder over the page's 5000-entry display bound: the page must keep its first page
@@ -1286,6 +1417,133 @@ function handle(state, req, res) {
         state.memory = state.memory.filter((row) => row.id !== args.id);
         if (state.memory.length === before) return reply(200, { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32000, message: 'no such memory' } });
         return text({ deleted: true, id: args.id });
+      }
+      // ── 2.2.22 operation records and loops fixture ─────────────────────────────────────────
+      if (name === 'records.list' || name === 'records.search') {
+        state.recordsCalls.push({ tool: name, query: args.query ?? null, tags: args.tags ?? null, deleted: args.deleted === true });
+        const deleted = args.deleted === true;
+        const limit = Math.min(50, Math.max(1, Number.isFinite(args.limit) ? args.limit : 20));
+        const query = name === 'records.search' && typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+        const wantedTags = Array.isArray(args.tags) ? args.tags.map((tag) => String(tag).toLowerCase()) : [];
+        const tag = typeof args.tag === 'string' ? args.tag.toLowerCase() : null;
+        let rows = state.records.filter((record) => record.deleted === deleted);
+        if (query !== '') {
+          const haystack = (record) => [record.title, record.scenario, record.verification, record.notes, ...record.steps, ...record.tags].join('\n').toLowerCase();
+          rows = rows.filter((record) => haystack(record).includes(query));
+        }
+        if (tag !== null) rows = rows.filter((record) => record.tags.some((entry) => entry.toLowerCase() === tag));
+        if (wantedTags.length > 0) rows = rows.filter((record) => wantedTags.every((entry) => record.tags.some((tagged) => tagged.toLowerCase() === entry)));
+        rows.sort((left, right) => right.updated_at_ms - left.updated_at_ms);
+        const total = rows.length;
+        const records = rows.slice(0, limit).map((record) => recordSummaryOf(state, record));
+        return text({ records, count: records.length, total, limit, deleted, usage: recordsUsageOf(state) });
+      }
+      if (name === 'records.get') {
+        const record = state.records.find((entry) => entry.id === args.id);
+        if (record === undefined) {
+          return reply(200, { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32000, message: `records.get: record_not_found: no record ${String(args.id)}` } });
+        }
+        state.recordsCalls.push({ tool: name, id: record.id });
+        const evidence = recordEvidenceOf(state, record.id);
+        return text({ ...record, last_loop: evidence.last_loop, active_loop: evidence.active_loop });
+      }
+      if (name === 'records.save') {
+        const id = `rec-gate-${++state.recordsSeq}`;
+        const record = {
+          id, revision: 1,
+          title: String(args.title ?? ''), scenario: String(args.scenario ?? ''),
+          steps: Array.isArray(args.steps) ? args.steps.map(String) : [],
+          verification: String(args.verification ?? ''), notes: String(args.notes ?? ''),
+          tags: Array.isArray(args.tags) ? args.tags.map(String) : [],
+          ...(args.repro === undefined || args.repro === null ? {} : { repro: args.repro }),
+          created_at_ms: state.now(), updated_at_ms: state.now(), machine_id: DEVICE_ID, task_id: null,
+          run_ids: [], source: 'operator', author: { kind: 'operator', name: 'operator' },
+          updated_by: { kind: 'operator', name: 'operator' }, use_count: 0, last_used_at_ms: null,
+          redacted: false, deleted: false
+        };
+        state.records.push(record);
+        state.recordsCalls.push({ tool: name, id });
+        return text({ saved: true, id, revision: 1, title: record.title, redacted: false, created_at_ms: record.created_at_ms, updated_at_ms: record.updated_at_ms, task_id: null });
+      }
+      if (name === 'records.update') {
+        const record = state.records.find((entry) => entry.id === args.id);
+        if (record === undefined) {
+          return reply(200, { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32000, message: `records.update: record_not_found: no record ${String(args.id)}` } });
+        }
+        if (args.revision !== record.revision) {
+          return reply(200, { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32000, message: `records.update: record_conflict: expected revision ${record.revision}, got ${String(args.revision)}` } });
+        }
+        for (const key of ['title', 'scenario', 'verification', 'notes']) {
+          if (typeof args[key] === 'string') record[key] = args[key];
+        }
+        if (Array.isArray(args.steps)) record.steps = args.steps.map(String);
+        if (Array.isArray(args.tags)) record.tags = args.tags.map(String);
+        if (args.repro === null) delete record.repro;
+        else if (args.repro !== undefined) record.repro = args.repro;
+        record.revision += 1;
+        record.updated_at_ms = state.now();
+        record.updated_by = { kind: 'operator', name: 'operator' };
+        state.recordsCalls.push({ tool: name, id: record.id });
+        return text({ updated: true, id: record.id, revision: record.revision, redacted: false, updated_at_ms: record.updated_at_ms, use_count: record.use_count });
+      }
+      if (name === 'records.delete' || name === 'records.restore') {
+        const record = state.records.find((entry) => entry.id === args.id);
+        const tool = name === 'records.delete' ? 'records.delete' : 'records.restore';
+        if (record === undefined) {
+          return reply(200, { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32000, message: `${tool}: record_not_found: no record ${String(args.id)}` } });
+        }
+        if (args.revision !== record.revision) {
+          return reply(200, { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32000, message: `${tool}: record_conflict: expected revision ${record.revision}, got ${String(args.revision)}` } });
+        }
+        record.deleted = name === 'records.delete';
+        record.revision += 1;
+        record.updated_at_ms = state.now();
+        record.updated_by = { kind: 'operator', name: 'operator' };
+        state.recordsCalls.push({ tool, id: record.id });
+        return text(name === 'records.delete'
+          ? { deleted: true, id: record.id, revision: record.revision }
+          : { restored: true, id: record.id, revision: record.revision, deleted: false, updated_at_ms: record.updated_at_ms });
+      }
+      if (name === 'records.manage') {
+        const record = state.records.find((entry) => entry.id === args.id);
+        if (record === undefined || record.deleted !== true) {
+          return reply(200, { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32000, message: `records.manage: record_not_found: no deleted record ${String(args.id)}` } });
+        }
+        state.records = state.records.filter((entry) => entry.id !== record.id);
+        state.recordsCalls.push({ tool: name, id: record.id });
+        return text({ purged: true, id: record.id, title: record.title });
+      }
+      if (name === 'loops.list') {
+        const limit = Math.min(50, Math.max(1, Number.isFinite(args.limit) ? args.limit : 10));
+        const loops = [...state.loops].sort((left, right) => right.started_at_ms - left.started_at_ms).slice(0, limit).map(loopSummaryOf);
+        return text({ loops, count: loops.length, limit });
+      }
+      if (name === 'loops.status') {
+        const loop = state.loops.find((entry) => entry.loop_id === args.loop_id);
+        if (loop === undefined) {
+          return reply(200, { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32000, message: `loops.status: loop_not_found: no loop ${String(args.loop_id)}` } });
+        }
+        return text(loopSummaryOf(loop));
+      }
+      if (name === 'loops.stop') {
+        const loop = state.loops.find((entry) => entry.loop_id === args.loop_id);
+        if (loop === undefined) {
+          return reply(200, { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32000, message: `loops.stop: loop_not_found: no loop ${String(args.loop_id)}` } });
+        }
+        const requested = loop.state === 'running' || loop.state === 'stopping';
+        if (requested) {
+          loop.state = 'stopped';
+          loop.ended_at_ms = state.now();
+          loop.stop_reason = 'operator';
+          loop.iteration = loop.completed_iterations;
+        }
+        state.recordsCalls.push({ tool: name, id: loop.loop_id });
+        return text({
+          loop_id: loop.loop_id, state: loop.state, stop_requested: requested, already_terminal: !requested,
+          completed_iterations: loop.completed_iterations, failures: loop.failures, record_id: loop.record_id,
+          record_title: loop.record_title, record_revision: loop.record_revision, started_at_ms: loop.started_at_ms,
+          ended_at_ms: loop.ended_at_ms ?? null, stop_reason: loop.stop_reason ?? null, iterations: loop.iterations
+        });
       }
       if (name === 'host.facts') return text({
         ok: true,
@@ -1763,12 +2021,12 @@ async function runLocalLeg(browser, html, evidenceDir) {
     await page.click('[data-lf-onboard-use-alone]');
     await waitFor(async () => (await page.locator('[data-lf-home="true"]').count()) === 1, { label: 'home after use alone' });
     assertEqual(new URL(page.url()).hash, '#home', 'local-only lands on #home');
-    assertEqual(await page.locator('[data-lf-rail] [data-lf-rail-btn]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-rail-btn')).join(',')), 'home,settings', 'two rail destinations');
+    assertEqual(await page.locator('[data-lf-rail] [data-lf-rail-btn]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-rail-btn')).join(',')), 'home,records,settings', 'three rail destinations');
     assertEqual(await page.locator('[data-lf-rail] [aria-current="page"]').count(), 1, 'one aria-current');
     assertEqual(await page.locator('[data-lf-rail] [aria-current="page"]').getAttribute('data-lf-rail-btn'), 'home', 'home rail active');
     assertEqual(await page.locator('[aria-current="page"]').count(), 1, 'exactly one aria-current on the page');
     const railText = await page.locator('[data-lf-rail]').innerText();
-    for (const label of ['工作台', '设置']) assert(railText.includes(label), `rail label ${label}`);
+    for (const label of ['工作台', '操作档案', '设置']) assert(railText.includes(label), `rail label ${label}`);
     assert(!railText.includes('接入与策略') && !railText.includes('本机'), 'rail has no old destinations');
     assertEqual(await page.locator('[data-lf-topbar] [data-lf-brand]').count(), 1, 'brand in topbar');
     await waitFor(async () => (await page.locator('[data-lf-home-empty]').count()) === 1, { label: 'empty home CTA' });
@@ -2155,6 +2413,42 @@ async function runHomeLeg(browser, html, evidenceDir) {
     await waitFor(async () => (await page.locator('[data-lf-local-tools]').count()) === 0, { label: 'Escape closes local tools' });
     assertEqual(await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status'), 'running', 'Escape never pauses');
 
+    // ── Local tool tabs keep their mounted state and the Runs badge reports the loaded count ──
+    await page.click('[data-lf-home-tools]');
+    await waitFor(async () => (await page.locator('[data-lf-local-tools]').count()) === 1, { label: 'local tools opened for state checks' });
+    await page.click('[data-lf-local-tools-tab="terminal"]');
+    await waitFor(async () => (await page.locator('[data-lf-local-tools-body="terminal"]').innerText()).includes('这台电脑上的终端'), { label: 'Terminal mounted for state checks' });
+    assertEqual(await page.locator('[data-lf-local-tools-tab="runs"] [data-lf-local-tools-runs-count]').count(), 0, 'Runs count stays hidden until the history is read');
+    await page.click('[data-lf-local-tools-tab="runs"]');
+    await waitFor(async () => (await page.locator('[data-lf-local-tools-body="runs"] .runs-open').count()) === 4, { label: 'Runs history rows in local tools' });
+    await waitFor(async () => (await page.locator('[data-lf-local-tools-tab="runs"] [data-lf-local-tools-runs-count]').count()) === 1, { label: 'Runs count badge after the history read' });
+    assertEqual(await page.locator('[data-lf-local-tools-tab="runs"] [data-lf-local-tools-runs-count]').innerText(), '4', 'Runs count shows the four ended runs');
+    // Terminal stays mounted but hidden (no background feed) while another tab is active.
+    assertEqual(await page.locator('[data-lf-tab="terminal"]').count(), 1, 'Terminal host stays mounted');
+    assertEqual(await page.locator('[data-lf-tab="terminal"]').isHidden(), true, 'Terminal host is hidden while Runs is active');
+    // Open a run record, then prove it survives switching to Screen and back.
+    await page.locator('[data-lf-local-tools-body="runs"] .runs-open').first().click();
+    await waitFor(async () => (await page.locator('.runs-detail').count()) === 1, { label: 'Runs record open' });
+    assert((await page.locator('.runs-detail').innerText()).includes('run-4'), 'Runs record shows the selected run');
+    // Take one Screen capture, then switch away and back: the picture stays, hidden.
+    await page.click('[data-lf-local-tools-tab="screen"]');
+    await waitFor(async () => (await page.locator('.screen-capture').count()) === 1, { label: 'Screen tab opened' });
+    await page.click('.screen-capture');
+    await waitFor(async () => (await page.locator('.screen-shot').count()) === 1, { label: 'Screen capture shown' });
+    await page.click('[data-lf-local-tools-tab="runs"]');
+    await waitFor(async () => (await page.locator('.screen-workspace').isHidden()), { label: 'Screen hidden after switching back to Runs' });
+    await waitFor(async () => (await page.locator('.runs-detail').count()) === 1, { label: 'Runs record kept after switching back' });
+    assert((await page.locator('.runs-detail').innerText()).includes('run-4'), 'Runs record selection survives a tab switch');
+    assertEqual(await page.locator('.screen-shot').count(), 1, 'Screen picture stays mounted while hidden');
+    await page.click('[data-lf-local-tools-tab="screen"]');
+    await waitFor(async () => (await page.locator('.screen-shot').isVisible()), { label: 'Screen picture is visible again' });
+    await page.click('[data-lf-local-tools-tab="terminal"]');
+    await waitFor(async () => (await page.locator('[data-lf-tab="terminal"]').isVisible()), { label: 'Terminal returns visible' });
+    assertEqual(await page.locator('.runs-page').isHidden(), true, 'Runs stays mounted but hidden while Terminal is active');
+    await shot(page, evidenceDir, 'home-local-tools-state.png');
+    await page.click('[data-lf-local-tools-close]');
+    await waitFor(async () => (await page.locator('[data-lf-local-tools]').count()) === 0, { label: 'local tools closed after state checks' });
+
     // The old 2.2.14 workbench is now an explicit Advanced debug entry; it keeps its read-only
     // shape and adds no second rail/topbar.
     await page.click('[data-lf-rail-btn="settings"]');
@@ -2172,7 +2466,7 @@ async function runHomeLeg(browser, html, evidenceDir) {
     assertEqual(await page.locator('[data-lf-dock]').count(), 1, 'legacy Dock');
     assertEqual(await page.locator('[data-lf-overlay] [data-lf-rail]').count(), 0, 'overlay carries no second rail');
     assertEqual(await page.locator('[data-lf-overlay] [data-lf-topbar]').count(), 0, 'overlay carries no second topbar');
-    assertEqual(await page.locator('[data-lf-rail] [data-lf-rail-btn]').count(), 2, 'two rail destinations remain under the overlay');
+    assertEqual(await page.locator('[data-lf-rail] [data-lf-rail-btn]').count(), 3, 'three rail destinations remain under the overlay');
     const legacyHead = await page.locator('[data-lf-overlay]').innerText();
     assert(legacyHead.includes('旧版桌面视图（调试）'), 'legacy view is labelled as a debug view');
     assert(!legacyHead.includes('scripts/operator-stop') && !legacyHead.includes('2.2.14'), 'legacy view header has no stale scripts/version copy');
@@ -2374,7 +2668,7 @@ async function runHomeLeg(browser, html, evidenceDir) {
       await fixture.close();
     }
   }
-  evidence.shots = ['home-running.png', 'home-paused.png', 'live-card-browser.png', 'live-expanded.png', 'live-expanded-browser.png', 'live-expanded-390.png', 'home-local-tools.png', 'home-local-tools-files.png', 'home-local-tools-files-overwrite.png', 'settings-advanced-legacy.png', 'home-clear-before.png', 'home-clear-after.png'];
+  evidence.shots = ['home-running.png', 'home-paused.png', 'live-card-browser.png', 'live-expanded.png', 'live-expanded-browser.png', 'live-expanded-390.png', 'home-local-tools.png', 'home-local-tools-files.png', 'home-local-tools-files-overwrite.png', 'home-local-tools-state.png', 'settings-advanced-legacy.png', 'home-clear-before.png', 'home-clear-after.png'];
   return evidence;
 }
 
@@ -3109,7 +3403,7 @@ async function runEnLeg(browser, html, evidenceDir) {
     for (const needle of ['Read-only', 'AI app', 'DSH', 'right-click the Summrise icon in the taskbar at the lower right of the screen and choose Stop AI Work']) assert(enNote.includes(needle), `EN read-only note ${needle}: ${enNote}`);
     assertEqual(await page.locator('.dh-foot-note').count(), 0, 'EN has no footer read-only record note');
     const railText = await page.locator('[data-lf-rail]').innerText();
-    for (const label of ['Workbench', 'Settings']) assert(railText.includes(label), `EN rail ${label}`);
+    for (const label of ['Workbench', 'Records', 'Settings']) assert(railText.includes(label), `EN rail ${label}`);
     assert((await page.locator('[data-lf-home-status]').innerText()).includes('tasks running'), 'EN status text');
     assert((await page.locator('[data-lf-recent-tasks]').innerText()).includes('4 total'), 'EN recent count');
     const enRecent = await page.locator('[data-lf-recent-tasks]').innerText();
@@ -3150,6 +3444,149 @@ async function runEnLeg(browser, html, evidenceDir) {
     await page.click('[data-lf-rail-btn="home"]');
     await waitFor(async () => (await page.locator('[data-lf-thread-eyebrow]').innerText()) === 'AI 任务', { label: 'zh thread after switch' });
     evidence.shots = ['en-home.png'];
+    return evidence;
+  } finally {
+    await context.close();
+    await fixture.close();
+  }
+}
+
+async function runRecordsLeg(browser, html, evidenceDir) {
+  const state = createState({ joined: false, scenario: 'empty' });
+  const fixture = await startFixture(state, html);
+  const { context, page, external, consoleErrors } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
+  const evidence = {};
+  try {
+    await goto(page, fixture.base, '#records');
+    await waitFor(async () => (await page.locator('[data-lf-page="records"]').count()) === 1, { label: 'records page' });
+    await waitFor(async () => (await page.locator('[data-lf-records-row="rec-gate-1"]').count()) === 1 && (await page.locator('[data-lf-records-row="rec-gate-2"]').count()) === 1, { label: 'seeded records' });
+    assertEqual(await page.locator('[data-lf-rail] [data-lf-rail-btn]').evaluateAll((els) => els.map((el) => el.getAttribute('data-lf-rail-btn')).join(',')), 'home,records,settings', 'records rail destinations');
+    assertEqual(await page.locator('[data-lf-rail] [aria-current="page"]').getAttribute('data-lf-rail-btn'), 'records', 'records rail active');
+    assertEqual(new URL(page.url()).hash, '#records', 'records hash');
+    assertEqual(await page.locator('[data-lf-rail] [data-lf-rail-loop="running"]').count(), 1, 'rail shows the running-loop marker');
+    assert((await page.locator('[data-lf-records-usage]').innerText()).includes('2 / 5,000 条'), 'usage shows active count');
+    assert((await page.locator('[data-lf-records-usage]').innerText()).includes('回收站 1 / 200 条'), 'usage shows recycle-bin count');
+    assert((await page.locator('[data-lf-records-detail]').innerText()).includes('修复 checkout 布局并验证跳转'), 'first record is open');
+
+    // A running loop is the one page operation that changes device work: the card names progress,
+    // Stop is the only control, and no loop-start or sign-off control exists.
+    await waitFor(async () => (await page.locator('[data-lf-records-loop="running"]').count()) === 1, { label: 'running loop card' });
+    const loopText = await page.locator('[data-lf-records-loop="running"]').innerText();
+    for (const needle of ['循环中', '第 2 / 5 次', '失败 0', '最近一次结果']) assert(loopText.includes(needle), `loop card ${needle}: ${loopText}`);
+    assertEqual(await page.locator('[data-lf-records-loop="running"] button').count(), 1, 'running loop card has one action');
+    assert((await page.locator('[data-lf-records-loop="running"] button').innerText()).includes('停止'), 'running loop card offer Stop');
+    const reproText = await page.locator('[data-lf-records-repro="true"]').innerText();
+    for (const needle of ['/home/operator/project', 'runs.exec', 'exit_code']) assert(reproText.includes(needle), `repro section ${needle}: ${reproText}`);
+    assertEqual(await page.locator('input[type="checkbox"]').count(), 0, 'no sign-off checkboxes');
+    const recordsText = await page.locator('[data-lf-page="records"]').innerText();
+    for (const forbidden of ['待校对', '已校对', '人工批准', '人工确认', '启用挂机', '开始循环', '让 AI 重跑']) {
+      assert(!recordsText.includes(forbidden), `records copy has no ${forbidden}`);
+    }
+    await settle(page);
+    await noHorizontalOverflow(page, 'records 1600', { allowHeight: true });
+    await shot(page, evidenceDir, 'records-running.png');
+
+    // Stop the loop from the page: the card goes away, the rail marker clears, and the loop history
+    // keeps the stopped outcome.
+    await page.click('[data-lf-records-stop="loop-gate-run"]');
+    await waitFor(async () => (await page.locator('[data-lf-records-loop="running"]').count()) === 0, { label: 'loop card cleared after stop' });
+    await waitFor(async () => (await page.locator('[data-lf-records-flash]').count()) === 1, { label: 'stop flash' });
+    assert((await page.locator('[data-lf-records-flash]').innerText()).includes('循环已停止'), 'stop flash text');
+    assertEqual(await page.locator('[data-lf-rail] [data-lf-rail-loop="running"]').count(), 0, 'rail loop marker cleared');
+    await page.click('[data-lf-records-row="rec-gate-1"]');
+    await waitFor(async () => (await page.locator('[data-lf-records-loop-row="loop-gate-run"]').count()) === 1, { label: 'stopped loop in history' });
+    assert((await page.locator('[data-lf-records-loop-row="loop-gate-run"]').innerText()).includes('已停止'), 'stopped loop is named');
+
+    // Create a record with a repro from the page.
+    await page.click('[data-lf-records-new="true"]');
+    await waitFor(async () => (await page.locator('#d-records-form-title').count()) === 1, { label: 'new record form' });
+    await page.fill('#d-records-form-title', '整理发布记录');
+    await page.fill('#d-records-form-scenario', '准备发布时整理版本号和资产清单。');
+    await page.fill('#d-records-form-steps', '确认 CI 全绿\n打 tag\n运行 verify-release');
+    await page.fill('#d-records-form-verification', 'verify-release 输出 PASS。');
+    await page.fill('#d-records-form-tags', 'release, checklist');
+    await page.fill('#d-records-form-repro-root', '/home/operator/project');
+    await page.fill('#d-records-form-repro-actions', '[{"tool":"runs.exec","arguments":{"command":"echo ok"},"expect":{"exit_code":0}}]');
+    await page.click('[data-lf-records-submit="true"]');
+    await waitFor(async () => (await page.locator('#d-records-form-title').count()) === 0, { label: 'new record form closed' });
+    await waitFor(async () => (await page.locator('[data-lf-records-row="rec-gate-4"]').count()) === 1, { label: 'created row' });
+    assert((await page.locator('[data-lf-records-row="rec-gate-4"]').innerText()).includes('整理发布记录'), 'created title');
+    assert(state.records.some((record) => record.id === 'rec-gate-4' && record.repro && record.steps.length === 3), 'created record saved on the machine with its repro');
+
+    // Search ranks on the machine; the page shows only matching rows.
+    await page.fill('[data-lf-records-search]', 'checkout');
+    await waitFor(async () => (await page.locator('[data-lf-records-row]').count()) === 1 && (await page.locator('[data-lf-records-row="rec-gate-1"]').count()) === 1, { label: 'search result' });
+    await waitFor(() => state.recordsCalls.some((call) => call.tool === 'records.search' && call.query === 'checkout'), { timeoutMs: 4000, label: 'records.search call' });
+    await page.fill('[data-lf-records-search]', '');
+    await waitFor(async () => (await page.locator('[data-lf-records-row]').count()) === 3, { label: 'rows return after clearing search' });
+
+    // Edit the new record: the title and revision move forward.
+    await page.click('[data-lf-records-row="rec-gate-4"]');
+    await waitFor(async () => (await page.locator('[data-lf-records-edit="true"]').count()) === 1, { label: 'edit action' });
+    await page.click('[data-lf-records-edit="true"]');
+    await waitFor(async () => (await page.locator('#d-records-form-title').count()) === 1, { label: 'edit form' });
+    assertEqual(await page.inputValue('#d-records-form-title'), '整理发布记录', 'edit form prefill');
+    await page.fill('#d-records-form-title', '整理发布记录（已编辑）');
+    assertEqual(await page.locator('[data-lf-records-form]').getAttribute('data-lf-records-form'), 'edit', 'edit form mode');
+    await page.click('[data-lf-records-submit="true"]');
+    await waitFor(async () => (await page.locator('#d-records-form-title').count()) === 0, { label: 'edit form closed' });
+    await waitFor(async () => (await page.locator('[data-lf-records-row="rec-gate-4"]').innerText()).includes('整理发布记录（已编辑）'), { label: 'edited title' });
+    assertEqual(state.records.find((record) => record.id === 'rec-gate-4').revision, 2, 'edit bumped revision');
+
+    // Delete asks first (default focus is Cancel), moves the record to the recycle bin, and restore
+    // brings it back. Then a permanent delete only from the recycle bin.
+    await page.click('[data-lf-records-delete="true"]');
+    await waitFor(async () => (await page.locator('[data-lf-records-confirm="true"]').count()) === 1, { label: 'delete confirmation' });
+    assertEqual(await page.evaluate(() => document.activeElement?.getAttribute('data-lf-records-cancel')), 'true', 'delete default focus is Cancel');
+    await page.click('[data-lf-records-cancel="true"]');
+    await waitFor(async () => (await page.locator('[data-lf-records-confirm="true"]').count()) === 0, { label: 'delete cancelled' });
+    assertEqual(await page.locator('[data-lf-records-row="rec-gate-4"]').count(), 1, 'cancel keeps the record');
+    await page.click('[data-lf-records-delete="true"]');
+    await waitFor(async () => (await page.locator('[data-lf-records-confirm="true"]').count()) === 1, { label: 'delete confirmation again' });
+    await page.click('[data-lf-records-dialog-confirm="true"]');
+    await waitFor(async () => (await page.locator('[data-lf-records-row="rec-gate-4"]').count()) === 0, { label: 'record removed from active list' });
+    await page.selectOption('[data-lf-records-status]', 'deleted');
+    await waitFor(async () => (await page.locator('[data-lf-records-trash-note="true"]').count()) === 1 && (await page.locator('[data-lf-records-row="rec-gate-4"]').count()) === 1, { label: 'deleted record in recycle bin' });
+    await page.click('[data-lf-records-row="rec-gate-4"]');
+    await waitFor(async () => (await page.locator('[data-lf-records-restore="true"]').count()) === 1, { label: 'restore action' });
+    await settle(page);
+    await shot(page, evidenceDir, 'records-trash.png');
+    const listsAfterRestore = state.recordsCalls.filter((call) => call.tool === 'records.list' || call.tool === 'records.search').length;
+    await page.click('[data-lf-records-restore="true"]');
+    await waitFor(() => state.recordsCalls.filter((call) => call.tool === 'records.list' || call.tool === 'records.search').length > listsAfterRestore, { timeoutMs: 4000, label: 'active list reload after restore' });
+    await waitFor(async () => (await page.locator('[data-lf-records-row="rec-gate-4"]').count()) === 1, { label: 'restored to active records' });
+    assert(state.records.find((record) => record.id === 'rec-gate-4').deleted === false, 'restore cleared deleted');
+    await settle(page);
+
+    const listsBeforeDeleted = state.recordsCalls.filter((call) => call.tool === 'records.list' || call.tool === 'records.search').length;
+    await page.selectOption('[data-lf-records-status]', 'deleted');
+    await waitFor(() => state.recordsCalls.filter((call) => call.tool === 'records.list' || call.tool === 'records.search').length > listsBeforeDeleted, { timeoutMs: 4000, label: 'recycle-bin list read' });
+    await waitFor(async () => (await page.locator('[data-lf-records-row="rec-gate-trash"]').count()) === 1, { label: 'seeded trash row' });
+    await settle(page);
+    await page.click('[data-lf-records-row="rec-gate-trash"]');
+    await waitFor(async () => (await page.locator('[data-lf-records-purge="true"]').count()) === 1, { label: 'purge action' });
+    await page.click('[data-lf-records-purge="true"]');
+    await waitFor(async () => (await page.locator('[data-lf-records-confirm="true"]').count()) === 1, { label: 'purge confirmation' });
+    assertEqual(await page.evaluate(() => document.activeElement?.getAttribute('data-lf-records-cancel')), 'true', 'purge default focus is Cancel');
+    await page.click('[data-lf-records-dialog-confirm="true"]');
+    await waitFor(async () => (await page.locator('[data-lf-records-row="rec-gate-trash"]').count()) === 0, { label: 'purged record gone' });
+    await waitFor(async () => (await page.locator('[data-lf-records-empty="deleted"]').count()) === 1, { label: 'recycle bin empty after purge' });
+    assert(!state.records.some((record) => record.id === 'rec-gate-trash'), 'purge removed the record from the machine');
+
+    // The failed-loop filter keeps a record whose last repro failed visible and names the outcome.
+    const listsBeforeAll = state.recordsCalls.filter((call) => call.tool === 'records.list' || call.tool === 'records.search').length;
+    await page.selectOption('[data-lf-records-status]', 'all');
+    await waitFor(() => state.recordsCalls.filter((call) => call.tool === 'records.list' || call.tool === 'records.search').length > listsBeforeAll, { timeoutMs: 4000, label: 'active list read after purge' });
+    await waitFor(async () => (await page.locator('[data-lf-records-row="rec-gate-2"]').count()) === 1, { label: 'all rows after purge' });
+    assert((await page.locator('[data-lf-records-row="rec-gate-2"]').innerText()).includes('上次循环失败'), 'failed repro stays visible in the list');
+    const listsBeforeFailed = state.recordsCalls.filter((call) => call.tool === 'records.list' || call.tool === 'records.search').length;
+    await page.selectOption('[data-lf-records-status]', 'failed');
+    await waitFor(() => state.recordsCalls.filter((call) => call.tool === 'records.list' || call.tool === 'records.search').length > listsBeforeFailed, { timeoutMs: 4000, label: 'failed list read' });
+    await waitFor(async () => (await page.locator('[data-lf-records-row]').count()) === 1 && (await page.locator('[data-lf-records-row="rec-gate-2"]').count()) === 1, { label: 'failed filter' });
+
+    assertEqual(external.length, 0, `records page made no external requests: ${external.join(', ')}`);
+    assertEqual(consoleErrors.length, 0, `records page had no console errors: ${consoleErrors.join(' | ')}`);
+    evidence.shots = ['records-running.png', 'records-trash.png'];
     return evidence;
   } finally {
     await context.close();
@@ -3294,7 +3731,7 @@ function parseArgs(argv) {
   }
   return args;
 }
-const LEGS = ['local', 'home', 'states', 'layout', 'access', 'update', 'devices', 'en'];
+const LEGS = ['local', 'home', 'states', 'layout', 'access', 'update', 'devices', 'records', 'en'];
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -3314,7 +3751,7 @@ async function main() {
     for (const leg of only) {
       const t0 = Date.now();
       try {
-        const runners = { local: runLocalLeg, home: runHomeLeg, states: runStatesLeg, layout: runLayoutLeg, access: runAccessLeg, update: runUpdateLeg, devices: runDevicesLeg, en: runEnLeg };
+        const runners = { local: runLocalLeg, home: runHomeLeg, states: runStatesLeg, layout: runLayoutLeg, access: runAccessLeg, update: runUpdateLeg, devices: runDevicesLeg, records: runRecordsLeg, en: runEnLeg };
         const evidence = await runners[leg](browser, html, evidenceDir);
         report.legs[leg] = { ok: true, ms: Date.now() - t0, evidence };
         report.passed.push(leg);

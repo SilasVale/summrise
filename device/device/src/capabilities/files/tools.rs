@@ -256,6 +256,8 @@ mod write_baseline_tests {
         release: crate::config::Release,
         store: crate::store::Store,
         memory: crate::capabilities::memory::Memory,
+        records: crate::capabilities::records::Records,
+        loops: Arc<crate::capabilities::loops::Loops>,
         terminal: crate::capabilities::terminal::PtyRegistry,
         txns: crate::txns::TxnRegistry,
         browser: crate::capabilities::browser::BrowserRegistry,
@@ -291,6 +293,8 @@ mod write_baseline_tests {
             let forwards = Arc::new(crate::capabilities::forward::ForwardRegistry::new(&data));
             let plugins = Arc::new(crate::plugins::host::PluginHost::load(&data));
             let audit = crate::mcp::Audit::new(&data);
+            let records = crate::capabilities::records::Records::new(&data, "test", "");
+            let loops = Arc::new(crate::capabilities::loops::Loops::new(&data, "test", ""));
             Self {
                 _dir: dir,
                 root,
@@ -298,6 +302,8 @@ mod write_baseline_tests {
                 release,
                 store,
                 memory,
+                records,
+                loops,
                 terminal,
                 txns: crate::txns::TxnRegistry::new("test"),
                 browser,
@@ -319,6 +325,9 @@ mod write_baseline_tests {
                 files_root: &self.root,
                 files_shared_root: None,
                 memory: &self.memory,
+                records: &self.records,
+                loops: &self.loops,
+                loop_driver: None,
                 terminal: &self.terminal,
                 txns: &self.txns,
                 browser: &self.browser,

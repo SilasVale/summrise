@@ -1,5 +1,5 @@
 {
-  "version": "2.2.21",
+  "version": "2.2.22",
   "note": "Literal substrings from the committed page bundle. Reconcile with dist/index.html; the live page check asserts these markers.",
   "markers": {
     "shell": "data-lf-shell\":\"true\"",
@@ -45,7 +45,11 @@
     "run_tail": "data-lf-run-tail",
     "film_item": "data-lf-film-item",
     "clear_test_tasks": "data-lf-clear-test-tasks",
-    "thread_eyebrow": "data-lf-thread-eyebrow"
+    "thread_eyebrow": "data-lf-thread-eyebrow",
+    "records_rail": "data-lf-rail-btn\":\"records",
+    "records_page": "data-lf-page\":\"records",
+    "records_row": "data-lf-records-row",
+    "records_loop": "data-lf-records-loop"
   },
   "required": {
     "all": [
@@ -89,7 +93,11 @@
       "idle",
       "follow",
       "clear_test_tasks",
-      "thread_eyebrow"
+      "thread_eyebrow",
+      "records_rail",
+      "records_page",
+      "records_row",
+      "records_loop"
     ],
     "home": [
       "shell",

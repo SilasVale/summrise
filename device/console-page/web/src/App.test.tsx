@@ -4605,11 +4605,11 @@ describe("Access is hub-only", () => {
     fireEvent.click(screen.getByRole("button", { name: /仅使用本机/ }));
     await waitFor(() => expect(document.querySelector("[data-lf-shell]")?.getAttribute("data-onboarding")).toBe("false"));
 
-    // 2026-12-27 one-task/one-thread shell: a two-destination rail (工作台 / 设置) with a single
+    // One-task/one-thread shell: a three-destination rail (工作台 / 操作档案 / 设置) with a single
     // aria-current, no Access entry and no Fleet group while local; the home page shows the
     // empty/connect CTA and the 2.2.14 live workbench stays hidden until 展开实时画面 is asked for.
     const rail = screen.getByRole("navigation", { name: "主导航" });
-    expect(within(rail).getAllByRole("button").map((button) => button.getAttribute("data-lf-rail-btn"))).toEqual(["home", "settings"]);
+    expect(within(rail).getAllByRole("button").map((button) => button.getAttribute("data-lf-rail-btn"))).toEqual(["home", "records", "settings"]);
     expect(screen.queryByRole("navigation", { name: "Fleet" })).toBeNull();
     expect(screen.queryByRole("navigation", { name: "Machine workspace" })).toBeNull();
     const currentIn = (root: HTMLElement) =>

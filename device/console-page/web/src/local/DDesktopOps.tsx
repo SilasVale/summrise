@@ -163,7 +163,7 @@ const desktopCopy: Record<Locale, DesktopCopy> = {
       compact: { pending: "待执行", active: "进行中", done: "完成", failed: "失败", waiting: "等待中" },
       stale: { pending: "待执行", active: "运行中", done: "完成", failed: "失败", waiting: "等待中" }
     },
-    taskWord: { running: "运行中", handed_over: "运行中", completed: "已完成", aborted: "已中止", expired: "已过期" },
+    taskWord: { running: "运行中", handed_over: "已交接", completed: "已完成", aborted: "已中止", expired: "已过期" },
     callWord: {
       pending: "待执行",
       running: "进行中",
@@ -237,7 +237,7 @@ const desktopCopy: Record<Locale, DesktopCopy> = {
       compact: { pending: "Pending", active: "In progress", done: "Done", failed: "Failed", waiting: "Waiting" },
       stale: { pending: "Pending", active: "Running", done: "Done", failed: "Failed", waiting: "Waiting" }
     },
-    taskWord: { running: "Running", handed_over: "Running", completed: "Completed", aborted: "Aborted", expired: "Expired" },
+    taskWord: { running: "Running", handed_over: "Handed over", completed: "Completed", aborted: "Aborted", expired: "Expired" },
     callWord: {
       pending: "Pending",
       running: "In progress",

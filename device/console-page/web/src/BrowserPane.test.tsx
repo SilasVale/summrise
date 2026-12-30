@@ -730,6 +730,29 @@ describe("BrowserPane", () => {
     }
   });
 
+  it("stops live captures while its host is inactive and resumes when shown", async () => {
+    const view = render(<BrowserPane grant={grant} active />);
+    await screen.findByText("1 page.");
+    vi.useFakeTimers();
+    try {
+      await startLive();
+      await tick();
+      expect(shotCalls()).toHaveLength(1);
+
+      // The tab is switched away in a hidden container, not a hidden browser document: the timer
+      // must stop itself rather than keep asking the device for pictures nobody can see.
+      view.rerender(<BrowserPane grant={grant} active={false} />);
+      await tick(6_000);
+      expect(shotCalls()).toHaveLength(1);
+
+      view.rerender(<BrowserPane grant={grant} active />);
+      await tick();
+      expect(shotCalls()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops when the grant changes under a running live view", async () => {
     const view = await openPane();
     vi.useFakeTimers();

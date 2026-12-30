@@ -273,6 +273,33 @@ describe("ScreenPage", () => {
     expect(mocks.callTool).toHaveBeenCalledWith(grant, "screen.capture", {});
   });
 
+  it("hides without losing the captured picture", async () => {
+    mocks.callTool.mockResolvedValue(
+      JSON.stringify({ format: "png", data: "iVBORw0KGgo=", width: 1280, height: 720 })
+    );
+    const view = render(
+      <ScreenPage grant={grant} view="desktop" onViewChange={() => undefined} hidden={false} />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Capture screen" }));
+    await screen.findByRole("img", { name: "the machine's screen" });
+
+    view.rerender(<ScreenPage grant={grant} view="desktop" onViewChange={() => undefined} hidden />);
+    const root = view.container.querySelector(".screen-workspace");
+    expect(root).toHaveAttribute("hidden");
+    expect(root).toHaveAttribute("data-lf-screen-hidden", "true");
+    // The page is kept mounted, so the picture and its download link stay in the hidden DOM.
+    expect(view.container.querySelector(".screen-shot")).not.toBeNull();
+    expect(view.container.querySelector("a[download]")).not.toBeNull();
+
+    view.rerender(
+      <ScreenPage grant={grant} view="desktop" onViewChange={() => undefined} hidden={false} />
+    );
+    expect(root).not.toHaveAttribute("hidden");
+    expect(screen.getByRole("img", { name: "the machine's screen" })).toBeInTheDocument();
+    expect(mocks.callTool).toHaveBeenCalledTimes(1);
+  });
+
   it("shows the machine's refusal, leaves no image, and lets the button be used again", async () => {
     mocks.callTool.mockRejectedValue(
       new ToolError("no per-user helper is running on this device", 200, null, true)

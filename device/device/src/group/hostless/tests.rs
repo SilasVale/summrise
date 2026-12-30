@@ -1321,7 +1321,7 @@ fn invite_and_add_ops(
 }
 
 #[tokio::test]
-async fn default_fleet_token_scope_is_the_current_57_tool_ai_surface() {
+async fn default_fleet_token_scope_is_the_current_68_tool_ai_surface() {
     let admin_key = device_key(0x46);
     let admin_id = fencebuild::device_id_of(&admin_key);
     let node = make_single("default-fleet-scope", admin_key);
@@ -1344,8 +1344,8 @@ async fn default_fleet_token_scope_is_the_current_57_tool_ai_surface() {
         .collect();
     assert_eq!(
         tools.len(),
-        57,
-        "default scope is the 57-tool AI surface: {tools:?}"
+        68,
+        "default scope is the 68-tool AI surface: {tools:?}"
     );
     assert!(
         tools.iter().any(|tool| tool == "task.begin"),
@@ -1369,6 +1369,7 @@ async fn default_fleet_token_scope_is_the_current_57_tool_ai_surface() {
         "plugins.add",
         "plugins.remove",
         "plugins.restart",
+        "records.manage",
     ] {
         assert!(
             !tools.iter().any(|tool| tool == internal),

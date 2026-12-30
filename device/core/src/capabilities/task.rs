@@ -19,7 +19,7 @@ use crate::task::{
 };
 
 /// The manual entry, rendered into the guide beside the tool list.
-pub const GUIDE: &str = "The task capability is the AI client's unit of work. task.begin {title, plan?, key?} opens one with a one-line title (1..=200 characters), an optional ordered plan of 1..=12 steps (each a {title} object of 1..=80 characters; bare strings are accepted on input) and an optional idempotency key scoped to this holder: repeating begin with the same key and the same title/plan returns the same task (even after task.update changed it, and without re-binding a finished task). A begun task becomes this connection's current task, so following calls may omit the task id; task.begin takes no _meta.summrise.task. task.update {task_id, title?, plan?} changes a running task you hold (at least one field; plan: [] clears the plan); task.end {task_id, outcome, reason?} closes it as completed or aborted and answers the receipt; task.status {task_id} reads state, plan, current step, sessions and counters; task.list {limit?} lists your own tasks newest first. On the AI doors (`/mcp`, `/mcp/all`) any non-ambient call with no running task is refused `task_required` before any side effect: call task.begin first; those doors create no ad-hoc auto task. Ambient session-free reads need no task but still need the client identity headers, and every tools/call on an AI door must send X-Summrise-Client-Id and X-Summrise-Client-Name (missing identity is `client_identity_required`). Only the effective holder may act on a task (a paused task refuses AI changes with task_paused; a handed-over task refuses its former owner with task_handed_over); ended tasks stay readable by their holder while retained, then answer task_unknown.";
+pub const GUIDE: &str = "The task capability is the AI client's unit of work. task.begin {title, plan?, key?} opens one with a one-line title (1..=200 characters), an optional ordered plan of 1..=12 steps (each a {title} object of 1..=80 characters; bare strings are accepted on input) and an optional idempotency key scoped to this holder: repeating begin with the same key and the same title/plan returns the same task (even after task.update changed it, and without re-binding a finished task). A begun task becomes this connection's current task, so following calls may omit the task id; task.begin takes no _meta.summrise.task. The begin badge may carry `related_records` (at most 3 summaries {id, title, tags, use_count, last_loop_state, updated_at_ms} of operation records that lexically match the task title and plan; omitted when none match). task.update {task_id, title?, plan?} changes a running task you hold (at least one field; plan: [] clears the plan); task.end {task_id, outcome, reason?, record?} closes it as completed or aborted and answers the receipt; when the task has a repeatable procedure, pass `record` (the records.save content fields: title, scenario, steps, verification?, notes?, tags?, repro?) so it is validated first, saved under the reserved key task-end:<task_id> and linked to this task, then the task ends. An invalid record answers record_invalid and leaves the task running; a storage refusal (records_full, records_unwritable) never blocks ending and the receipt's `record` carries {saved:false, error:{code, message, next}}. The receipt adds `record` when a record was passed, `records: {for_task}` (active records linked to this task) and `record_hint` when a non-trivial task (a plan, or >= 3 calls/sessions, or duration >= 30 s) ends with no record. task.status {task_id} reads state, plan, current step, sessions and counters; task.list {limit?} lists your own tasks newest first. On the AI doors (`/mcp`, `/mcp/all`) any non-ambient call with no running task is refused `task_required` before any side effect: call task.begin first; those doors create no ad-hoc auto task. Ambient session-free reads need no task but still need the client identity headers, and every tools/call on an AI door must send X-Summrise-Client-Id and X-Summrise-Client-Name (missing identity is `client_identity_required`). Only the effective holder may act on a task (a paused task refuses AI changes with task_paused; a handed-over task refuses its former owner with task_handed_over); ended tasks stay readable by their holder while retained, then answer task_unknown.";
 
 /// This capability's declaration: the one place its tools and their schemas are written down.
 pub const CAPABILITY: Capability = Capability {
@@ -29,7 +29,7 @@ pub const CAPABILITY: Capability = Capability {
         ToolDef {
             name: "task.begin",
             destructive: false,
-            description: "Use when you start a unit of work on the device: begin a task before any non-ambient call.\n\ntitle is required and is one line, 1..=200 characters (missing or invalid is -32602 task_title_invalid); plan is an optional ordered list of 1..=12 steps, each {title} (1..=80 characters, bare strings accepted); key is an optional idempotency key scoped to this holder — repeating begin with the same key and the same title/plan returns the same task (its current record, without re-binding a finished task). Answers the work badge {task_id, title, state, started_at_ms, plan, origin, client?, idle_timeout_ms, idle_expires_at_ms, next} and makes a running task the connection's current task, so later calls may omit _meta.summrise.task. task.begin takes no _meta.summrise.task.",
+            description: "Use when you start a unit of work on the device: begin a task before any non-ambient call.\n\ntitle is required and is one line, 1..=200 characters (missing or invalid is -32602 task_title_invalid); plan is an optional ordered list of 1..=12 steps, each {title} (1..=80 characters, bare strings accepted); key is an optional idempotency key scoped to this holder — repeating begin with the same key and the same title/plan returns the same task (its current record, without re-binding a finished task). Answers the work badge {task_id, title, state, started_at_ms, plan, origin, client?, idle_timeout_ms, idle_expires_at_ms, next, related_records?} and makes a running task the connection's current task, so later calls may omit _meta.summrise.task. related_records (at most 3 summaries of matched operation records) is omitted when none match; read a record with records.get. task.begin takes no _meta.summrise.task.",
             schema: Some(begin_schema),
         },
         ToolDef {
@@ -41,7 +41,7 @@ pub const CAPABILITY: Capability = Capability {
         ToolDef {
             name: "task.end",
             destructive: false,
-            description: "Use when the work is done or abandoned: end the task with the required outcome completed or aborted.\n\nAn optional reason (1..=200 characters). Keeps its terminal sessions and runs, and refuses later calls with task_ended. Answers the receipt {task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms, reason?}.",
+            description: "Use when the work is done or abandoned: end the task with the required outcome completed or aborted.\n\nAn optional reason (1..=200 characters). If the task has a repeatable process, include `record` (the records.save content fields: title, scenario, steps, verification?, notes?, tags?, repro?) to save it before ending; otherwise omit it. An invalid record answers record_invalid and the task is not ended; a storage refusal does not block ending and the receipt says saved:false with the error. Keeps its terminal sessions and runs, and refuses later calls with task_ended. Answers the receipt {task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms, reason?, record?, records:{for_task}, record_hint?}.",
             schema: Some(end_schema),
         },
         ToolDef {
@@ -156,6 +156,13 @@ fn end_schema() -> Value {
                 "minLength": 1,
                 "maxLength": TASK_REASON_MAX_CHARS,
                 "description": "Optional why: one line, at most 200 characters."
+            },
+            "record": {
+                "type": "object",
+                "description": "Optional operation record for a repeatable procedure: the records.save content fields (title, scenario, steps and optional verification, notes, tags, repro). Validated before the task ends and saved under the reserved key task-end:<task_id>; `key` is accepted and ignored. A missing record never blocks ending.",
+                "properties": super::records::record_content_schema(true)["properties"].clone(),
+                "required": ["title", "scenario", "steps"],
+                "additionalProperties": false
             }
         },
         "required": ["task_id", "outcome"],
@@ -286,6 +293,20 @@ mod tests {
             json!(TASK_REASON_MAX_CHARS)
         );
         assert_eq!(end["additionalProperties"], json!(false));
+        // task.end carries an optional operation record: the records.save content fields, with
+        // the same bounds (a task end that passes a valid record saves it in one call).
+        let record = &end["properties"]["record"];
+        assert_eq!(record["required"], json!(["title", "scenario", "steps"]));
+        assert_eq!(record["additionalProperties"], json!(false));
+        assert_eq!(
+            record["properties"]["title"]["maxLength"],
+            json!(super::super::records::TITLE_MAX_CHARS)
+        );
+        assert_eq!(
+            record["properties"]["steps"]["maxItems"],
+            json!(super::super::records::STEPS_MAX)
+        );
+        assert!(record["properties"]["repro"].is_object());
 
         let status = status_schema();
         assert_eq!(status["required"], json!(["task_id"]));

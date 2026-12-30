@@ -315,6 +315,23 @@ function makeServer(fixture: Fixture) {
           const rows = Object.values(fixture.records).filter((row) => !row.running).map((row) => row.record);
           return reply(200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(rows) }] } });
         }
+        if (name2 === "terminal.list") {
+          return reply(200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "[]" }] } });
+        }
+        if (name2 === "screen.capture") {
+          return reply(200, {
+            jsonrpc: "2.0",
+            id,
+            result: { content: [{ type: "text", text: JSON.stringify({ format: "png", data: "iVBORw0KGgo=", width: 1280, height: 720 }) }] }
+          });
+        }
+        if (name2 === "files.list") {
+          return reply(200, {
+            jsonrpc: "2.0",
+            id,
+            result: { content: [{ type: "text", text: JSON.stringify({ entries: [], offset: 0, total: 0, next_offset: null }) }] }
+          });
+        }
         if (name2 === "txn.begin") return reply(200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify({ txn: "txn-test-1" }) }] } });
         return reply(200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "{}" }] } });
       }
@@ -491,6 +508,61 @@ afterEach(() => {
 });
 
 describe("the 2.2.14 desktop workbench", () => {
+  it("local tools keeps Terminal, Runs and Screen state across tab switches and shows the loaded Runs count", async () => {
+    await mount("multi");
+    // Leave the legacy debug overlay so the home workbench is the active page, then open its drawer.
+    fireEvent.click(document.querySelector("[data-lf-overlay-close]")!);
+    await waitFor(() => expect(document.querySelector("[data-lf-overlay]")).toBeNull(), { timeout: 4_000 });
+    fireEvent.click(document.querySelector("[data-lf-home-tools]")!);
+    await waitFor(() => expect(document.querySelector("[data-lf-local-tools]")).toBeTruthy(), { timeout: 4_000 });
+
+    // Terminal opens first; before Runs has been read its count is unknown and no badge is shown.
+    await waitFor(() => expect(document.querySelector('[data-lf-tab="terminal"]')).toBeTruthy(), { timeout: 4_000 });
+    expect(document.querySelector("[data-lf-local-tools-runs-count]")).toBeNull();
+
+    // Switching to Runs mounts its page once: the badge comes from that same history read.
+    fireEvent.click(document.querySelector('[data-lf-local-tools-tab="runs"]')!);
+    await waitFor(() => expect(document.querySelectorAll(".runs-open").length).toBe(4), { timeout: 4_000 });
+    await waitFor(
+      () => expect(document.querySelector('[data-lf-local-tools-tab="runs"] [data-lf-local-tools-runs-count]')?.textContent).toBe("4"),
+      { timeout: 4_000 }
+    );
+    const terminalHost = document.querySelector('[data-lf-tab="terminal"]') as HTMLElement;
+    expect(terminalHost).toBeTruthy();
+    expect(terminalHost.hasAttribute("hidden")).toBe(true);
+    expect((document.querySelector(".runs-page") as HTMLElement).hasAttribute("hidden")).toBe(false);
+
+    // Open the first run record; its selection must survive leaving and returning to the tab.
+    const rows = [...document.querySelectorAll(".runs-open")] as HTMLElement[];
+    fireEvent.click(rows[0]!);
+    await waitFor(() => expect(document.querySelector(".runs-detail")).toBeTruthy(), { timeout: 4_000 });
+    expect(document.querySelector(".runs-detail")?.textContent).toContain("run-1");
+
+    // Capture a screen image, switch to Runs (Screen hidden, picture kept), then come back.
+    fireEvent.click(document.querySelector('[data-lf-local-tools-tab="screen"]')!);
+    await waitFor(() => expect(document.querySelector(".screen-capture")).toBeTruthy(), { timeout: 4_000 });
+    fireEvent.click(document.querySelector(".screen-capture")!);
+    await waitFor(() => expect(document.querySelector(".screen-shot")).toBeTruthy(), { timeout: 4_000 });
+    const screenRoot = document.querySelector(".screen-workspace") as HTMLElement;
+    expect(screenRoot.hasAttribute("hidden")).toBe(false);
+
+    fireEvent.click(document.querySelector('[data-lf-local-tools-tab="runs"]')!);
+    await waitFor(() => expect(screenRoot.hasAttribute("hidden")).toBe(true), { timeout: 4_000 });
+    expect(document.querySelector(".runs-detail")?.textContent).toContain("run-1");
+    expect(document.querySelector(".screen-shot")).toBeTruthy();
+    expect(terminalHost.hasAttribute("hidden")).toBe(true);
+
+    // Returning to Terminal and Screen shows the same mounted hosts instead of remounting them.
+    fireEvent.click(document.querySelector('[data-lf-local-tools-tab="terminal"]')!);
+    await waitFor(() => expect(terminalHost.hasAttribute("hidden")).toBe(false), { timeout: 4_000 });
+    expect(document.querySelector('[data-lf-tab="terminal"]')).toBe(terminalHost);
+    expect(document.querySelector(".screen-workspace")).toBe(screenRoot);
+
+    fireEvent.click(document.querySelector('[data-lf-local-tools-tab="screen"]')!);
+    await waitFor(() => expect(screenRoot.hasAttribute("hidden")).toBe(false), { timeout: 4_000 });
+    expect(document.querySelector(".screen-shot")).toBeTruthy();
+  });
+
   it("idle: no fabricated windows, honest empty state, recent tasks and the local Dock", async () => {
     const { server } = await mount("idle");
     await waitFor(() => expect(document.querySelector('[data-lf-idle="true"]')).toBeTruthy(), { timeout: 4_000 });
@@ -573,13 +645,13 @@ describe("the 2.2.14 desktop workbench", () => {
     // Topbar global status and the one rail destination.
     await waitFor(() => expect(textOf("[data-lf-live-chip]")).toContain("4 个任务运行中"), { timeout: 4_000 });
     expect(attrOf("[data-lf-live-chip]", "data-lf-live-tone")).toBe("operating");
-    // 2026-12-27 shell: two rail destinations (工作台 / 设置) and the task title on the home thread
+    // Shell: three rail destinations (工作台 / 操作档案 / 设置) and the task title on the home thread
     // under the overlay; the overlay itself carries no second rail or topbar.
     expect(document.querySelectorAll("[data-lf-rail] [aria-current='page']").length).toBe(1);
     expect(attrOf("[data-lf-rail] [aria-current='page']", "data-lf-rail-btn")).toBe("home");
     expect(document.querySelectorAll("[aria-current='page']").length).toBe(1);
     const railText = textOf("[data-lf-rail]");
-    for (const label of ["工作台", "设置"]) expect(railText).toContain(label);
+    for (const label of ["工作台", "操作档案", "设置"]) expect(railText).toContain(label);
     expect(textOf("[data-lf-thread-title]")).toContain("修复 checkout 布局");
     expect(document.querySelector("[data-lf-overlay] [data-lf-topbar]")).toBeNull();
 

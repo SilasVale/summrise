@@ -861,11 +861,11 @@ async fn a_running_plugins_tools_are_advertised_after_the_built_ins_and_route_a_
         .map(|tool| tool["name"].as_str().expect("a name"))
         .collect();
     // Every advertised built-in: the full profile is core plus management, i.e. the registry
-    // minus the seven internal/operator-only tools (`txn.*`, `browser.cast`,
-    // `plugins.add`/`remove`/`restart`).
+    // minus the eight internal/operator-only tools (`txn.*`, `browser.cast`,
+    // `plugins.add`/`remove`/`restart`, `records.manage`).
     let builtin_count =
         crate::operator::access::AI_CORE_TOOLS.len() + crate::operator::access::AI_FULL_TOOLS.len();
-    assert_eq!(builtin_count, 57, "core 38 + full 19");
+    assert_eq!(builtin_count, 68, "core 49 + full 19");
     assert_eq!(
         names.len(),
         builtin_count + 1,

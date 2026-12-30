@@ -13,10 +13,12 @@ pub(crate) mod forward_allowlist;
 pub(crate) mod forward_events;
 pub mod host;
 pub mod journal;
+pub mod loops;
 pub mod memory;
 pub mod monitor;
 pub(crate) mod owned;
 pub mod plugins;
+pub mod records;
 pub mod runs;
 pub mod screen;
 pub mod ssh;
@@ -43,6 +45,13 @@ pub struct Ctx<'a> {
     pub files_shared_root: Option<&'a std::path::Path>,
     /// This machine's memory store.
     pub memory: &'a memory::Memory,
+    /// This machine's operation records.
+    pub records: &'a records::Records,
+    /// This machine's repro-channel records: the loop reports and the one running loop.
+    pub loops: &'a std::sync::Arc<loops::Loops>,
+    /// The loop driver for this call (only a `loops.*` call carries one): it turns one repro
+    /// action into the ordinary authorized tool dispatch.
+    pub loop_driver: Option<&'a std::sync::Arc<dyn loops::LoopDriver>>,
     /// The live sessions, one registry per device.
     pub terminal: &'a terminal::PtyRegistry,
     /// The declared units of work, one registry per process.
@@ -95,6 +104,8 @@ pub struct Ctx<'a> {
 pub fn owns(tool: &str) -> bool {
     files::owns(tool)
         || memory::owns(tool)
+        || records::owns(tool)
+        || loops::owns(tool)
         || terminal::owns(tool)
         || txn::owns(tool)
         || browser::owns(tool)
@@ -115,6 +126,8 @@ pub fn owns(tool: &str) -> bool {
 pub fn names() -> impl Iterator<Item = &'static str> {
     files::names()
         .chain(memory::names())
+        .chain(records::names())
+        .chain(loops::names())
         .chain(terminal::names())
         .chain(txn::names())
         .chain(browser::names())
@@ -141,6 +154,12 @@ pub async fn call(
     }
     if memory::owns(tool) {
         return memory::call(ctx.memory, tool, arguments);
+    }
+    if records::owns(tool) {
+        return records::call(ctx.records, tool, arguments, ctx);
+    }
+    if loops::owns(tool) {
+        return loops::call(tool, arguments, ctx).await;
     }
     if terminal::owns(tool) {
         return terminal::call_traced(

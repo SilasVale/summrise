@@ -486,8 +486,8 @@ async function waitChip(text: string): Promise<void> {
         expect(shell?.getAttribute("data-group-state")).toBe("unreachable");
       } else {
         expect(shell?.getAttribute("data-group-state")).toBe("joined");
-        // The new two-destination rail has no group entry; group pages live in 设置 → 设备与群组.
-        expect([...document.querySelectorAll("[data-lf-rail] [data-lf-rail-btn]")].map((el) => el.getAttribute("data-lf-rail-btn"))).toEqual(["home", "settings"]);
+        // The rail has no group entry; group pages live in 设置 → 设备与群组.
+        expect([...document.querySelectorAll("[data-lf-rail] [data-lf-rail-btn]")].map((el) => el.getAttribute("data-lf-rail-btn"))).toEqual(["home", "records", "settings"]);
       }
     },
     { timeout: 4_000 }
@@ -519,18 +519,19 @@ afterEach(() => {
 });
 
 describe("the one-task workbench shell", () => {
-  it("enters the local workbench with two rail destinations, an empty connect CTA and no operator actions", async () => {
+  it("enters the local workbench with three rail destinations, an empty connect CTA and no operator actions", async () => {
     seedOnboarded();
     const server = makeServer("local");
     render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
     await waitLocal();
     expect(document.querySelector("[data-lf-machine-text]")?.textContent ?? "").toContain("workshop");
-    // Two rail destinations only: 工作台 / 设置; one aria-current, always on the active one.
-    expect([...document.querySelectorAll("[data-lf-rail] [data-lf-rail-btn]")].map((entry) => entry.getAttribute("data-lf-rail-btn"))).toEqual(["home", "settings"]);
+    // Three rail destinations: 工作台 / 操作档案 / 设置; one aria-current, always on the active one.
+    expect([...document.querySelectorAll("[data-lf-rail] [data-lf-rail-btn]")].map((entry) => entry.getAttribute("data-lf-rail-btn"))).toEqual(["home", "records", "settings"]);
     expect(document.querySelectorAll("[data-lf-rail] [aria-current='page']").length).toBe(1);
     expect(document.querySelector("[data-lf-rail] [aria-current='page']")?.getAttribute("data-lf-rail-btn")).toBe("home");
     const railText = document.querySelector("[data-lf-rail]")?.textContent ?? "";
     expect(railText).toContain("工作台");
+    expect(railText).toContain("操作档案");
     expect(railText).toContain("设置");
     expect(document.querySelector("[data-lf-rail]")?.textContent ?? "").not.toContain("接入与策略");
     expect(document.querySelector("[data-lf-topbar] [data-lf-brand]")?.textContent ?? "").toContain("Summrise");
@@ -591,6 +592,31 @@ describe("the one-task workbench shell", () => {
     // The topbar must never claim it is waiting for a client while one is connected.
     expect(document.querySelector("[data-lf-live-chip]")?.textContent ?? "").not.toContain("等待 AI 客户端");
     expect(server.paths().filter((path) => path === "/api/local/clients").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("opens this machine's operation records from the rail, remembers the address and returns home", async () => {
+    seedOnboarded();
+    const server = makeServer("local");
+    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
+    await waitLocal();
+
+    fireEvent.click(document.querySelector('[data-lf-rail-btn="records"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-page="records"]')).toBeTruthy());
+    expect(window.location.hash).toBe("#records");
+    expect(document.querySelector("[data-lf-rail] [aria-current='page']")?.getAttribute("data-lf-rail-btn")).toBe("records");
+    expect(localStorage.getItem(REMEMBERED_ROUTE_KEY)).toBe("#records");
+    expect(document.title).toContain("操作档案");
+    // No task/approval/group reads are added just by opening the records page; its own tool calls
+    // fail honestly in jsdom (no /api/local/mcp fixture) instead of taking over the page.
+    expect(server.paths()).not.toContain("/api/local/approvals");
+    expect(server.fleetCalls()).toBe(0);
+    await waitFor(() =>
+      expect(document.querySelector('[data-lf-records-state="error"], [data-lf-records-state="ready"], [data-lf-records-state="empty"]')).toBeTruthy()
+    );
+
+    fireEvent.click(document.querySelector('[data-lf-rail-btn="home"]')!);
+    await waitFor(() => expect(document.querySelector('[data-lf-home="true"]')).toBeTruthy());
+    expect(window.location.hash).toBe("#home");
   });
 
   it("draws the joined shell from canonical state; 设备与群组 hosts the read-only group pages and group panel", async () => {
