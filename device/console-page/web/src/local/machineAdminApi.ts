@@ -254,7 +254,25 @@ export async function readPanelSnapshot(fetchFn: FetchLike = defaultFetch): Prom
       };
     }
     if (!response.ok) {
-      return { ok: false, error: `HTTP ${response.status}`, latencyMs: elapsed() };
+      // Read the refusal body when it is JSON: the local gate names its reason (`loopback_only`,
+      // `host_not_allowed`, ...) and a bare "HTTP 403" would throw that answer away.
+      let error = `HTTP ${response.status}`;
+      try {
+        const answer = await limit.race(response.json());
+        if (isObj(answer)) {
+          const code = typeof answer.error === "string" ? answer.error.trim() : "";
+          const detail = typeof answer.detail === "string" ? answer.detail.trim() : "";
+          if (code !== "") {
+            error = `HTTP ${response.status} ${code}${detail !== "" ? `: ${detail}` : ""}`;
+          }
+        }
+      } catch (cause) {
+        if (limit.timedOut()) {
+          return { ok: false, error: `timed out after ${PANEL_READ_TIMEOUT_MS} ms`, latencyMs: elapsed() };
+        }
+        // Not JSON: keep the honest status-only line.
+      }
+      return { ok: false, error, latencyMs: elapsed() };
     }
     try {
       body = await limit.race(response.json());

@@ -447,7 +447,20 @@ export function unreachableSentence(cause: unknown, tr: Tr = EN): string {
  * for every call site, so the sessions list and a tab never describe the same failure two ways.
  */
 export function terminalFault(cause: unknown, tr: Tr = EN): string {
-  return sessionRefusal(cause, tr) ?? unreachableSentence(cause, tr);
+  const refused = sessionRefusal(cause, tr);
+  if (refused !== null) return refused;
+  const access = sessionAccessRefusal(cause, tr);
+  if (access !== null) return access.sentence;
+  // A device tool refusal is an answer, not a dead link: callers that classify the failure as a
+  // machine refusal label it as such, and this sentence must agree with them instead of saying
+  // the machine is unreachable.
+  if (cause instanceof ToolError && cause.fromDevice) {
+    return tr(
+      `机器拒绝了此调用：${cause.message}。请查看机器的原始应答，处理后重试。`,
+      `The machine refused this call: ${cause.message}. Read the machine's answer and try again after fixing it.`
+    );
+  }
+  return unreachableSentence(cause, tr);
 }
 
 /**

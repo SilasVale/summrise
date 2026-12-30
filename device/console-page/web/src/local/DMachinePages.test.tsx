@@ -1266,6 +1266,46 @@ describe("DMachineSystemPage", () => {
     expect(byAttr('[data-lf-process-sub="77"]')?.textContent).toBe("Launcher / supervisor");
   });
 
+  it("keeps old process rows after a failed refresh and marks them stale with their read time", async () => {
+    let lists = 0;
+    mocks.callTool.mockImplementation(async (_grant: unknown, name: string) => {
+      if (name === "system.process_list") {
+        lists += 1;
+        if (lists === 1) return JSON.stringify([{ pid: 77, name: "old.exe", memory_kb: 1024 }]);
+        throw new Error("process list unavailable");
+      }
+      throw new Error(`unexpected tool ${name}`);
+    });
+    renderSystem();
+    await screen.findByText("old.exe");
+    expect(byAttr('[data-lf-processes-stale="true"]')).toBeNull();
+
+    click('[data-lf-processes-refresh="true"]');
+    await waitFor(() => expect(byAttr('[data-lf-processes-stale="true"]')).not.toBeNull());
+    const stale = byAttr('[data-lf-processes-stale="true"]')?.textContent ?? "";
+    expect(stale).toContain("正在显示上次成功读取的进程");
+    expect(stale).toContain("本次刷新失败");
+    expect(stale).toMatch(/\d{2}:\d{2}/);
+    expect(screen.getByText("old.exe")).toBeInTheDocument();
+    expect(byAttr('[data-lf-processes-error="true"]')).not.toBeNull();
+  });
+
+  it("keeps the last machine facts and marks them stale after a failed refresh", async () => {
+    mocks.readHostFacts.mockResolvedValueOnce(hostFacts);
+    mocks.readHostFacts.mockRejectedValueOnce(new Error("host facts unavailable"));
+    renderSystem();
+    await waitFor(() => expect(byAttr('[data-lf-fact="hostname"]')).not.toBeNull());
+
+    click('[data-lf-facts-refresh="true"]');
+    await waitFor(() => expect(byAttr('[data-lf-facts-stale="true"]')).not.toBeNull());
+    const stale = byAttr('[data-lf-facts-stale="true"]')?.textContent ?? "";
+    expect(stale).toContain("正在显示上次成功读取的机器事实");
+    expect(stale).toContain("本次刷新失败");
+    expect(stale).toMatch(/\d{2}:\d{2}/);
+    expect(byAttr('[data-lf-facts-error="true"]')).not.toBeNull();
+    expect(byAttr('[data-lf-fact="hostname"]')).not.toBeNull();
+  });
+
   it("renders English chrome for the Machine page", async () => {
     resetLocaleForTest("en");
     mockSystemTool();

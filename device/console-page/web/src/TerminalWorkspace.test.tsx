@@ -519,6 +519,25 @@ describe("TerminalWorkspace tab names", () => {
     expect(alert).not.toHaveTextContent("this device's sessions");
   });
 
+  it("shows a device refusal of the session list as the machine's answer, not a dead link", async () => {
+    callToolMock.mockImplementation(async (_grant, name) => {
+      if (name === "terminal.list") {
+        throw new ToolError("terminal.list: capability disabled", 200, null, true);
+      }
+      throw new Error(`the test did not expect a ${name} call`);
+    });
+    render(<TerminalWorkspace grant={GRANT} />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The machine refused to read this computer's sessions.");
+    expect(alert).toHaveAttribute(
+      "title",
+      "The machine refused this call: terminal.list: capability disabled. Read the machine's answer and try again after fixing it."
+    );
+    const answer = document.querySelector("[data-lf-error-answer]");
+    expect(answer).toHaveTextContent("The machine refused this call: terminal.list: capability disabled");
+  });
+
   it("attaches the device's only live session without an Attach click", async () => {
     callToolMock.mockImplementation(async (_grant, name) => {
       if (name === "terminal.list") return JSON.stringify([{ id: "live-1", kind: "pty" }]);
@@ -2291,6 +2310,57 @@ describe("TerminalWorkspace session card", () => {
     expect(screenReads()).toBe(1);
   });
 
+  it("shows the machine's refusal when a session screen read is refused", async () => {
+    callToolMock.mockImplementation(async (_grant, name) => {
+      if (name === "terminal.list") {
+        return JSON.stringify([{ id: "session-9", kind: "pty", started_at_ms: Date.now() - 60_000 }]);
+      }
+      if (name === "terminal.read") return JSON.stringify({ data: "", cursor: 0 });
+      if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
+      if (name === "terminal.screen") {
+        throw new ToolError("terminal.screen: session_unknown: no such session", 200, null, true);
+      }
+      throw new Error(`the test did not expect a ${name} call`);
+    });
+    render(<TerminalWorkspace grant={GRANT} />);
+
+    await screen.findByRole("tab", { name: /pty · / });
+    const disclosure = document.querySelector(".session-card-screen") as HTMLDetailsElement;
+    disclosure.open = true;
+    fireEvent(disclosure, new Event("toggle"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "The session's screen could not be read: the machine refused the read. Read again; if the session has ended, close this tab."
+    );
+    expect(alert).toHaveAttribute("title", "terminal.screen: session_unknown: no such session");
+  });
+
+  it("does not present a lost session screen read as a machine refusal", async () => {
+    callToolMock.mockImplementation(async (_grant, name) => {
+      if (name === "terminal.list") {
+        return JSON.stringify([{ id: "session-9", kind: "pty", started_at_ms: Date.now() - 60_000 }]);
+      }
+      if (name === "terminal.read") return JSON.stringify({ data: "", cursor: 0 });
+      if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
+      if (name === "terminal.screen") throw new Error("Failed to fetch");
+      throw new Error(`the test did not expect a ${name} call`);
+    });
+    render(<TerminalWorkspace grant={GRANT} />);
+
+    await screen.findByRole("tab", { name: /pty · / });
+    const disclosure = document.querySelector(".session-card-screen") as HTMLDetailsElement;
+    disclosure.open = true;
+    fireEvent(disclosure, new Event("toggle"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "The session's screen could not be read: no answer arrived from the machine. Read again; if the machine is offline, try once it is back."
+    );
+    expect(alert).not.toHaveAttribute("title");
+    expect(document.querySelector("[data-lf-error-answer]")).toBeNull();
+  });
+
   it("shows the attached session's machine, id, kind and age before the terminal", async () => {
     callToolMock.mockImplementation(async (_grant, name) => {
       if (name === "terminal.list") {
@@ -2857,6 +2927,52 @@ describe("TerminalWorkspace session goal", () => {
     expect(alert).toHaveTextContent("This session has no working record to end.");
     // Disarmed after a refusal: the next press is a fresh first press, not a commit.
     expect(within(card).getByRole("button", { name: "End record" })).not.toBeDisabled();
+    leaveDeviceLocal();
+  });
+
+  it("names a local-only refusal when the record can only be ended on this computer", async () => {
+    listOne({ id: "t1", kind: "pty", started_at_ms: 1_000 });
+    window.history.pushState({}, "", "/console-app/");
+    await seedLocalPanelToken();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: false, status: 403, json: async () => ({ error: "loopback_only" }) }) as Response)
+    );
+    render(<TerminalWorkspace grant={GRANT} />);
+
+    await screen.findByRole("tab", { name: /^pty/ });
+    const card = document.querySelector(".session-card") as HTMLElement;
+    fireEvent.click(within(card).getByRole("button", { name: "End record" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Press again to end this record" }));
+    expect(await within(card).findByRole("alert")).toHaveTextContent(
+      "A record can only be ended from this machine's local page; open the local page on this computer and try again."
+    );
+    leaveDeviceLocal();
+  });
+
+  it("keeps an unknown record-end refusal code and its detail", async () => {
+    listOne({ id: "t1", kind: "pty", started_at_ms: 1_000 });
+    window.history.pushState({}, "", "/console-app/");
+    await seedLocalPanelToken();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        ({
+          ok: false,
+          status: 500,
+          json: async () => ({ error: "audit_busy", detail: "another writer" })
+        }) as Response
+      )
+    );
+    render(<TerminalWorkspace grant={GRANT} />);
+
+    await screen.findByRole("tab", { name: /^pty/ });
+    const card = document.querySelector(".session-card") as HTMLElement;
+    fireEvent.click(within(card).getByRole("button", { name: "End record" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Press again to end this record" }));
+    expect(await within(card).findByRole("alert")).toHaveTextContent(
+      "The record did not end (HTTP 500, audit_busy: another writer)."
+    );
     leaveDeviceLocal();
   });
 

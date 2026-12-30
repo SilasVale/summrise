@@ -186,6 +186,28 @@ describe("readPanelSnapshot", () => {
     const notJson = await readPanelSnapshot(async () => new Response("<html>nope</html>", { status: 200 }));
     expect(notJson.ok).toBe(false);
   });
+
+  it("keeps a JSON refusal body's named reason instead of a bare status", async () => {
+    const named = await readPanelSnapshot(
+      async () =>
+        new Response(JSON.stringify({ error: "loopback_only", detail: "loopback page only" }), {
+          status: 403,
+          headers: { "content-type": "application/json" }
+        })
+    );
+    expect(named.ok).toBe(false);
+    if (!named.ok) expect(named.error).toBe("HTTP 403 loopback_only: loopback page only");
+
+    const noDetail = await readPanelSnapshot(
+      async () =>
+        new Response(JSON.stringify({ error: "host_not_allowed" }), {
+          status: 421,
+          headers: { "content-type": "application/json" }
+        })
+    );
+    expect(noDetail.ok).toBe(false);
+    if (!noDetail.ok) expect(noDetail.error).toBe("HTTP 421 host_not_allowed");
+  });
 });
 
 describe("requestUpdateCheck", () => {

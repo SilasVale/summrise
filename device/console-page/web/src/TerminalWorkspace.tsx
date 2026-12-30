@@ -339,14 +339,14 @@ function SessionScreen({ grant, session, visible }: { grant: Grant; session: str
   const t = useTr();
   const [open, setOpen] = useState(false);
   const [lines, setLines] = useState<string[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<{ text: string; detail: string | null } | null>(null);
   const [reading, setReading] = useState(false);
   const generation = useRef(0);
 
   const read = useCallback(async () => {
     const mine = ++generation.current;
     setReading(true);
-    setFailed(false);
+    setFailure(null);
     try {
       const body = await callTool(grant, "terminal.screen", { id: session, lines: 8 });
       if (generation.current !== mine) return;
@@ -364,19 +364,41 @@ function SessionScreen({ grant, session, visible }: { grant: Grant; session: str
             ? parsed.split("\n").filter((line) => line.trim() !== "")
             : null;
       if (rows === null) {
-        setFailed(true);
+        setFailure({
+          text: t(
+            "无法读取会话画面：机器返回的内容无法识别。请重新读取。",
+            "The session's screen could not be read: the machine's answer could not be read. Read again."
+          ),
+          detail: null
+        });
         setLines(null);
       } else {
         setLines(rows);
       }
-    } catch {
+    } catch (cause) {
       if (generation.current !== mine) return;
-      setFailed(true);
+      const refusal = sessionRefusal(cause, t) ?? sessionAccessRefusal(cause, t)?.sentence ?? null;
+      const refused = cause instanceof ToolError && (cause.fromDevice || cause.status === 200);
+      const answered = cause instanceof ToolError && (cause.fromDevice || cause.status > 0);
+      setFailure({
+        text:
+          refusal ??
+          (refused
+            ? t(
+                "无法读取会话画面：机器拒绝了读取。请重新读取；如果会话已结束，请关闭这个标签页。",
+                "The session's screen could not be read: the machine refused the read. Read again; if the session has ended, close this tab."
+              )
+            : t(
+                "无法读取会话画面：没有收到机器的回答。请重新读取；如果机器离线，恢复后再试。",
+                "The session's screen could not be read: no answer arrived from the machine. Read again; if the machine is offline, try once it is back."
+              )),
+        detail: answered && cause instanceof Error && cause.message.trim() !== "" ? cause.message.trim() : null
+      });
       setLines(null);
     } finally {
       if (generation.current === mine) setReading(false);
     }
-  }, [grant, session]);
+  }, [grant, session, t]);
 
   useEffect(() => {
     if (!open || !visible) return;
@@ -398,8 +420,8 @@ function SessionScreen({ grant, session, visible }: { grant: Grant; session: str
               {reading ? t("读取中…", "Reading…") : t("重新读取", "Read again")}
             </button>
           </p>
-          {failed && <p className="hint">{t("无法读取会话画面。", "The session's screen could not be read.")}</p>}
-          {!failed && lines !== null && lines.length === 0 && (
+          {failure !== null && <ErrorLine title={failure.detail ?? undefined}>{failure.text}</ErrorLine>}
+          {failure === null && lines !== null && lines.length === 0 && (
             <p className="hint">
               {t(
                 "会话尚未产生输出。输入一条命令即可开始。",
@@ -407,8 +429,8 @@ function SessionScreen({ grant, session, visible }: { grant: Grant; session: str
               )}
             </p>
           )}
-          {!failed && lines !== null && lines.length > 0 && <pre className="session-screen">{lines.join("\n")}</pre>}
-          {!failed && lines === null && (
+          {failure === null && lines !== null && lines.length > 0 && <pre className="session-screen">{lines.join("\n")}</pre>}
+          {failure === null && lines === null && (
             <p className="hint">{t("正在读取会话画面…", "Reading the session's screen…")}</p>
           )}
         </>
@@ -496,16 +518,39 @@ function SessionEndRecord({ sessionId }: { sessionId: string }) {
         setEnded(true);
         return;
       }
-      const body = (await answer.json().catch(() => null)) as { error?: unknown } | null;
+      const body = (await answer.json().catch(() => null)) as { error?: unknown; detail?: unknown } | null;
+      const code = typeof body?.error === "string" ? body.error : "";
+      const detail = typeof body?.detail === "string" ? body.detail.trim() : "";
+      const known: Record<string, { zh: string; en: string }> = {
+        unknown_session: {
+          zh: "这台机器不认识此会话。",
+          en: "This session is not known to this device."
+        },
+        no_working_session: {
+          zh: "此会话没有可结束的工作记录。",
+          en: "This session has no working record to end."
+        },
+        loopback_only: {
+          zh: "只允许在本机页面结束记录；请在这台电脑的本机页重试。",
+          en: "A record can only be ended from this machine's local page; open the local page on this computer and try again."
+        },
+        host_not_allowed: {
+          zh: "当前页面地址不被本机接受（只允许 127.0.0.1 或 localhost）；请用本机地址打开页面后重试。",
+          en: "The page address is not accepted by this machine (only 127.0.0.1 or localhost); open the page by its local address and try again."
+        },
+        audit_unwritable: {
+          zh: "本机无法写入审计日志，因此记录没有结束；请检查数据目录权限与磁盘空间后重试。",
+          en: "The machine could not write its audit log, so the record did not end; check the data folder permissions and free disk space, then try again."
+        }
+      };
+      const mapped = known[code];
       setRefusal(
-        body?.error === "unknown_session"
-          ? tr("这台机器不认识此会话。", "This session is not known to this device.")
-          : body?.error === "no_working_session"
-            ? tr("此会话没有可结束的工作记录。", "This session has no working record to end.")
-            : tr(
-                `记录未结束（HTTP ${answer.status}）。`,
-                `The record did not end (HTTP ${answer.status}).`
-              )
+        mapped !== undefined
+          ? tr(mapped.zh, mapped.en)
+          : tr(
+              `记录未结束（HTTP ${answer.status}${code !== "" ? `，${code}` : ""}${detail !== "" ? `：${detail}` : ""}）。`,
+              `The record did not end (HTTP ${answer.status}${code !== "" ? `, ${code}` : ""}${detail !== "" ? `: ${detail}` : ""}).`
+            )
       );
     } catch {
       setRefusal(
@@ -2215,11 +2260,17 @@ export function TerminalWorkspace({
         });
       }
     } catch (cause) {
+      const refused = cause instanceof ToolError && (cause.fromDevice || cause.status === 200);
       setListError({
-        text: tr(
-          "无法读取这台电脑上的会话。请重试；如果一直失败，请重新加载页面。",
-          "Could not read this machine's sessions. Try again, or reload the page if it keeps failing."
-        ),
+        text: refused
+          ? tr(
+              "机器拒绝了读取这台电脑上的会话。请查看下面的机器原始应答；如仍失败，请重新加载页面或查看本机日志。",
+              "The machine refused to read this computer's sessions. Read the machine's answer below; if it keeps failing, reload the page or check the local logs."
+            )
+          : tr(
+              "无法读取这台电脑上的会话。请重试；如果一直失败，请重新加载页面。",
+              "Could not read this machine's sessions. Try again, or reload the page if it keeps failing."
+            ),
         detail: terminalFault(cause, tr)
       });
     } finally {

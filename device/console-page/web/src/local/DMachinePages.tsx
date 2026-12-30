@@ -79,6 +79,46 @@ function readErrorText(error: string, tr: Tr): string {
     return tr(`读取超时（${timeout[1]} ms 内没有回答）`, `timed out after ${timeout[1]} ms`);
   }
   if (error === "request failed") return tr("请求失败", "request failed");
+  // A named gate refusal (`HTTP 403 loopback_only: ...`): say what happened and the way back,
+  // never a bare status. Unknown named refusals keep the status, code and detail as the cause.
+  const gate = /^HTTP (\d+) ([a-z_]+)(?:: ([\s\S]*))?$/.exec(error);
+  if (gate !== null) {
+    const status = gate[1];
+    const code = gate[2];
+    const detail = gate[3] ?? "";
+    const known: Record<string, { zh: string; en: string }> = {
+      loopback_only: {
+        zh: "只允许从本机回环地址读取本机状态；请在这台电脑上用 127.0.0.1 或 localhost 打开本机页。",
+        en: "Local state can only be read over the loopback address; open this page on this computer with 127.0.0.1 or localhost."
+      },
+      host_not_allowed: {
+        zh: "当前页面地址不是本机回环名，本机拒绝了请求；请用 127.0.0.1 或 localhost 打开本机页。",
+        en: "The page address is not a loopback name, so this machine refused the request; open the local page with 127.0.0.1 or localhost."
+      },
+      unauthorized: {
+        zh: "本机面板授权未被接受；请刷新页面后重试。",
+        en: "The panel authorization was not accepted; refresh this page and try again."
+      },
+      origin_not_allowed: {
+        zh: "页面来源不被本机接受；请在这个本机页面内操作后重试。",
+        en: "This page's origin is not accepted by the machine; use this local page and try again."
+      },
+      audit_unavailable: {
+        zh: "本机无法写入审计日志；请检查数据目录权限与磁盘空间。",
+        en: "The machine could not write its audit log; check the data folder permissions and free disk space."
+      },
+      audit_unwritable: {
+        zh: "本机无法写入审计日志；请检查数据目录权限与磁盘空间。",
+        en: "The machine could not write its audit log; check the data folder permissions and free disk space."
+      }
+    };
+    const mapped = known[code];
+    if (mapped !== undefined) return tr(mapped.zh, mapped.en);
+    return tr(
+      `本机服务返回 HTTP ${status}（${code}${detail !== "" ? `：${detail}` : ""}）。`,
+      `The local service returned HTTP ${status} (${code}${detail !== "" ? `: ${detail}` : ""}).`
+    );
+  }
   return error;
 }
 
@@ -2461,6 +2501,8 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
   const [facts, setFacts] = useState<HostFacts | null>(null);
   const [factsLoading, setFactsLoading] = useState(true);
   const [factsError, setFactsError] = useState<string | null>(null);
+  /** When the facts on screen were last read successfully; kept across a failed refresh. */
+  const [factsReadAt, setFactsReadAt] = useState<number | null>(null);
   const factsLife = useRef(0);
   const factsTicket = useRef(0);
 
@@ -2472,6 +2514,7 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
       const next = await readHostFacts(grantRef.current);
       if (ticket !== factsTicket.current) return;
       setFacts(next);
+      setFactsReadAt(Date.now());
     } catch (cause) {
       if (ticket !== factsTicket.current) return;
       setFactsError(hostFactsFailure(cause));
@@ -2484,6 +2527,7 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
     const mine = ++factsLife.current;
     setFacts(null);
     setFactsError(null);
+    setFactsReadAt(null);
     setFactsLoading(true);
     void loadFacts();
     return () => {
@@ -2586,6 +2630,8 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
   const [processes, setProcesses] = useState<ProcessRow[] | null>(null);
   const [processesLoading, setProcessesLoading] = useState(!offline);
   const [processesError, setProcessesError] = useState<ProcessLoadError | null>(null);
+  /** When the process rows on screen were last read successfully; kept across a failed refresh. */
+  const [processesReadAt, setProcessesReadAt] = useState<number | null>(null);
   const [processQuery, setProcessQuery] = useState("");
   const [confirmPid, setConfirmPid] = useState<number | null>(null);
   const [killingPid, setKillingPid] = useState<number | null>(null);
@@ -2607,6 +2653,7 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
         return;
       }
       setProcesses(rows);
+      setProcessesReadAt(Date.now());
     } catch (cause) {
       if (ticket !== processTicket.current) return;
       setProcessesError({ kind: "transport", detail: errorText(cause) });
@@ -2620,6 +2667,7 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
     processTicket.current += 1;
     setProcesses(null);
     setProcessesError(null);
+    setProcessesReadAt(null);
     setProcessesLoading(!offline);
     setProcessQuery("");
     setConfirmPid(null);
@@ -3354,6 +3402,14 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
           </button>
         </div>
       )}
+      {processesError !== null && processes !== null && processesReadAt !== null && (
+        <p className="d-machine-note" role="status" data-lf-processes-stale="true">
+          {tr(
+            `正在显示上次成功读取的进程（${formatClock(processesReadAt, nowMs)}）；本次刷新失败，这些行可能已经过期。`,
+            `Showing the last successful process read (${formatClock(processesReadAt, nowMs)}); this refresh failed, so these rows may be stale.`
+          )}
+        </p>
+      )}
 
       {processes !== null && processesLoading && (
         <p className="d-machine-state" role="status" data-lf-processes-loading="true">
@@ -3413,6 +3469,14 @@ function DMachineSystemBody(props: DMachineSystemPageProps) {
             {tr("重试", "Retry")}
           </button>
         </div>
+      )}
+      {factsError !== null && facts !== null && factsReadAt !== null && (
+        <p className="d-machine-note" role="status" data-lf-facts-stale="true">
+          {tr(
+            `正在显示上次成功读取的机器事实（${formatClock(factsReadAt, nowMs)}）；本次刷新失败，这些事实可能已经过期。`,
+            `Showing the last successful machine facts (${formatClock(factsReadAt, nowMs)}); this refresh failed, so they may be stale.`
+          )}
+        </p>
       )}
 
       {factsLoading && facts === null ? (
