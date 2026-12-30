@@ -176,8 +176,19 @@ export function DLocalToolsDrawer(props: DLocalToolsDrawerProps): JSX.Element {
   // Capture phase: the drawer owns Escape even while a terminal textarea has focus, and Tab wraps
   // at the dialog's edges instead of escaping into the workbench.
   useEffect(() => {
+    // A dialog opened from inside the drawer (the Files discard question) is the top dialog: it
+    // owns Escape and Tab. The drawer must not swallow Escape and close the whole overlay first,
+    // nor wrap Tab inside itself while the modal's own focus trap is active.
+    const otherDialogOpen = (): boolean => {
+      const own = dialogRef.current;
+      if (own === null) return false;
+      return Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).some(
+        (dialog) => dialog !== own && !own.contains(dialog)
+      );
+    };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing) return;
+      if (otherDialogOpen()) return;
       if (event.key === "Escape" || event.key === "Esc") {
         if (event.defaultPrevented) return;
         event.preventDefault();

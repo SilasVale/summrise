@@ -565,6 +565,9 @@ export function LocalApp({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [missionOpen, setMissionOpen] = useState(false);
   const [localTools, setLocalTools] = useState<{ tab: DLocalTool; runId: string | null } | null>(null);
+  const [filesDirty, setFilesDirty] = useState(false);
+  const [filesSeen, setFilesSeen] = useState(false);
+  const [filesLeave, setFilesLeave] = useState<{ token: number; commit: () => void } | null>(null);
   const lastLocalTool = useRef<DLocalTool>("terminal");
   const [windowOpenRequest, setWindowOpenRequest] = useState<{ window: AiWindowKind; nonce: number } | null>(null);
   const [endDialogOpen, setEndDialogOpen] = useState(false);
@@ -1401,6 +1404,18 @@ export function LocalApp({
 
   // Local tools are the machine's own interactive surface, outside the task window strip. They
   // stay in the right-side drawer at the page root (the one-task thread stays read-only; no live view).
+  // Closing the drawer or leaving the Files tab must not unmount a dirty editor. A clean page
+  // leaves immediately; a dirty one gets the same discard question Files uses for its own actions.
+  const leaveLocalFiles = useCallback(
+    (commit: () => void) => {
+      if (localTools !== null && localTools.tab === "files" && filesDirty) {
+        setFilesLeave((previous) => ({ token: (previous?.token ?? 0) + 1, commit }));
+        return;
+      }
+      commit();
+    },
+    [localTools, filesDirty]
+  );
   const openLocalTool = useCallback(
     (tab: DLocalTool, options?: { runId?: string | null }) => {
       if (selected.remote) return;
@@ -1409,24 +1424,46 @@ export function LocalApp({
       const resolved: DLocalTool = handedOver && preferred === "terminal"
         ? (lastLocalTool.current !== "terminal" ? lastLocalTool.current : "files")
         : preferred;
-      lastLocalTool.current = resolved;
-      setMissionOpen(false);
-      setLocalTools({ tab: resolved, runId: resolved === "runs" ? (options?.runId ?? null) : null });
+      leaveLocalFiles(() => {
+        lastLocalTool.current = resolved;
+        setMissionOpen(false);
+        setLocalTools({ tab: resolved, runId: resolved === "runs" ? (options?.runId ?? null) : null });
+      });
     },
-    [selected.remote, taskForPage?.state]
+    [selected.remote, taskForPage?.state, leaveLocalFiles]
   );
   const selectLocalTool = useCallback(
     (tab: DLocalTool) => {
       if (taskForPage?.state === "handed_over" && tab === "terminal") return;
-      lastLocalTool.current = tab;
-      setLocalTools((previous) => {
-        if (previous === null || previous.tab === tab) return previous;
-        return { tab, runId: tab === "runs" ? previous.runId : null };
+      if (localTools === null || localTools.tab === tab) {
+        lastLocalTool.current = tab;
+        return;
+      }
+      leaveLocalFiles(() => {
+        lastLocalTool.current = tab;
+        setLocalTools((previous) => {
+          if (previous === null || previous.tab === tab) return previous;
+          return { tab, runId: tab === "runs" ? previous.runId : null };
+        });
       });
     },
-    [taskForPage?.state]
+    [taskForPage?.state, localTools, leaveLocalFiles]
   );
-  const closeLocalTools = useCallback(() => setLocalTools(null), []);
+  const closeLocalTools = useCallback(
+    () => leaveLocalFiles(() => setLocalTools(null)),
+    [leaveLocalFiles]
+  );
+
+  // Keep Files mounted once visited so switching tabs preserves the editor and folder. A fresh
+  // drawer starts with the file tab unvisited, so opening Terminal alone makes no file reads.
+  useEffect(() => {
+    if (localTools === null) {
+      setFilesSeen(false);
+      setFilesLeave(null);
+      return;
+    }
+    if (localTools.tab === "files") setFilesSeen(true);
+  }, [localTools]);
   const openTaskRun = useCallback(() => {
     if (taskForPage === null || selected.remote) return;
     focusWindow("runs");
@@ -1460,6 +1497,14 @@ export function LocalApp({
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey) return;
       if (event.key !== "Escape") return;
+      // A dialog opened above the page (the Files discard question inside the tools drawer, a
+      // group sheet, ...) owns Escape; closing the drawer underneath it would discard the draft.
+      if (
+        localTools !== null &&
+        document.querySelector('[role="dialog"]:not([data-lf-local-tools-drawer])') !== null
+      ) {
+        return;
+      }
       const target = event.target as HTMLElement | null;
       if (target !== null && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
         return;
@@ -1478,7 +1523,7 @@ export function LocalApp({
       }
       if (localTools !== null) {
         event.preventDefault();
-        setLocalTools(null);
+        closeLocalTools();
         return;
       }
       if (panel !== null) {
@@ -1505,7 +1550,7 @@ export function LocalApp({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [endDialogOpen, endBusy, missionOpen, localTools, panel, selected.remote, follow, overlayOpen]);
+  }, [endDialogOpen, endBusy, missionOpen, localTools, panel, selected.remote, follow, overlayOpen, closeLocalTools]);
 
   // Navigation: two rail destinations (工作台 / 设置). The workbench keeps the task/window state;
   // settings holds AI 接入, 更新, 设备与群组 and 高级 (the old 本机/群组/接入与策略 pages are legacy).
@@ -1622,11 +1667,22 @@ export function LocalApp({
       deviceOnline={selected.online}
     />
   );
-  const embeddedFiles = <FilesPage grant={grant} deviceOnline={selected.online} />;
+  const embeddedFiles = (
+    <FilesPage
+      grant={grant}
+      deviceOnline={selected.online}
+      hidden={localTools?.tab !== "files"}
+      onDirtyChange={setFilesDirty}
+      leaveRequest={filesLeave}
+    />
+  );
   const embeddedRuns = (
     <RunsPage
       grant={grant}
       focusRunId={localTools?.tab === "runs" ? localTools.runId : null}
+      onOpenTerminal={
+        taskForPage?.state === "handed_over" ? undefined : () => selectLocalTool("terminal")
+      }
       onFocusConsumed={() => {
         setLocalTools((previous) =>
           previous !== null && previous.tab === "runs" && previous.runId !== null
@@ -2260,7 +2316,7 @@ export function LocalApp({
       runsCount={null}
     >
       {localTools.tab === "terminal" && taskForPage?.state !== "handed_over" && interactiveTerminal}
-      {localTools.tab === "files" && embeddedFiles}
+      {filesSeen && embeddedFiles}
       {localTools.tab === "runs" && embeddedRuns}
       {localTools.tab === "screen" && embeddedScreen}
     </DLocalToolsDrawer>

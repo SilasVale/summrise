@@ -87,7 +87,7 @@ const CARGO: RunRecord = {
 };
 
 const EMPTY_NOTE =
-  "No runs yet on this machine. Run one from Tools → Run a command; this page asks for the newest " +
+  "No runs yet on this machine. Runs shows run history only; to run a command, use Terminal. This page asks for the newest " +
   "20 runs, and the machine keeps more history than that.";
 
 // The record a status check is opened against carries a real multiline command and a host path:
@@ -222,7 +222,7 @@ describe("RunsPage", () => {
     expect(called("runs.exec")).toHaveLength(0);
   });
 
-  it("says there are no runs yet and points at Tools → Run a command", async () => {
+  it("says there are no runs yet and points at Terminal", async () => {
     mocked.mockResolvedValue(JSON.stringify([]));
 
     render(<RunsPage grant={GRANT} />);
@@ -233,7 +233,7 @@ describe("RunsPage", () => {
     expect(
       within(screen.getByRole("region", { name: "Recent runs" })).getByText(EMPTY_NOTE)
     ).toBeInTheDocument();
-    expect(EMPTY_NOTE).toContain("Tools → Run a command");
+    expect(EMPTY_NOTE).toContain("use Terminal");
     // The empty state names the page that now makes a run, not a form this page no longer has.
     expect(screen.queryByRole("button", { name: "Run" })).not.toBeInTheDocument();
   });
@@ -664,11 +664,15 @@ describe("RunsPage", () => {
     expect(nextOpener).toHaveAttribute("aria-disabled", "false");
   });
 
-  it("provides a separate Tools execution entry without sending a run from history", async () => {
+  it("hands off to Terminal without sending a run from history, and has no link to a retired page", async () => {
     mocked.mockResolvedValue(JSON.stringify([]));
-    render(<RunsPage grant={GRANT} />);
+    const onOpenTerminal = vi.fn();
+    render(<RunsPage grant={GRANT} onOpenTerminal={onOpenTerminal} />);
     await screen.findByText(EMPTY_NOTE);
-    expect(screen.getByRole("link", { name: "Run a command" })).toHaveAttribute("href", "#device/tools");
+    expect(screen.queryByRole("link", { name: /Run a command/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open Terminal" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open Terminal" }));
+    expect(onOpenTerminal).toHaveBeenCalledTimes(1);
     expect(called("runs.exec")).toHaveLength(0);
   });
 
@@ -727,7 +731,7 @@ describe("RunsPage", () => {
       throw new Error(`the test did not expect ${name}`);
     });
 
-    render(<RunsPage grant={GRANT} />);
+    render(<RunsPage grant={GRANT} onOpenTerminal={() => undefined} />);
     fireEvent.click(await screen.findByRole("button", { name: /^powershell\.exe/ }));
 
     const heading = await screen.findByRole("heading", { name: "Command" });
@@ -1063,15 +1067,15 @@ describe("RunsPage Chinese locale", () => {
       if (name === "runs.list") return JSON.stringify([]);
       throw new Error(`the test did not expect ${name}`);
     });
-    render(<RunsPage grant={GRANT} />);
+    render(<RunsPage grant={GRANT} onOpenTerminal={() => undefined} />);
     expect(await screen.findByRole("heading", { name: "运行历史" })).toBeInTheDocument();
     expect(
       await screen.findByText(
-        "这台电脑上还没有运行记录。请在“工具 → 运行命令”中运行一个；本页请求最新的 20 条运行，而机器保留的历史比这更多。"
+        "这台电脑上还没有运行记录。Runs 只读显示运行历史；要运行命令，请使用终端。本页请求最新的 20 条运行，而机器保留的历史比这更多。"
       )
     ).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "最近的运行" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "运行命令" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "打开终端" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "刷新历史" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "运行记录" })).toBeInTheDocument();
   });

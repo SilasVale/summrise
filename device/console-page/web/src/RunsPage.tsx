@@ -41,10 +41,11 @@ function readingHistory(tr: (zh: string, en: string) => string): string {
 /**
  * Runs, as a page: the history of the last runs and the record one kept.
  *
- * THE EXEC FORM LIVES UNDER TOOLS NOW. `#device/tools` is where a command is composed; this page is
- * the history (`runs.list`), the record a row opens (`runs.get`), and the sentences that say what
- * the history does and does not keep. There is no route that makes a run from here, so the history
- * cannot become a second way to run a command.
+ * THERE IS NO RUN COMPOSER ON THE LOCAL PAGE. This page is the history (`runs.list`), the record a
+ * row opens (`runs.get`), and the sentences that say what the history does and does not keep. The
+ * old `#device/tools` CTA pointed at a retired page and changed the route behind the open drawer;
+ * the action is now a Terminal handoff owned by the caller (or no button when the caller has no
+ * terminal), and the copy says plainly that commands run in Terminal.
  *
  * A run is a device call like any other, so it goes through the same grant as the terminal, the
  * browser, memory and monitors. The history keeps no output bodies, so this page never grows an
@@ -56,7 +57,8 @@ export function RunsPage({
   grant,
   focusRunId = null,
   onFocusConsumed,
-  deviceOnline
+  deviceOnline,
+  onOpenTerminal
 }: {
   grant: Grant;
   /** A run id carried from Activity; the page opens its record once, on arrival. */
@@ -64,6 +66,8 @@ export function RunsPage({
   onFocusConsumed?: () => void;
   /** The fleet's reachability, as the other device pages take it; `false` is the only fact. */
   deviceOnline?: boolean;
+  /** Switch to the Terminal (the drawer's own tab); absent when no terminal is available. */
+  onOpenTerminal?: () => void;
 }) {
   const t = useTr();
   const offline = deviceOnline === false;
@@ -343,9 +347,16 @@ export function RunsPage({
             >
               {loadingHistory ? t("正在刷新…", "Refreshing…") : t("刷新历史", "Refresh history")}
             </button>
-            <a className="btn primary runs-execution-entry" href="#device/tools">
-              {t("运行命令", "Run a command")}
-            </a>
+            {onOpenTerminal !== undefined && (
+              <button
+                type="button"
+                className="btn primary runs-execution-entry"
+                data-lf-runs-open-terminal="true"
+                onClick={onOpenTerminal}
+              >
+                {t("打开终端", "Open Terminal")}
+              </button>
+            )}
           </>
         }
       />
@@ -632,13 +643,15 @@ export function RunsPage({
               <h3>{t("没有保留的输出", "No retained output")}</h3>
               <p className="hint">
                 {t(
-                  "这是历史保留的记录。Runs 只保留元数据——每个流的大小，而不是字节内容——所以这里无法提供任何运行的输出正文，无论过去还是最近。任务的“运行”窗口会在任务进行时显示该任务观测到的输出尾部；那份观测属于该任务，不属于此历史。要运行命令并查看完成后的结果，请使用“工具 → 运行命令”。",
-                  "This is the record the history kept. Runs keeps metadata only — each stream's size, not its bytes — so output bodies are unavailable here for any run, past or recent. A task's Run window shows that task's observed output tail while the task is live; that observation belongs to the task, not to this history. To run a command and see its result when it finishes, use Tools → Run a command."
+                  "这是历史保留的记录。Runs 只保留元数据——每个流的大小，而不是字节内容——所以这里无法提供任何运行的输出正文，无论过去还是最近。任务的“运行”窗口会在任务进行时显示该任务观测到的输出尾部；那份观测属于该任务，不属于此历史。要运行命令并查看完成后的结果，请使用终端。",
+                  "This is the record the history kept. Runs keeps metadata only — each stream's size, not its bytes — so output bodies are unavailable here for any run, past or recent. A task's Run window shows that task's observed output tail while the task is live; that observation belongs to the task, not to this history. To run a command and see its result when it finishes, use Terminal."
                 )}
               </p>
-              <a className="btn" href="#device/tools">
-                {t("运行命令", "Run a command")}
-              </a>
+              {onOpenTerminal !== undefined && (
+                <button type="button" className="btn" data-lf-runs-open-terminal="true" onClick={onOpenTerminal}>
+                  {t("打开终端", "Open Terminal")}
+                </button>
+              )}
             </div>
           </section>
         )}
@@ -689,8 +702,8 @@ function historyNoteFor(rows: RunRecord[], tr: (zh: string, en: string) => strin
     // rows per read. Saying it keeps "the last 20" was false; the empty state names the request and
     // the page that now makes a run.
     return tr(
-      `这台电脑上还没有运行记录。请在“工具 → 运行命令”中运行一个；本页请求最新的 ${HISTORY_LIMIT} 条运行，而机器保留的历史比这更多。`,
-      "No runs yet on this machine. Run one from Tools → Run a command; this page asks for the " +
+      `这台电脑上还没有运行记录。Runs 只读显示运行历史；要运行命令，请使用终端。本页请求最新的 ${HISTORY_LIMIT} 条运行，而机器保留的历史比这更多。`,
+      "No runs yet on this machine. Runs shows run history only; to run a command, use Terminal. This page asks for the " +
         `newest ${HISTORY_LIMIT} runs, and the machine keeps more history than that.`
     );
   }

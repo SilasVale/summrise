@@ -6,6 +6,7 @@ import {
   type DLocalTool,
   type DLocalToolsDrawerProps
 } from "./DLocalToolsDrawer";
+import { Modal } from "../Modal";
 import { resetLocaleForTest } from "./locale";
 
 const NORMAL_NOTE_ZH = "任务继续运行，这里的操作不会加入任务舞台";
@@ -303,6 +304,44 @@ describe("DLocalToolsDrawer tabs", () => {
 });
 
 describe("DLocalToolsDrawer dismissal and focus", () => {
+  it("leaves Escape and Tab to a dialog opened from inside the drawer", () => {
+    const onClose = vi.fn();
+    const onModalClose = vi.fn();
+    function NestedQuestion() {
+      const [open, setOpen] = useState(false);
+      return open ? (
+        <Modal
+          title="放弃未保存的更改？"
+          onClose={() => {
+            setOpen(false);
+            onModalClose();
+          }}
+        >
+          <p>
+            <button type="button">取消</button>
+            <button type="button" className="danger">放弃更改</button>
+          </p>
+        </Modal>
+      ) : (
+        <button type="button" onClick={() => setOpen(true)}>打开问题</button>
+      );
+    }
+    render(
+      makeDrawer({
+        activeTab: "files",
+        onClose,
+        children: <NestedQuestion />
+      })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "打开问题" }));
+    const modal = screen.getByRole("dialog", { name: "放弃未保存的更改？" });
+    expect(within(modal).getByRole("button", { name: "取消" })).toHaveFocus();
+    runKey(document, "Escape");
+    // The discard question cancels; the drawer stays open with its draft.
+    expect(onModalClose).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("closes on the close button, Escape and the backdrop", () => {
     const onClose = vi.fn();
     render(makeDrawer({ activeTab: "files", onClose }));

@@ -279,6 +279,12 @@
   background: #fff;
 }
 
+/* Files stays mounted (hidden) while another tab is active so its draft survives; the page's own
+   display rule would otherwise beat the hidden attribute. */
+.d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-body > .files-page[hidden] {
+  display: none !important;
+}
+
 /* Files and Runs own their internal workarea scroll (records.css), and Terminal has its own dark
    scroll surface in d.css; every other body (Screen or a caller's custom node) can scroll here. */
 .d-sheet-backdrop.d-local-tools-backdrop[data-lf-local-tools="true"] .d-local-tools-body:not([data-lf-local-tools-body="terminal"]):not([data-lf-local-tools-body="files"]):not([data-lf-local-tools-body="runs"]) {

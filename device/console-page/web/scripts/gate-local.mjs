@@ -2025,8 +2025,45 @@ async function runHomeLeg(browser, html, evidenceDir) {
     assertEqual(await page.locator('[data-lf-local-tools-body="files"] [role="alert"]').count(), 0, 'local tools Files tab has no listing error');
     await settle(page);
     await shot(page, evidenceDir, 'home-local-tools-files.png');
+    // Draft protection: an unsaved edit must survive a tab switch and a drawer close, or the
+    // operator must explicitly confirm the discard. Escape on the question cancels the question,
+    // never the whole drawer.
+    const discardDialog = page.getByRole('dialog', { name: '放弃未保存的更改？' });
+    await page.locator('[data-lf-local-tools-body="files"] button', { hasText: 'notes.txt' }).first().click();
+    await waitFor(async () => (await page.locator('#files-editor').count()) === 1, { label: 'files editor open' });
+    await page.fill('#files-editor', 'meeting notes\nedited draft');
+    await waitFor(async () => (await page.locator('[data-lf-local-tools-body="files"]').innerText()).includes('有未保存的更改'), { label: 'files dirty marker' });
+    await page.click('[data-lf-local-tools-tab="terminal"]');
+    await waitFor(async () => (await discardDialog.count()) === 1, { label: 'discard question on tab switch' });
+    assertEqual(await page.locator('[data-lf-local-tools]').count(), 1, 'drawer stays while the discard question is open');
+    assertEqual(await page.locator('[data-lf-local-tools-body="files"]').count(), 1, 'Files stays active while the question is open');
+    assertEqual(await page.evaluate(() => document.activeElement?.textContent?.trim() ?? ''), '取消', 'discard question focuses Cancel');
+    await page.keyboard.press('Escape');
+    await waitFor(async () => (await discardDialog.count()) === 0, { label: 'Escape cancels the discard question' });
+    assertEqual(await page.locator('[data-lf-local-tools]').count(), 1, 'Escape on the question does not close the drawer');
+    assertEqual(await page.inputValue('#files-editor'), 'meeting notes\nedited draft', 'draft survives cancelling the question');
+    // Cancel keeps the draft; confirming the discard switches tabs and closes the draft.
+    await page.click('[data-lf-local-tools-tab="terminal"]');
+    await waitFor(async () => (await discardDialog.count()) === 1, { label: 'discard question again' });
+    await discardDialog.getByRole('button', { name: '取消' }).click();
+    await waitFor(async () => (await discardDialog.count()) === 0, { label: 'cancel closes the discard question' });
+    assertEqual(await page.locator('[data-lf-local-tools-body="files"]').count(), 1, 'cancel keeps the Files tab');
+    await page.click('[data-lf-local-tools-tab="terminal"]');
+    await waitFor(async () => (await discardDialog.count()) === 1, { label: 'discard question third time' });
+    await discardDialog.getByRole('button', { name: '放弃更改' }).click();
+    await waitFor(async () => (await page.locator('[data-lf-local-tools-body="terminal"]').count()) === 1, { label: 'confirming discard switches to terminal' });
+    await page.click('[data-lf-local-tools-tab="files"]');
+    await waitFor(async () => (await page.locator('[data-lf-local-tools-body="files"]').innerText()).includes('notes.txt'), { label: 'Files returns after discard' });
+    assertEqual(await page.locator('#files-editor').count(), 0, 'confirming discard closed the draft editor');
+    // Dirty again and close the drawer: the X asks the same question and the draft survives Cancel.
+    await page.locator('[data-lf-local-tools-body="files"] button', { hasText: 'notes.txt' }).first().click();
+    await waitFor(async () => (await page.locator('#files-editor').count()) === 1, { label: 'files editor reopened' });
+    await page.fill('#files-editor', 'meeting notes\nsecond draft');
     await page.click('[data-lf-local-tools-close]');
-    await waitFor(async () => (await page.locator('[data-lf-local-tools]').count()) === 0, { label: 'local tools drawer closed' });
+    await waitFor(async () => (await discardDialog.count()) === 1, { label: 'discard question on drawer close' });
+    assertEqual(await page.locator('[data-lf-local-tools]').count(), 1, 'drawer stays while the close question is open');
+    await discardDialog.getByRole('button', { name: '放弃更改' }).click();
+    await waitFor(async () => (await page.locator('[data-lf-local-tools]').count()) === 0, { label: 'drawer closes after confirming discard' });
     assertEqual(await page.locator('[data-lf-thread]').count(), 1, 'thread visible after closing local tools');
     // Esc closes the drawer too, and never pauses.
     await page.click('[data-lf-home-tools]');
@@ -2661,7 +2698,7 @@ async function runUpdateLeg(browser, html, evidenceDir) {
       await settle(page);
       await shot(page, evidenceDir, 'settings-update-rollback-confirm.png');
       await page.click('[data-lf-update-rollback-confirm]');
-      assertEqual(await button.isDisabled(), true, 'rollback disabled while handing off');
+      await waitFor(async () => await button.isDisabled(), { label: 'rollback disabled while handing off', timeoutMs: 3000 });
       // The dropped response is treated as "switching", never as a failed rollback; the page re-checks.
       await waitFor(async () => (await page.locator('[data-lf-update-current]').innerText()) === '2.2.7', { label: 're-checked new version', timeoutMs: 15000 });
       await waitFor(async () => (await page.locator('[data-lf-update-message]').getAttribute('data-lf-update-message')) === 'done', { label: 'rollback done message', timeoutMs: 15000 });

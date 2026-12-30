@@ -114,7 +114,10 @@ function parseListing(raw: string): Listing {
  */
 export function FilesPage({
   grant,
-  deviceOnline
+  deviceOnline,
+  hidden = false,
+  onDirtyChange,
+  leaveRequest
 }: {
   grant: Grant;
   /**
@@ -122,6 +125,16 @@ export function FilesPage({
    * "no opinion" and is treated as online; only `false` is a fact.
    */
   deviceOnline?: boolean;
+  /** Kept mounted but out of sight while another local-tools tab is active (draft protection). */
+  hidden?: boolean;
+  /** Reports whether an unsaved editor draft exists, so the drawer can guard closes/tab switches. */
+  onDirtyChange?: (dirty: boolean) => void;
+  /**
+   * An outside leave request (drawer close / tab switch): when a draft is dirty this opens the same
+   * "Discard unsaved changes?" question; confirming runs `commit`. A new object identity is a new
+   * request (the caller mints a fresh token each time).
+   */
+  leaveRequest?: { token: number; commit: () => void } | null;
 }) {
   const t = useTr();
   const offline = deviceOnline === false;
@@ -574,6 +587,29 @@ export function FilesPage({
   const dirty = open !== null && open.mode === "text" && open.text !== open.saved;
   const busy = opening !== null || saving;
 
+  // The drawer owns close/tab-switch, so it needs to know about the draft without lifting the
+  // editor state. A hidden page still reports its draft.
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    return () => {
+      if (dirty) onDirtyChange?.(false);
+    };
+  }, [dirty, onDirtyChange]);
+
+  // An outside leave request runs through the same discard question as the in-page actions. A
+  // clean page leaves immediately; a dirty one waits for the operator's answer.
+  useEffect(() => {
+    if (leaveRequest === undefined || leaveRequest === null) return;
+    if (dirty) {
+      afterDiscard.current = leaveRequest.commit;
+      setClosing(true);
+    } else {
+      leaveRequest.commit();
+    }
+    // Only a new request object re-runs this; cancelling a request does not re-trigger it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leaveRequest]);
+
   // Closing, changing roots and opening another file all replace the same draft.
   const requestReplace = (next: () => void) => {
     if (dirty) {
@@ -600,7 +636,7 @@ export function FilesPage({
   const shown = needle === "" ? entries : entries.filter((entry) => entry.name.toLowerCase().includes(needle));
 
   return (
-    <div className="files-page records-workspace">
+    <div className="files-page records-workspace" hidden={hidden || undefined} data-lf-files-hidden={hidden ? "true" : undefined}>
       <PageHeading
         level={2}
         title={t("文件", "Files")}
