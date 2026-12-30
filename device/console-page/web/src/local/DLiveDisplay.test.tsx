@@ -130,7 +130,7 @@ describe("DLiveDisplay card", () => {
     expect(buttons).toHaveLength(1);
     expect(buttons[0]!.getAttribute("data-lf-live-expand")).toBe("true");
     expect(card.textContent).toContain("只读查看，不会打断 AI");
-    expect(card.textContent).toContain("停止 AI：桌面托盘 Stop AI Work");
+    expect(card.textContent).toContain("停止 AI：右键点击屏幕右下角任务栏的 Summrise 图标，选择 Stop AI Work");
     expect(card.textContent).toContain("实时");
   });
 
@@ -417,6 +417,8 @@ describe("DLiveDisplay expanded view", () => {
     expect(container.querySelector('[data-lf-live-display="true"]')!.getAttribute("data-lf-live-badge")).toBe("live");
     expect(container.textContent).toContain("Live view");
     expect(container.textContent).toContain("Read-only; it never interrupts the AI.");
-    expect(container.textContent).toContain("Stop AI: desktop tray Stop AI Work");
+    expect(container.textContent).toContain(
+      "Stop AI: right-click the Summrise icon in the taskbar at the lower right of the screen and choose Stop AI Work"
+    );
   });
 });

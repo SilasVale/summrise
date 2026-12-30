@@ -486,7 +486,8 @@ describe("DGroupMachines", () => {
     // Read-only banner.
     const readonly = q("[data-lf-group-readonly]");
     expect(readonly.textContent).toContain("群组页面只读");
-    expect(readonly.textContent).toContain("桌面托盘");
+    expect(readonly.textContent).toContain("屏幕右下角任务栏的 Summrise 图标");
+    expect(readonly.textContent).toContain("Stop AI Work 或 Resume AI Work");
     expect(readonly.textContent).not.toContain("scripts/operator-stop");
     expect(readonly.getAttribute("data-lf-group-readonly-banner")).toBe("true");
 

@@ -39,6 +39,7 @@ import type {
 import { copyText, formatMoment } from "./LocalGroupShared";
 import { D_ROLE, D_SYNC, dFailureText } from "./dGroupCopy";
 import { useLocale, useTr } from "./locale";
+import { trayStopOrResume } from "./trayCopy";
 import {
   GROUP_ACTIVITY_AUDIT_LIMIT,
   GROUP_AUDIT_LIMIT,
@@ -2091,8 +2092,8 @@ function MachinesBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
         </span>
         <span>
           {tr(
-            "群组页面只读；这里不能暂停、审批或结束远程任务。要停止或恢复 AI，请到任务所在电脑的桌面托盘操作。打开其他电脑会切换顶栏当前电脑，用于查看它的任务。",
-            "Group pages are read-only: pause, approval and ending a task happen on the computer running the task. Opening another computer switches the topbar's current computer so you can view its tasks."
+            `群组页面只读；这里不能暂停、审批或结束远程任务。要停止或恢复 AI，请在任务所在电脑上${trayStopOrResume(tr)}。打开其他电脑会切换顶栏当前电脑，用于查看它的任务。`,
+            `Group pages are read-only: pause, approval and ending a task happen on the computer running the task. To stop or resume the AI on that computer, ${trayStopOrResume(tr)}. Opening another computer switches the topbar's current computer so you can view its tasks.`
           )}
         </span>
       </div>
@@ -2407,8 +2408,8 @@ function ExplainerCard(): JSX.Element {
           </dt>
           <dd>
             {tr(
-              "这里不能暂停或结束任务；请到任务所在电脑的桌面托盘操作。",
-              "Tasks cannot be paused, taken over or confirmed here; use the desktop tray on the computer running the task."
+              `这里不能暂停或结束任务；请在任务所在电脑上${trayStopOrResume(tr)}。`,
+              `Tasks cannot be paused, taken over or confirmed here; on the computer running the task, ${trayStopOrResume(tr)}.`
             )}
           </dd>
         </div>

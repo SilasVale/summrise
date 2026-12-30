@@ -83,6 +83,7 @@ import { DGroupActivity, DGroupMachines, DGroupOverview } from "./DGroupPages";
 import { D_ROLE, dBannerText } from "./dGroupCopy";
 import { aiErrorSentence, aiFailureDetail, useAiCopy } from "./localAiCopy";
 import { useLocale, useTr } from "./locale";
+import { trayStopOrResume } from "./trayCopy";
 import {
   aiDefaultWindow,
   aiCurrentCallView,
@@ -1859,12 +1860,12 @@ export function LocalApp({
   const groupDesc =
     groupMemberCount !== null
       ? tr(
-          `${groupMemberCount} 台电脑在同一个群组里。这里只读查看；要停止或恢复 AI，请到任务所在电脑的桌面托盘操作。`,
-          `${groupMemberCount} computer${groupMemberCount === 1 ? " is" : "s are"} in this group. This page is read-only; to stop or resume the AI, use the desktop tray on the computer running the task.`
+          `${groupMemberCount} 台电脑在同一个群组里。这里只读查看；要停止或恢复 AI，请在任务所在电脑上${trayStopOrResume(tr)}。`,
+          `${groupMemberCount} computer${groupMemberCount === 1 ? " is" : "s are"} in this group. This page is read-only; to stop or resume the AI on the computer running the task, ${trayStopOrResume(tr)}.`
         )
       : tr(
-          "群组页面只读；要停止或恢复 AI，请到任务所在电脑的桌面托盘操作。",
-          "Group pages are read-only; to stop or resume the AI, use the desktop tray on the computer running the task."
+          `群组页面只读；要停止或恢复 AI，请在任务所在电脑上${trayStopOrResume(tr)}。`,
+          `Group pages are read-only; to stop or resume the AI on the computer running the task, ${trayStopOrResume(tr)}.`
         );
   const remoteNotice = selected.remote ? (
     <section className="dinv-card" data-lf-machine-remote-notice="true" aria-labelledby="ds-remote-title">
@@ -1873,8 +1874,8 @@ export function LocalApp({
           <h2 id="ds-remote-title">{tr("这是群组里的远端机器", "This is a remote group machine")}</h2>
           <p className="dinv-sub">
             {tr(
-              `「${selected.name}」上的 AI 任务只能只读查看；要停止或恢复 AI，请用那台电脑的桌面托盘 Stop/Resume AI Work。本页没有暂停或结束入口。`,
-              `AI tasks on “${selected.name}” are read-only here; to stop or resume AI use that computer's desktop tray Stop/Resume AI Work. This page has no pause or end control.`
+              `「${selected.name}」上的 AI 任务只能只读查看；要停止或恢复 AI，请在那台电脑上${trayStopOrResume(tr)}。本页没有暂停或结束入口。`,
+              `AI tasks on “${selected.name}” are read-only here; to stop or resume the AI on that computer, ${trayStopOrResume(tr)}. This page has no pause or end control.`
             )}
           </p>
         </div>
@@ -2281,8 +2282,8 @@ export function LocalApp({
           <p className="dh-eyebrow">{tr("旧版桌面视图（调试）", "Legacy desktop view (debug)")}</p>
           <span className="dh-overlay-note">
             {tr(
-              "旧版多窗口只读观察视图；没有暂停、审批、接手或结束控件。停止或恢复 AI 请用桌面托盘 Stop/Resume AI Work。",
-              "The old multi-window read-only observation view; no pause, approval, takeover or end controls. Stop or resume AI from the desktop tray with Stop/Resume AI Work."
+              `旧版多窗口只读观察视图；没有暂停、审批、接手或结束控件。停止或恢复 AI：${trayStopOrResume(tr)}。`,
+              `The old multi-window read-only observation view; no pause, approval, takeover or end controls. To stop or resume the AI: ${trayStopOrResume(tr)}.`
             )}
           </span>
         </div>

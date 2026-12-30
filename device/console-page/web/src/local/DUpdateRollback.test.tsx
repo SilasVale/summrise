@@ -337,7 +337,7 @@ describe("更新", () => {
     fireEvent.click(document.querySelector("[data-lf-update-restart-confirm]")!);
     await waitFor(() =>
       expect(document.querySelector("[data-lf-update-restart-error]")?.textContent).toContain(
-        "没有确认到重启：本机服务可能正在重启。请稍等片刻，查看桌面托盘或应用窗口，恢复后刷新本页。"
+        "没有确认到重启：本机服务可能正在重启。请稍等片刻，查看任务栏右下角的 Summrise 图标或应用窗口，恢复后刷新本页。"
       )
     );
     expect(document.querySelector("[data-lf-update-restart-error]")?.textContent).not.toContain("connection dropped");
@@ -348,7 +348,7 @@ describe("更新", () => {
     fireEvent.click(document.querySelector("[data-lf-update-restart-confirm]")!);
     await waitFor(() =>
       expect(document.querySelector("[data-lf-update-restart-error]")?.textContent).toContain(
-        "重启请求已发送，但本机没有确认重启。请查看桌面托盘或应用窗口；应用恢复后刷新本页。"
+        "重启请求已发送，但本机没有确认重启。请查看任务栏右下角的 Summrise 图标或应用窗口；应用恢复后刷新本页。"
       )
     );
     expect(document.querySelector("[data-lf-update-restart-error]")?.textContent).not.toContain("restarting");

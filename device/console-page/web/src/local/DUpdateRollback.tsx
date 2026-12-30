@@ -10,6 +10,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTr } from "./locale";
+import { trayStop } from "./trayCopy";
 import type { FetchLike } from "../localApi";
 import { requestUpdateCheck } from "./machineAdminApi";
 
@@ -535,8 +536,8 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
       if (restarting !== true) {
         setRestartError({
           text: tr(
-            "重启请求已发送，但本机没有确认重启。请查看桌面托盘或应用窗口；应用恢复后刷新本页。",
-            "Restart was requested, but this computer did not confirm it. Check the desktop tray or the app window; refresh this page once the app is back."
+            "重启请求已发送，但本机没有确认重启。请查看任务栏右下角的 Summrise 图标或应用窗口；应用恢复后刷新本页。",
+            "Restart was requested, but this computer did not confirm it. Check the Summrise icon in the taskbar at the lower right or the app window; refresh this page once the app is back."
           ),
           detail: `restart response: ${text.trim() === "" ? "(empty)" : text.trim()}`
         });
@@ -551,8 +552,8 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
         cause instanceof Error && cause.message.trim() !== "" ? cause.message.trim() : tr("机器没有说明原因。", "The machine gave no reason.");
       setRestartError({
         text: tr(
-          "没有确认到重启：本机服务可能正在重启。请稍等片刻，查看桌面托盘或应用窗口，恢复后刷新本页。",
-          "Restart not confirmed: the local service may be restarting. Wait a moment, check the desktop tray or the app window, and refresh this page once it is back."
+          "没有确认到重启：本机服务可能正在重启。请稍等片刻，查看任务栏右下角的 Summrise 图标或应用窗口，恢复后刷新本页。",
+          "Restart not confirmed: the local service may be restarting. Wait a moment, check the Summrise icon in the taskbar at the lower right or the app window, and refresh this page once it is back."
         ),
         detail
       });
@@ -729,8 +730,8 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
           )}
           <p className="dinv-note" data-lf-update-record="true">
             {tr(
-              "恢复只切换程序版本；任务记录、令牌、群组数据和工作区都保留。如果有 AI 任务正在运行，请先在桌面托盘用 Stop AI Work 停止。",
-              "Restore only switches the program version; task records, tokens, group data and the workspace are kept. If AI work is running, stop it first from the desktop tray with Stop AI Work."
+              `恢复只切换程序版本；任务记录、令牌、群组数据和工作区都保留。如果有 AI 任务正在运行，请先停止 AI：${trayStop(tr)}。`,
+              `Restore only switches the program version; task records, tokens, group data and the workspace are kept. If AI work is running, stop it first: ${trayStop(tr)}.`
             )}
           </p>
         </section>

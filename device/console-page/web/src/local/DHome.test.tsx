@@ -327,7 +327,9 @@ describe("DHome: noise reduction copy and threads", () => {
     expect(container.querySelector(".dh-foot-note")).toBeNull();
     expect((container.querySelector(".dh-tasks-foot")?.textContent ?? "")).toBe("点一条任务回看记录。");
     const note = container.querySelector("[data-lf-readonly-note]")?.textContent ?? "";
-    for (const needle of ["只读查看", "DSH", "Stop AI Work"]) expect(note).toContain(needle);
+    expect(note).toBe("只读记录；任务已结束。");
+    expect(note).not.toContain("DSH");
+    expect(note).not.toContain("Stop AI Work");
     expect(container.querySelector('[data-lf-thread-entry="tr-begin"]')).toBeNull();
     expect(container.querySelector('[data-lf-thread-entry="tr-handback"]')).toBeTruthy();
     expect(container.querySelector('[data-lf-thread-entry="tr-run"] [data-lf-thread-args]')).toBeNull();
@@ -387,7 +389,8 @@ describe("DHome: truthful states for a zero-knowledge operator", () => {
     renderHome({ tasks: [], selected: null, remote: true, connectedClients: 0 });
     const text = document.body.textContent ?? "";
     expect(text).toContain("这台电脑上没有 AI 任务");
-    expect(text).toContain("那台电脑的桌面托盘");
+    expect(text).toContain("那台电脑上右键点击屏幕右下角任务栏的 Summrise 图标");
+    expect(text).toContain("Stop AI Work 或 Resume AI Work");
     expect(text).not.toContain("连接 AI");
     expect(document.querySelector("[data-lf-home-connect]")).toBeNull();
     expect(document.querySelector("[data-lf-home-tools]")).toBeNull();
@@ -507,8 +510,9 @@ describe("DHome: truthful states for a zero-knowledge operator", () => {
     const remotePaused = task({ id: "task-remote", state: "running", endedAtMs: null, paused: true });
     renderHome({ tasks: [remotePaused], selected: remotePaused, remote: true });
     const banner = document.querySelector("[data-lf-home-paused]");
-    expect(banner?.textContent ?? "").toContain("那台电脑的桌面托盘");
-    expect(banner?.textContent ?? "").not.toContain("恢复：桌面托盘 Resume AI Work");
+    expect(banner?.textContent ?? "").toContain("那台电脑上右键点击屏幕右下角任务栏的 Summrise 图标");
+    expect(banner?.textContent ?? "").toContain("Resume AI Work");
+    expect(banner?.textContent ?? "").not.toContain("恢复 AI：");
   });
 });
 

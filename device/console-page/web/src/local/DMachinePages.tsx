@@ -49,6 +49,7 @@ import {
   type GroupStatusRead
 } from "../localApi";
 import { useLocale, useTr } from "./locale";
+import { trayStop } from "./trayCopy";
 import {
   deriveUpdateStatus,
   effectiveVersion,
@@ -763,8 +764,8 @@ function ToolsCatalogueCard({ catalogue }: { catalogue: ReturnType<typeof useToo
 
       <p className="d-machine-footnote" data-lf-tools-footnote="true">
         {tr(
-          "标签只表示动作类别（只读 / 修改 / 未标注），不是审批要求。此版本默认策略不要求逐次确认：AI 会直接执行这些工具；页面没有逐次确认入口，需要确认的调用会直接失败。要停止 AI，请用桌面托盘 Stop AI Work；要断开一条 AI 连接，请到「AI 接入」。core 38 个默认下发，full 另加 19 个管理工具。",
-          "Tags describe the action class only (read-only / modifies / unlabeled); they are not approval requirements. The default policy in this version asks for nothing per call: the AI runs these tools directly, and this page has no approval surface, so a call that requires confirmation fails instead. To stop the AI use the desktop tray Stop AI Work; to disconnect an AI client open AI access. Core ships 38 by default and full adds 19 management tools."
+          `标签只表示动作类别（只读 / 修改 / 未标注），不是审批要求。此版本默认策略不要求逐次确认：AI 会直接执行这些工具；页面没有逐次确认入口，需要确认的调用会直接失败。要停止 AI：${trayStop(tr)}；要断开一条 AI 连接，请到「AI 接入」。core 38 个默认下发，full 另加 19 个管理工具。`,
+          `Tags describe the action class only (read-only / modifies / unlabeled); they are not approval requirements. The default policy in this version asks for nothing per call: the AI runs these tools directly, and this page has no approval surface, so a call that requires confirmation fails instead. To stop the AI: ${trayStop(tr)}; to disconnect an AI client open AI access. Core ships 38 by default and full adds 19 management tools.`
         )}
       </p>
     </section>

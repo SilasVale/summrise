@@ -45,6 +45,7 @@ import { isAnchorPubkey, parseInviteInput } from "./localGroupModel";
 import { copyText, formatMoment } from "./LocalGroupShared";
 import type { PanelView } from "./LocalGroup";
 import { tr, useTr } from "./locale";
+import { trayStopOrResume } from "./trayCopy";
 import {
   D_ROLE,
   dAnchorLine,
@@ -1022,8 +1023,8 @@ export function DGroupPanel(props: DGroupPanelProps) {
     <>
       <p className="d-muted">
         {tr(
-          "粘贴管理员发来的邀请链接或一次性邀请码。加入后这台电脑仍保留自己的数据；群组里其他电脑上的 AI 任务只能只读查看。要停止或恢复 AI，请到任务所在电脑的桌面托盘操作。",
-          "Paste the invite link or one-time invite code from an admin. After joining, this computer keeps its own data; AI tasks on other computers in the group are read-only here. To stop or resume AI, use the desktop tray on the computer running the task."
+          `粘贴管理员发来的邀请链接或一次性邀请码。加入后这台电脑仍保留自己的数据；群组里其他电脑上的 AI 任务只能只读查看。要停止或恢复 AI，请在任务所在电脑上${trayStopOrResume(tr)}。`,
+          `Paste the invite link or one-time invite code from an admin. After joining, this computer keeps its own data; AI tasks on other computers in the group are read-only here. To stop or resume the AI on the computer running the task, ${trayStopOrResume(tr)}.`
         )}
       </p>
       <form

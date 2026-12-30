@@ -2252,7 +2252,7 @@ export function TerminalWorkspace({
         setStatus({
           text:
             sessions.length === 0
-              ? tr("这台电脑上没有打开的会话。", "No open session on this machine.")
+              ? tr("这台电脑上没有打开的终端。", "No terminal is open on this machine.")
               : tr(
                   `这台电脑上有 ${sessions.length} 个会话。`,
                   `${sessions.length} session${sessions.length === 1 ? "" : "s"} on this machine.`
@@ -2674,7 +2674,7 @@ export function TerminalWorkspace({
         <div className="terminal-start">
           <section className="terminal-sessions" aria-labelledby="terminal-sessions-heading">
             <div className="terminal-section-head">
-              <h3 id="terminal-sessions-heading">{t("这台电脑上的终端会话", "Sessions on this machine")}</h3>
+              <h3 id="terminal-sessions-heading">{t("这台电脑上的终端", "Terminals on this machine")}</h3>
               {/* **THE EMPTY PAGE HAS ONE EMPTY STATE AND ONE ACTION.** The duplicate card above
                   said "No session is open" 108 px before this list said it again; the action now
                   sits with the sentence that names it. */}
@@ -2686,14 +2686,14 @@ export function TerminalWorkspace({
                   title={
                     offline
                       ? t(
-                          "机器离线；重新连接后即可新建会话",
-                          "The machine is offline; a session can start when it reconnects"
+                          "机器离线；重新连接后即可新建终端",
+                          "The machine is offline; a terminal can start when it reconnects"
                         )
                       : undefined
                   }
                   onClick={() => void startDefaultSession()}
                 >
-                  {starting ? t("正在打开…", "Opening…") : t("新建会话", "New session")}
+                  {starting ? t("正在打开…", "Opening…") : t("新建终端", "New terminal")}
                 </button>
                 {/* The dialog is for the connections that need a form; the shell above is not one. */}
                 <button
@@ -2706,7 +2706,7 @@ export function TerminalWorkspace({
                   )}
                   onClick={() => openDialog({}, null)}
                 >
-                  {t("连接…", "Connect…")}
+                  {t("连接 SSH / 串口…", "Connect SSH / serial…")}
                 </button>
                 <button
                   type="button"
@@ -2732,15 +2732,15 @@ export function TerminalWorkspace({
               <SessionPicker entries={available} onAttach={attachTo} tokenNames={tokenNames} />
             ) : listing ? (
               <p className="hint">
-                {t("正在读取这台电脑上的会话…", "Reading this machine's sessions…")}
+                {t("正在读取这台电脑上的终端…", "Reading this machine's terminals…")}
               </p>
             ) : offline ? (
               // The sentence above the work already says the machine is down; this one must not
               // promise an action the page has just disabled.
               <p className="hint">
                 {t(
-                  "这台电脑上没有打开的会话。机器重新连接后即可启动 shell。",
-                  "No session is open on this machine. A shell can start when the machine reconnects."
+                  "这台电脑上没有打开的终端。机器重新连接后即可新建终端。",
+                  "No terminal is open on this machine. A terminal can start again when the machine reconnects."
                 )}
               </p>
             ) : (
@@ -2750,23 +2750,23 @@ export function TerminalWorkspace({
               // kept as PARTIAL).
               <p className="hint">
                 {t(
-                  "这台电脑上没有打开的会话。",
-                  "No session is open on this machine."
+                  "这台电脑上没有打开的终端。",
+                  "No terminal is open on this machine."
                 )}{" "}
-                <strong>{t("新建会话", "New session")}</strong>
-                {t("会打开一个 shell；启动后会出现在这里。", "opens a shell; it appears here once it is running.")}
+                <strong>{t("新建终端", "New terminal")}</strong>
+                {t("会在这台电脑上打开一个命令行窗口；启动后会出现在这里。", "opens a command window on this machine; it appears here once it is running.")}
               </p>
             )}
           </section>
 
           <details className="terminal-presets">
             <summary>
-              {t("保存的连接", "Saved connections")}
+              {t("保存的连接（SSH / 串口）", "Saved connections (SSH / serial)")}
               {presets.length > 0 ? ` (${presets.length})` : ""}
             </summary>
             <div className="terminal-section-head">
               <span className="hint">
-                {t("你保存的主机、端口和 serial 线路。", "The hosts, ports and serial lines you saved.")}
+                {t("你保存的主机、端口和串口线路。", "The hosts, ports and serial lines you saved.")}
               </span>
               <button type="button" className="mini" onClick={() => setPresetDialog(true)}>
                 {t("保存连接", "Save a preset")}
@@ -2785,7 +2785,7 @@ export function TerminalWorkspace({
                         ? `${saved.port_path ?? "?"} ${saved.baud ?? ""}`
                         : saved.kind === "ssh"
                           ? `${saved.user ?? "?"}@${saved.host ?? "?"}:${saved.port ?? 22}`
-                          : t("本机 shell", "local shell")}
+                          : t("本机命令行", "local command line")}
                     </span>
                     <button type="button" className="mini" onClick={() => openPreset(saved)}>
                       {t("打开", "Open")}
@@ -2939,7 +2939,7 @@ export function TerminalWorkspace({
                         openDialog({}, null);
                       }}
                     >
-                      {t("连接…", "Connect…")}
+                      {t("连接 SSH / 串口…", "Connect SSH / serial…")}
                     </button>
                     <button
                       type="button"
@@ -3002,14 +3002,14 @@ export function TerminalWorkspace({
               title={
                 offline
                   ? t(
-                      "机器离线；重新连接后即可新建会话",
-                      "The machine is offline; a session can start when it reconnects"
+                      "机器离线；重新连接后即可新建终端",
+                      "The machine is offline; a terminal can start when it reconnects"
                     )
                   : undefined
               }
               onClick={() => void startDefaultSession()}
             >
-              {starting ? t("正在打开…", "Opening…") : t("新建会话", "New session")}
+              {starting ? t("正在打开…", "Opening…") : t("新建终端", "New terminal")}
             </button>
 
           </div>
@@ -3145,7 +3145,7 @@ export function TerminalWorkspace({
             value={connect.draft.kind}
             onChange={(event) => patchConnect({ kind: event.target.value as ConnectKind })}
           >
-            <option value="pty">{t("pty — 机器上的 shell", "pty — a shell on the machine")}</option>
+            <option value="pty">{t("pty — 这台电脑上的命令行", "pty — a command line on this machine")}</option>
             <option value="ssh">{t("ssh — 远程主机", "ssh — a remote host")}</option>
             <option value="serial">{t("serial — 机器上的端口", "serial — a port on the machine")}</option>
           </select>
@@ -3374,7 +3374,7 @@ export function TerminalWorkspace({
             value={preset.kind}
             onChange={(event) => setPreset({ ...preset, kind: event.target.value as ConnectKind })}
           >
-            <option value="pty">{t("pty — 机器上的 shell", "pty — a shell on the machine")}</option>
+            <option value="pty">{t("pty — 这台电脑上的命令行", "pty — a command line on this machine")}</option>
             <option value="ssh">{t("ssh — 远程主机", "ssh — a remote host")}</option>
             <option value="serial">{t("serial — 机器上的端口", "serial — a port on the machine")}</option>
           </select>
@@ -3494,13 +3494,13 @@ export function TerminalWorkspace({
 
       {visible && sessionsOpen && (
         <Modal
-          title={t("这台电脑上的终端会话", "Sessions on this machine")}
+          title={t("这台电脑上的终端", "Terminals on this machine")}
           onClose={() => setSessionsOpen(false)}
         >
           <p className="hint">
             {t(
-              "本页分离后，机器仍会保留会话。连接会话会把它显示在一个标签页中；shell 不会重启。",
-              "The machine keeps a session after this page detaches from it. Attaching shows it in a tab; the shell is not restarted."
+              "本页分离后，机器仍会保留这个终端。连接后它会显示在一个标签页中；终端里的程序不会重启。",
+              "The machine keeps this terminal after this page detaches from it. Attaching shows it in a tab; what is running in the terminal is not restarted."
             )}
           </p>
           {available.length === 0 ? (

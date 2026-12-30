@@ -31,6 +31,7 @@ import {
   type DMachineRow
 } from "./dGroupCopy";
 import { tr as trText, useLocale, useTr } from "./locale";
+import { trayStopOrResume } from "./trayCopy";
 
 export type DFleetCommonProps = {
   status: HostlessStatus | null;
@@ -523,8 +524,8 @@ export function DFleetActivity(props: DFleetCommonProps) {
         </header>
         <p className="d-muted d-activity-note" data-lf-activity-note="true">
           {tr(
-            "活动来自当前可达的机器，不保证是完整记录；仅本机历史留在本机。调用、任务与审计事件会出现在这里；本页没有暂停或审批入口，停止/恢复 AI 请用桌面托盘或 scripts/operator-stop。每台机器的最近使用时间不逐令牌记录。",
-            "Activity comes from currently reachable machines and is not guaranteed to be a complete record; only this machine's history stays local. Calls, approvals, pause/takeover and recovery actions all appear here. Each machine's last-used time is not recorded per token."
+            `活动来自当前可达的机器，不保证是完整记录；仅本机历史留在本机。调用、任务与审计事件会出现在这里；本页没有暂停或审批入口。停止或恢复 AI：${trayStopOrResume(tr)}。每台机器的最近使用时间不逐令牌记录。`,
+            `Activity comes from currently reachable machines and is not guaranteed to be a complete record; only this machine's history stays local. Calls, tasks and audit events appear here; this page has no pause or approval control. To stop or resume the AI: ${trayStopOrResume(tr)}. Each machine's last-used time is not recorded per token.`
           )}
         </p>
         {error !== null && (

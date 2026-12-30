@@ -346,12 +346,12 @@ export function DLocalToolsDrawer(props: DLocalToolsDrawerProps): JSX.Element {
               <span>
                 {handedOver
                   ? tr(
-                      "任务的终端窗口已接手为本机终端；这里提供文件、运行和屏幕。",
-                      "The task's Terminal window is now the local terminal; Files, Runs and Screen are available here."
+                      "任务的终端已经交给本机终端使用；这里提供文件、运行和屏幕。",
+                      "The task's terminal is now this computer's local terminal; Files, Runs and Screen are available here."
                     )
                   : tr(
-                      "任务继续运行，这里的操作不会加入任务舞台",
-                      "The task keeps running; actions here never join the task stage."
+                      "任务继续运行，不会被打断；这里的操作不会出现在任务记录里",
+                      "The task keeps running uninterrupted; actions here never appear in the task record."
                     )}
               </span>
             </p>
@@ -369,11 +369,11 @@ export function DLocalToolsDrawer(props: DLocalToolsDrawerProps): JSX.Element {
         <footer className="d-local-tools-foot" data-lf-local-tools-foot="true">
           <p className="d-local-tools-foot-note" data-lf-local-tools-foot-note="true">
             {tr(
-              "提示：文件、终端与运行都是本机工具；任务里的观测内容只属于该任务，不会写进这里的历史。",
-              "Note: Files, Terminal and Runs are local tools; a task's observed content belongs only to that task and never enters this history."
+              "提示：文件、终端与运行都是本机工具，不属于任务记录；任务里的内容也不会写进这里的历史。",
+              "Note: Files, Terminal and Runs are local tools outside the task record; a task's content never enters this history either."
             )}
           </p>
-          <p className="d-local-tools-foot-keys" data-lf-local-tools-foot-keys="true"><kbd>Esc</kbd>{" "}{tr("关闭 · 切换标签不会中断任务 · 交接后终端不可用", "to close · switching tabs never interrupts the task · Terminal is unavailable after handover")}</p>
+          <p className="d-local-tools-foot-keys" data-lf-local-tools-foot-keys="true"><kbd>Esc</kbd>{" "}{tr("关闭 · 切换标签不会中断任务", "to close · switching tabs never interrupts the task")}</p>
         </footer>
       </div>
     </div>

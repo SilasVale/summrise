@@ -181,7 +181,7 @@ describe("App physical Terminal boundary with colliding session ids", () => {
     respond = async (call) => call.device_id === A.id && call.request.params.name === "terminal.create" ? pending.promise : answer(call);
     render(<App />);
     await waitFor(() => expect(named("terminal.list").some((call) => call.device_id === A.id)).toBe(true));
-    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
     await waitFor(() => expect(named("terminal.create")).toHaveLength(1));
     await hash("#run/" + B.id + "/fixture-run");
     await hash("#device/terminal");

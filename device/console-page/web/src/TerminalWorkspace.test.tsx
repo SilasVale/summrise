@@ -212,7 +212,7 @@ afterAll(() => {
 
 /** Open a default pty from the panel head: one press, no confirmation dialog. */
 async function startPtyTab() {
-  fireEvent.click(screen.getByRole("button", { name: "New session" }));
+  fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
   // The xterm instance is created in an effect after the pty answers; every test that reads
   // `mockedXterm.instances[0]` right after this helper was racing that effect (one run in three).
   await waitFor(() => expect(mockedXterm.instances[0]).toBeDefined());
@@ -247,9 +247,9 @@ describe("TerminalWorkspace hidden overlay boundary", () => {
     const xterm = mockedXterm.instances[0];
     expect(workspace).not.toBeNull();
     expect(host).not.toBeNull();
-    // The connect form is the explicit entry now; New session opens the default shell.
+    // The connect form is the explicit entry now; New terminal opens the default shell.
     fireEvent.click(screen.getByLabelText("Session tools"));
-    fireEvent.click(screen.getByRole("button", { name: "Connect…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Connect SSH / serial…" }));
     const dialog = await screen.findByRole("dialog", { name: "New terminal session" });
     fireEvent.change(within(dialog).getByLabelText("Kind"), { target: { value: "ssh" } });
     fireEvent.change(within(dialog).getByLabelText("Host"), { target: { value: "db.internal" } });
@@ -286,7 +286,7 @@ describe("TerminalWorkspace hidden overlay boundary", () => {
     { label: "rename", action: "Rename tab", title: "Rename tab", field: "Tab name" },
     { label: "preset", action: "Save a preset", title: "Save a terminal preset", field: "Name" },
     { label: "close confirmation", action: "close", title: /^Close pty · /, field: null },
-    { label: "sessions", action: "Sessions", title: "Sessions on this machine", field: null }
+    { label: "sessions", action: "Sessions", title: "Terminals on this machine", field: null }
   ])("suspends the $label overlay while keeping its parent state", async ({ action, title, field }) => {
     const initialOverflow = document.body.style.overflow;
     const { container, rerender } = render(page(true));
@@ -402,14 +402,14 @@ describe("TerminalWorkspace tab names", () => {
     render(<TerminalWorkspace grant={GRANT} />);
     // The session toolbar belongs to a session; at the empty state the page offers the one action
     // that makes one, and no disabled controls pretending to be a toolbar.
-    expect(screen.getByRole("button", { name: "New session" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New terminal" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Rename tab" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Attach to a session" })).not.toBeInTheDocument();
   });
 
-  it("opens the default shell from New session without confirming its own default", async () => {
+  it("opens the default shell from New terminal without confirming its own default", async () => {
     render(<TerminalWorkspace grant={GRANT} />);
-    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
     // The dialog asked for a kind that was already pty and nothing else; it is not part of this path.
     expect(screen.queryByRole("dialog", { name: "New terminal session" })).not.toBeInTheDocument();
     await waitFor(() =>
@@ -431,7 +431,7 @@ describe("TerminalWorkspace tab names", () => {
       throw new Error(`the test did not expect a ${name} call`);
     });
     render(<TerminalWorkspace grant={GRANT} />);
-    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
     await waitFor(() =>
       expect(callToolMock).toHaveBeenCalledWith(GRANT, "terminal.create", {
         kind: "pty",
@@ -449,7 +449,7 @@ describe("TerminalWorkspace tab names", () => {
       throw new Error(`the test did not expect a ${name} call`);
     });
     render(<TerminalWorkspace grant={GRANT} />);
-    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
     const error = await screen.findByText(/no terminal shell is configured on this machine/);
     expect(error).toHaveTextContent(/SUMMRISE_TERMINAL_SHELL/);
     expect(error).toHaveClass("error");
@@ -468,8 +468,8 @@ describe("TerminalWorkspace tab names", () => {
     expect(banner).toHaveTextContent("This machine is offline.");
     expect(banner).toHaveTextContent(/last seen/i);
     // And the empty state must not promise the action the page has just disabled.
-    expect(await screen.findByText(/A shell can start when the machine reconnects/)).toBeInTheDocument();
-    expect(screen.queryByText(/New session opens a shell/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/A terminal can start again when the machine reconnects/)).toBeInTheDocument();
+    expect(screen.queryByText(/New terminal opens a command window/)).not.toBeInTheDocument();
     // A machine the fleet says is down is not asked: the call cannot reach it, and its failure used
     // to print a second sentence under the banner that already said it.
     expect(callToolMock.mock.calls.filter(([, name]) => name === "terminal.list")).toHaveLength(0);
@@ -477,7 +477,7 @@ describe("TerminalWorkspace tab names", () => {
 
   it("turns off the action an offline machine cannot satisfy, and says why", () => {
     render(<TerminalWorkspace grant={GRANT} deviceOnline={false} />);
-    const start = screen.getByRole("button", { name: "New session" });
+    const start = screen.getByRole("button", { name: "New terminal" });
     expect(start).toBeDisabled();
     expect(start.getAttribute("title")).toMatch(/reconnects/);
     // The list cannot be refreshed from a machine that is not there either.
@@ -487,7 +487,7 @@ describe("TerminalWorkspace tab names", () => {
   it("does not accuse a machine it knows nothing about", () => {
     const { container } = render(<TerminalWorkspace grant={GRANT} />);
     expect(container.querySelector(".offline-notice")).toBeNull();
-    expect(screen.getByRole("button", { name: "New session" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "New terminal" })).toBeEnabled();
   });
 
   it("does not repeat the destination name the Device tab already carries", () => {
@@ -575,7 +575,7 @@ describe("TerminalWorkspace tab names", () => {
 
     // The page's own work session is not an operator shell: it must not take the screen, draw an
     // Attach row, or show its id/goal in the empty-state Sessions list.
-    await screen.findByText(/No session is open on this machine/);
+    await screen.findByText(/No terminal is open on this machine/);
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Attach" })).not.toBeInTheDocument();
     expect(screen.queryByText("page-work-hidden")).not.toBeInTheDocument();
@@ -646,7 +646,7 @@ describe("TerminalWorkspace tab names", () => {
 
   it("reads the session list again when the tab becomes visible", async () => {
     render(<TerminalWorkspace grant={GRANT} />);
-    await screen.findByText(/No session is open on this machine/);
+    await screen.findByText(/No terminal is open on this machine/);
     const lists = () =>
       callToolMock.mock.calls.filter(([, name]) => name === "terminal.list").length;
     const before = lists();
@@ -733,7 +733,7 @@ describe("TerminalWorkspace tab names", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0);
       });
-      expect(screen.getByText(/No session is open on this machine/)).toBeInTheDocument();
+      expect(screen.getByText(/No terminal is open on this machine/)).toBeInTheDocument();
 
       listed = JSON.stringify([{ id: "late-1", kind: "pty" }]);
       await act(async () => {
@@ -914,7 +914,7 @@ describe("TerminalWorkspace tab names", () => {
 
   it("shows no tab label when no session is attached", async () => {
     render(<TerminalWorkspace grant={GRANT} />);
-    expect(await screen.findByText(/No session is open on this machine/)).toBeInTheDocument();
+    expect(await screen.findByText(/No terminal is open on this machine/)).toBeInTheDocument();
 
     // There is no session, so there is no kind or age to claim.
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
@@ -1904,7 +1904,7 @@ describe("TerminalWorkspace recovery", () => {
     });
 
     render(<TerminalWorkspace grant={GRANT} />);
-    fireEvent.click(await screen.findByText("Saved connections (1)"));
+    fireEvent.click(await screen.findByText("Saved connections (SSH / serial) (1)"));
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
 
     const refusal = await screen.findByText(
@@ -2012,7 +2012,7 @@ describe("TerminalWorkspace recovery", () => {
     // The second tab does not exist yet; the menu names the one the device still has.
     fireEvent.click(screen.getByLabelText("Session tools"));
     fireEvent.click(await screen.findByRole("button", { name: "Sessions (1)" }));
-    const dialog = await screen.findByRole("dialog", { name: "Sessions on this machine" });
+    const dialog = await screen.findByRole("dialog", { name: "Terminals on this machine" });
     expect(within(dialog).getByText("older")).toBeInTheDocument();
     // The list is about "which one is recent"; the age is what answers it, not a wall-clock stamp.
     expect(within(dialog).getByText(/opened 5m \d\ds ago/)).toBeInTheDocument();
@@ -2094,7 +2094,7 @@ describe("TerminalWorkspace session transaction", () => {
     });
 
     render(<TerminalWorkspace grant={GRANT} />);
-    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
 
     const shown = await screen.findByText(
       "Could not open the session. Check the connection details, then try again."
@@ -2620,20 +2620,20 @@ describe("TerminalWorkspace session card", () => {
     expect(card.querySelector(".session-card-input")).toBeNull();
   });
 
-  it("says no session once and offers the page's one New session action", async () => {
+  it("says no session once and offers the page's one New terminal action", async () => {
     render(<TerminalWorkspace grant={GRANT} deviceName="workshop" />);
 
     // The page used to print the empty state twice, 108 px apart: a card at the top and the session
     // list below it. The sentence that names the action is the one next to the list.
-    expect(await screen.findByText(/No session is open on this machine/)).toBeInTheDocument();
-    expect(screen.getAllByText(/No session is open/)).toHaveLength(1);
-    expect(screen.queryByText("No session is open on this machine.")).toBeNull();
+    expect(await screen.findByText(/No terminal is open on this machine/)).toBeInTheDocument();
+    expect(screen.getAllByText(/No terminal is open/)).toHaveLength(1);
+    expect(screen.queryByText("No terminal is open on this machine.")).toBeNull();
 
     // The one control that makes a session sits with that sentence, not in a second empty card.
-    const sessions = screen.getByRole("region", { name: "Sessions on this machine" });
-    const start = within(sessions).getAllByRole("button", { name: "New session" });
+    const sessions = screen.getByRole("region", { name: "Terminals on this machine" });
+    const start = within(sessions).getAllByRole("button", { name: "New terminal" });
     expect(start).toHaveLength(1);
-    expect(screen.getAllByRole("button", { name: "New session" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "New terminal" })).toHaveLength(1);
   });
 });
 
@@ -3105,7 +3105,7 @@ describe("TerminalWorkspace client-held sessions (O9)", () => {
     // It stays visible in the Sessions list with its holder in words, for a manual attach.
     fireEvent.click(screen.getByLabelText("Session tools"));
     fireEvent.click(await screen.findByRole("button", { name: "Sessions (1)" }));
-    const dialog = await screen.findByRole("dialog", { name: "Sessions on this machine" });
+    const dialog = await screen.findByRole("dialog", { name: "Terminals on this machine" });
     expect(within(dialog).getByText("mesh-new")).toBeInTheDocument();
     expect(
       within(dialog).getByText("owned by a paired machine; only its owner can use it")
@@ -3320,7 +3320,7 @@ describe("TerminalWorkspace client-held sessions (O9)", () => {
     });
     render(<TerminalWorkspace grant={GRANT} onGrantRefused={onGrantRefused} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "New session" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New terminal" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/no working transaction the page can use \(txn_required\)/);
     expect(alert).toHaveTextContent(/Another client may own it, or its transaction ended/);
@@ -3391,7 +3391,7 @@ describe("rev-delta session list", () => {
   async function sessionsDialog() {
     fireEvent.click(screen.getByLabelText("Session tools"));
     fireEvent.click(await screen.findByRole("button", { name: /^Sessions/ }));
-    return await screen.findByRole("dialog", { name: "Sessions on this machine" });
+    return await screen.findByRole("dialog", { name: "Terminals on this machine" });
   }
 
   it("sends sinceRev only after a rev is cached, then merges the delta into the list", async () => {
@@ -3470,13 +3470,13 @@ describe("TerminalWorkspace Chinese locale", () => {
     resetLocaleForTest("zh");
     render(<TerminalWorkspace grant={GRANT} />);
     expect(
-      await screen.findByRole("heading", { name: "这台电脑上的终端会话" })
+      await screen.findByRole("heading", { name: "这台电脑上的终端" })
     ).toBeInTheDocument();
-    expect(await screen.findByText(/这台电脑上没有打开的会话/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "新建会话" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "连接…" })).toBeInTheDocument();
+    expect(await screen.findByText(/这台电脑上没有打开的终端/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "新建终端" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "连接 SSH / 串口…" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "刷新" })).toBeInTheDocument();
-    expect(screen.getByText("保存的连接")).toBeInTheDocument();
+    expect(screen.getByText("保存的连接（SSH / 串口）")).toBeInTheDocument();
     expect(screen.getByText("还没有保存的连接。")).toBeInTheDocument();
     expect(screen.getByText("保存连接")).toBeInTheDocument();
   });
@@ -3484,7 +3484,7 @@ describe("TerminalWorkspace Chinese locale", () => {
   it("renders the Chinese connect dialog", async () => {
     resetLocaleForTest("zh");
     render(<TerminalWorkspace grant={GRANT} />);
-    fireEvent.click(await screen.findByRole("button", { name: "连接…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "连接 SSH / 串口…" }));
     const dialog = await screen.findByRole("dialog", { name: "新建终端会话" });
     expect(within(dialog).getByLabelText("类型")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "打开" })).toBeInTheDocument();

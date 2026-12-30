@@ -1715,7 +1715,7 @@ async function runLocalLeg(browser, html, evidenceDir) {
     for (const choice of ['仅使用本机', '创建群组', '加入群组']) assert(onboardingText.includes(choice), `onboarding choice ${choice}`);
     assert(onboardingText.includes('仅使用本机（推荐）'), 'onboarding recommends using this machine only');
     // First-run copy names only the tray stop action; the script path is not first-level copy.
-    assert(onboardingText.includes('桌面托盘') && onboardingText.includes('Stop AI Work'), 'onboarding names the tray stop action');
+    assert(onboardingText.includes('屏幕右下角任务栏的 Summrise 图标') && onboardingText.includes('Stop AI Work'), 'onboarding names the tray stop action and where it lives');
     assert(!onboardingText.includes('scripts/operator-stop'), 'onboarding hides the script stop path');
     assert(!/暂停、接管与确认只在任务所在机器的本机页面/.test(onboardingText), 'onboarding does not claim local-page pause/approval controls');
     await shot(page, evidenceDir, 'onboarding.png');
@@ -1905,7 +1905,7 @@ async function runHomeLeg(browser, html, evidenceDir) {
     const meta = await page.locator('[data-lf-thread-meta]').innerText();
     for (const needle of ['来源 本机 AI', '客户端 claude-code 1.0', '开始']) assert(meta.includes(needle), `thread meta ${needle}: ${meta}`);
     const ro = await page.locator('[data-lf-readonly-note]').innerText();
-    for (const needle of ['只读查看', 'DSH', 'Stop AI Work']) assert(ro.includes(needle), `read-only note ${needle}: ${ro}`);
+    for (const needle of ['只读查看', '你的 AI 应用', 'DSH', '屏幕右下角任务栏的 Summrise 图标', 'Stop AI Work']) assert(ro.includes(needle), `read-only note ${needle}: ${ro}`);
     assertEqual(await page.locator('.dh-foot-note').count(), 0, 'no footer read-only record note');
     assert(!(await page.locator('[data-lf-thread]').innerText()).includes('只读记录'), 'thread copy has no 只读记录 suffix');
     // 操作显示: the task-attached live card follows the running call and shows the real observe frame.
@@ -1917,7 +1917,7 @@ async function runHomeLeg(browser, html, evidenceDir) {
     const liveStep = await page.locator('[data-lf-live-step]').innerText();
     for (const needle of ['第 3 步 / 共 5 步', '验证结算流程（端到端）']) assert(liveStep.includes(needle), `live step ${needle}: ${liveStep}`);
     const liveCardText = await page.locator('[data-lf-live-display]').innerText();
-    for (const needle of ['操作显示', '只读查看，不会打断 AI', '桌面托盘 Stop AI Work']) assert(liveCardText.includes(needle), `live card ${needle}`);
+    for (const needle of ['操作显示', '只读查看，不会打断 AI', '屏幕右下角任务栏的 Summrise 图标，选择 Stop AI Work']) assert(liveCardText.includes(needle), `live card ${needle}`);
     assertEqual(await page.locator('[data-lf-live-display] [data-lf-live-expand]').count(), 1, 'live card expand button');
     assertEqual(await page.locator('[data-lf-live-display] button').count(), 1, 'the live card has exactly one view-only control (Expand)');
     assertEqual(await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status'), 'running', 'running status');
@@ -1991,7 +1991,7 @@ async function runHomeLeg(browser, html, evidenceDir) {
     await waitFor(async () => (await page.locator('[data-lf-home-status]').getAttribute('data-lf-home-status')) === 'paused', { label: 'paused status' });
     assertEqual(await page.locator('[data-lf-home-paused]').count(), 1, 'paused banner');
     const pausedText = await page.locator('[data-lf-home-paused]').innerText();
-    for (const needle of ['AI 已暂停', 'Resume AI Work', '桌面托盘', '已完成的结果保留']) assert(pausedText.includes(needle), `paused banner ${needle}: ${pausedText.replace(/\n/g, ' | ')}`);
+    for (const needle of ['AI 已暂停', 'Resume AI Work', '屏幕右下角任务栏的 Summrise 图标', '已完成的结果保留']) assert(pausedText.includes(needle), `paused banner ${needle}: ${pausedText.replace(/\n/g, ' | ')}`);
     assert((await page.locator('[data-lf-home-status]').innerText()).includes('AI 已暂停'), 'topbar paused text');
     await waitFor(async () => (await page.locator('[data-lf-live-display]').getAttribute('data-lf-live-badge')) === 'paused', { label: 'paused live badge' });
     assert((await page.locator('[data-lf-live-action]').innerText()).includes('AI 已暂停'), 'paused live action');
@@ -2028,19 +2028,19 @@ async function runHomeLeg(browser, html, evidenceDir) {
     for (const needle of ['本机工具', '终端', '文件', '运行', '屏幕']) assert(toolsText.includes(needle), `local tools ${needle}`);
     // The drawer's legacy Terminal page follows the page locale: Chinese chrome, English-free
     // first screen, and the button keeps its control padding (the old reset clipped "New session").
-    await waitFor(async () => (await page.locator('[data-lf-local-tools-body="terminal"]').innerText()).includes('这台电脑上的终端会话'), { label: 'local tools Chinese terminal panel' });
+    await waitFor(async () => (await page.locator('[data-lf-local-tools-body="terminal"]').innerText()).includes('这台电脑上的终端'), { label: 'local tools Chinese terminal panel' });
     // Saved connections fold: open it to read the presets empty state.
     await page.click('[data-lf-local-tools-body="terminal"] details.terminal-presets summary');
     await waitFor(async () => (await page.locator('[data-lf-local-tools-body="terminal"]').innerText()).includes('还没有保存的连接。'), { label: 'local tools Chinese saved connections' });
     const terminalText = await page.locator('[data-lf-local-tools-body="terminal"]').innerText();
-    for (const needle of ['新建会话', '连接…', '刷新', '保存的连接', '保存连接', '还没有保存的连接。']) {
+    for (const needle of ['新建终端', '连接 SSH / 串口…', '刷新', '保存的连接（SSH / 串口）', '保存连接', '还没有保存的连接。']) {
       assert(terminalText.includes(needle), `local tools Chinese ${needle}: ${terminalText.replace(/\n/g, ' | ').slice(0, 500)}`);
     }
     for (const banned of ['New session', 'Connect…', 'Saved connections', 'Refresh', 'No saved connections', 'Sessions on this machine']) {
       assert(!terminalText.includes(banned), `local tools terminal has no raw English ${banned}`);
     }
     await noOverflowingContent(page, '[data-lf-local-tools-body="terminal"]', 'local tools terminal');
-    const newSessionFit = await page.locator('[data-lf-local-tools-body="terminal"] button', { hasText: '新建会话' }).first().evaluate((el) => {
+    const newSessionFit = await page.locator('[data-lf-local-tools-body="terminal"] button', { hasText: '新建终端' }).first().evaluate((el) => {
       const style = getComputedStyle(el);
       return {
         sw: el.scrollWidth,
@@ -2920,7 +2920,7 @@ async function runDevicesLeg(browser, html, evidenceDir) {
     assert((await page.locator('[data-lf-overview-machine]').count()) === 3, 'three machines in overview');
     const groupCardText = await page.locator('[data-lf-group-card]').innerText();
     assert(groupCardText.includes('在同一个群组里') && groupCardText.includes('只读查看'), 'group copy is plain read-only copy');
-    assert(groupCardText.includes('桌面托盘') && !groupCardText.includes('scripts/operator-stop'), 'group copy names the tray stop path and hides scripts');
+    assert(groupCardText.includes('屏幕右下角任务栏的 Summrise 图标') && !groupCardText.includes('scripts/operator-stop'), 'group copy names the tray stop path and hides scripts');
     assert(!/暂停、接管、确认与结束任务只在任务所在机器的本机页面/.test(groupCardText), 'no stale local-page pause/takeover copy');
     // First level keeps online machines + my role; group details fold ID/status/anchor.
     assertEqual(await page.locator('[data-lf-group-stats] [data-lf-group-stat]').count(), 2, 'two first-level group stats');
@@ -2992,7 +2992,7 @@ async function runDevicesLeg(browser, html, evidenceDir) {
     assert(remoteMeta.includes(`群组 · ${OTHER_NAME}`), `remote thread source: ${remoteMeta}`);
     assert(remoteMeta.includes('客户端 remote-agent 2.0'), 'remote client');
     const remoteNote = await page.locator('[data-lf-readonly-note]').innerText();
-    assert(remoteNote.includes('只能只读查看') && remoteNote.includes('桌面托盘') && !remoteNote.includes('scripts/operator-stop'), `remote read-only note: ${remoteNote}`);
+    assert(remoteNote.includes('只能只读查看') && remoteNote.includes('屏幕右下角任务栏的 Summrise 图标') && !remoteNote.includes('scripts/operator-stop'), `remote read-only note: ${remoteNote}`);
     await waitFor(async () => (await page.locator('[data-lf-thread-entry="tr-r2"] [data-lf-thread-output]').count()) === 1, { label: 'remote terminal output' });
     assert((await page.locator('[data-lf-thread-entry="tr-r2"] [data-lf-thread-output]').innerText()).includes('git status'), 'remote terminal text');
     await waitFor(async () => (await page.locator('[data-lf-thread-entry="tr-r3"] [data-lf-thread-image]').count()) === 1, { label: 'remote browser screenshot' });
@@ -3072,7 +3072,7 @@ async function runEnLeg(browser, html, evidenceDir) {
     const meta = await page.locator('[data-lf-thread-meta]').innerText();
     for (const needle of ['Source This machine AI', 'Client claude-code 1.0']) assert(meta.includes(needle), `EN thread meta ${needle}: ${meta}`);
     const enNote = await page.locator('[data-lf-readonly-note]').innerText();
-    for (const needle of ['Read-only', 'DSH', 'desktop tray Stop AI Work']) assert(enNote.includes(needle), `EN read-only note ${needle}: ${enNote}`);
+    for (const needle of ['Read-only', 'AI app', 'DSH', 'right-click the Summrise icon in the taskbar at the lower right of the screen and choose Stop AI Work']) assert(enNote.includes(needle), `EN read-only note ${needle}: ${enNote}`);
     assertEqual(await page.locator('.dh-foot-note').count(), 0, 'EN has no footer read-only record note');
     const railText = await page.locator('[data-lf-rail]').innerText();
     for (const label of ['Workbench', 'Settings']) assert(railText.includes(label), `EN rail ${label}`);

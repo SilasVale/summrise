@@ -14,6 +14,7 @@ import type { AiTask, AiTaskView } from "./localAiModel";
 import type { ObserveState } from "./observeState";
 import { liveFacts, liveKindOfCall, liveSignalBelongsToCall, tailLines, type LiveKind, type LiveSignal } from "./dLiveModel";
 import { trapTabKey } from "./focusTrap";
+import { trayStop } from "./trayCopy";
 import "./dLiveDisplay.css";
 
 export type DLiveDisplayProps = {
@@ -346,7 +347,7 @@ export function DLiveDisplay(props: DLiveDisplayProps): ReactNode {
           ) : (
             <>
               <span>{tr("只读查看，不会打断 AI。", "Read-only; it never interrupts the AI.")}</span>
-              <span>{tr("停止 AI：桌面托盘 Stop AI Work", "Stop AI: desktop tray Stop AI Work")}</span>
+              <span>{tr(`停止 AI：${trayStop(tr)}`, `Stop AI: ${trayStop(tr)}`)}</span>
             </>
           )}
         </div>
@@ -457,8 +458,8 @@ export function DLiveDisplay(props: DLiveDisplayProps): ReactNode {
               ) : (
                 <span>
                   {tr(
-                    "只读查看，不会打断 AI。要停止 AI，请用桌面托盘 Stop AI Work。",
-                    "Read-only; it never interrupts the AI. To stop the AI, use the desktop tray Stop AI Work."
+                    `只读查看，不会打断 AI。要停止 AI：${trayStop(tr)}。`,
+                    `Read-only; it never interrupts the AI. To stop the AI: ${trayStop(tr)}.`
                   )}
                 </span>
               )}

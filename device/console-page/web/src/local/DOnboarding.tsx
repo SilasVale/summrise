@@ -6,6 +6,7 @@
  */
 import logoUrl from "../logo.svg";
 import { useTr } from "./locale";
+import { trayStop } from "./trayCopy";
 
 export type DOnboardingProps = {
   onUseAlone: () => void;
@@ -63,8 +64,8 @@ export function DOnboarding({ onUseAlone, onCreate, onJoin }: DOnboardingProps) 
         </div>
         <p className="d-onboard-foot">
           {tr(
-            "只是让 AI 操作这台电脑，选「仅使用本机」就可以。随时可以在桌面托盘用 Stop AI Work 停止 AI。",
-            "If you only want AI to work on this computer, choose Use this machine only. You can stop the AI from the desktop tray with Stop AI Work at any time."
+            `只是让 AI 操作这台电脑，选「仅使用本机」就可以。随时可以停止 AI：${trayStop(tr)}。`,
+            `If you only want AI to work on this computer, choose Use this machine only. You can stop the AI at any time: ${trayStop(tr)}.`
           )}
         </p>
       </section>

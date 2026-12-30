@@ -38,6 +38,7 @@ import {
 import type { AiApproval, AiApprovalPolicy, AiBrowserPolicy } from "./localAiModel";
 import { copyText, formatMoment } from "./LocalGroupShared";
 import { useTr } from "./locale";
+import { trayStopOrResume } from "./trayCopy";
 import {
   PINNED_PROFILES,
   readAccessClients,
@@ -1096,8 +1097,8 @@ export function DAccess(props: DAccessProps) {
             <p>
               {props.joined
                 ? tr(
-                    "群组令牌按显式机器范围访问目标机器；本页没有审批或接管入口，停止/恢复 AI 请用目标机器的桌面托盘或 scripts/operator-stop。",
-                    "Group tokens reach the target machine through an explicit machine scope; the target machine's local page handles approval and takeover."
+                    `群组令牌按显式机器范围访问目标机器；本页没有审批或接管入口。停止或恢复 AI：${trayStopOrResume(tr)}。`,
+                    `Group tokens reach the target machine through an explicit machine scope; this page has no approval or takeover control. To stop or resume the AI: ${trayStopOrResume(tr)}.`
                   )
                 : tr("尚未加入群组：只有本机 /mcp 可用。加入后此处显示群组端点。", "Not in a group yet: only local /mcp is available. The group endpoint appears here after you join.")}
             </p>
@@ -1771,8 +1772,8 @@ export function DAccess(props: DAccessProps) {
               </p>
               <p className="d-access-subdesc">
                 {tr(
-                  "本页没有逐次审批入口：需要确认的调用会立即失败（approval_unavailable）· AI 不能自行批准 · 停止/恢复用桌面托盘或 scripts/operator-stop",
-                  "Only the target machine's local page can confirm · AI cannot approve on its own · This call only · Arguments cannot be changed"
+                  `本页没有逐次审批入口：需要确认的调用会立即失败（approval_unavailable）· AI 不能自行批准 · 停止或恢复 AI：${trayStopOrResume(tr)}`,
+                  `This page has no per-call approval surface: a call that needs confirmation fails immediately (approval_unavailable). The AI cannot approve on its own. To stop or resume the AI: ${trayStopOrResume(tr)}.`
                 )}
               </p>
             </div>

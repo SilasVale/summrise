@@ -28,6 +28,7 @@ import {
   type FetchLike
 } from "../localApi";
 import type { HostlessToken } from "./localGroupModel";
+import { trayResume, trayStop } from "./trayCopy";
 
 export type DInviteAccessProps = {
   fetchFn?: FetchLike;
@@ -1104,8 +1105,8 @@ export function DInviteAccess(props: DInviteAccessProps) {
             <h3>{tr("审批与急停说明", "Approvals and emergency stop")}</h3>
             <p className="dinv-note" data-lf-ai-approval-note="true">
               {tr(
-                "此版本没有逐次审批入口；需要确认的调用不会执行，也不会等待。要停止 AI 工作，请用桌面托盘的 Stop AI Work；恢复用 Resume AI Work。",
-                "This build has no per-call approval card; a call that needs confirmation does not run and does not wait. To stop AI work use the desktop tray's Stop AI Work; to resume use Resume AI Work."
+                `此版本没有逐次审批入口；需要确认的调用不会执行，也不会等待。要停止 AI 工作：${trayStop(tr)}；恢复 AI：${trayResume(tr)}。`,
+                `This build has no per-call approval card; a call that needs confirmation does not run and does not wait. To stop AI work: ${trayStop(tr)}; to resume: ${trayResume(tr)}.`
               )}
             </p>
             <p className="dinv-note" data-lf-ai-help-note="true">

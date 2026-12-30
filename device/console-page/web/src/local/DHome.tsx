@@ -19,6 +19,7 @@ import { DLiveDisplay } from "./DLiveDisplay";
 import { liveSignals } from "./dLiveModel";
 import { trapTabKey } from "./focusTrap";
 import { desktopTaskHasFailure } from "./dDesktopModel";
+import { trayResume, trayStop, trayStopOrResume } from "./trayCopy";
 import {
   endedTestTaskCount,
   formatClock,
@@ -449,8 +450,8 @@ export function DHome(props: DHomeProps) {
                   <h1 id="dh-connect-title">{tr("这台电脑上没有 AI 任务", "No AI task on this computer")}</h1>
                   <p className="dh-lede">
                     {tr(
-                      "这是群组里另一台电脑上的工作台。它开始工作后，任务会显示在这里；要停止或恢复 AI，请到那台电脑的桌面托盘操作。",
-                      "This is the workbench of another computer in the group. Tasks appear here once it starts working; to stop or resume the AI, use the desktop tray on that computer."
+                      `这是群组里另一台电脑上的工作台。它开始工作后，任务会显示在这里；要停止或恢复 AI，请在那台电脑上${trayStopOrResume(tr)}。`,
+                      `This is the workbench of another computer in the group. Tasks appear here once it starts working; to stop or resume the AI on that computer, ${trayStopOrResume(tr)}.`
                     )}
                   </p>
                 </>
@@ -460,8 +461,8 @@ export function DHome(props: DHomeProps) {
                 <h1 id="dh-connect-title">{tr("让 AI 可以操作这台电脑", "Let AI work on this computer")}</h1>
                 <p className="dh-lede">
                   {tr(
-                    "点「连接 AI」，把连接码发给 AI，它就能查看和操作这台电脑。不用填地址或密码。随时可以在桌面托盘停止 AI。",
-                    "Click Connect AI, send the code to the AI, and it can view and operate this computer. No addresses or passwords to fill in. You can stop the AI from the desktop tray at any time."
+                    `点「连接 AI」，把连接码发给 AI，它就能查看和操作这台电脑。不用填地址或密码。随时可以停止 AI：${trayStop(tr)}。`,
+                    `Click Connect AI, send the code to the AI, and it can view and operate this computer. No addresses or passwords to fill in. You can stop the AI at any time: ${trayStop(tr)}.`
                   )}
                 </p>
                 <div className="dh-connect-actions">
@@ -583,15 +584,17 @@ export function DHome(props: DHomeProps) {
               <rect x="5" y="11" width="14" height="10" rx="2" />
               <path d="M8 11V8a4 4 0 0 1 8 0v3" />
             </svg>
-            {remote
-              ? tr(
-                  "这是群组里另一台电脑上的任务，只能只读查看。要停止或恢复 AI，请到那台电脑的桌面托盘操作。",
-                  "This task is on another computer in the group; it is read-only here. To stop or resume the AI, use the desktop tray on that computer."
-                )
-              : tr(
-                  "只读查看；继续对话请到 DSH。停止 AI：桌面托盘 Stop AI Work。",
-                  "Read-only; continue in DSH. To stop the AI: desktop tray Stop AI Work."
-                )}
+            {history
+              ? tr("只读记录；任务已结束。", "Read-only record; the task has ended.")
+              : remote
+                ? tr(
+                    `这是群组里另一台电脑上的任务，只能只读查看。要停止或恢复 AI，请在那台电脑上${trayStopOrResume(tr)}。`,
+                    `This task is on another computer in the group; it is read-only here. To stop or resume the AI on that computer, ${trayStopOrResume(tr)}.`
+                  )
+                : tr(
+                    `只读查看；继续对话请回到你的 AI 应用（如 DSH）。停止 AI：${trayStop(tr)}。`,
+                    `Read-only; continue in your AI app (for example DSH). To stop the AI: ${trayStop(tr)}.`
+                  )}
           </p>
 
           {!props.feedLive && (
@@ -628,10 +631,10 @@ export function DHome(props: DHomeProps) {
               <span className="dh-banner-how">
                 {remote
                   ? tr(
-                      "要恢复，请到那台电脑的桌面托盘 Resume AI Work",
-                      "To resume, use the desktop tray Resume AI Work on that computer"
+                      `要恢复，请在那台电脑上${trayResume(tr)}`,
+                      `To resume on that computer, ${trayResume(tr)}`
                     )
-                  : tr("恢复：桌面托盘 Resume AI Work", "Resume: desktop tray Resume AI Work")}
+                  : tr(`恢复 AI：${trayResume(tr)}`, `Resume AI: ${trayResume(tr)}`)}
               </span>
             </div>
           )}

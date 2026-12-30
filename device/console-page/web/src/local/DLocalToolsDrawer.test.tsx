@@ -9,11 +9,11 @@ import {
 import { Modal } from "../Modal";
 import { resetLocaleForTest } from "./locale";
 
-const NORMAL_NOTE_ZH = "任务继续运行，这里的操作不会加入任务舞台";
-const HANDED_OVER_NOTE_ZH = "任务的终端窗口已接手为本机终端；这里提供文件、运行和屏幕。";
+const NORMAL_NOTE_ZH = "任务继续运行，不会被打断；这里的操作不会出现在任务记录里";
+const HANDED_OVER_NOTE_ZH = "任务的终端已经交给本机终端使用；这里提供文件、运行和屏幕。";
 const FOOT_NOTE_ZH =
-  "提示：文件、终端与运行都是本机工具；任务里的观测内容只属于该任务，不会写进这里的历史。";
-const FOOT_KEYS_ZH = "Esc 关闭 · 切换标签不会中断任务 · 交接后终端不可用";
+  "提示：文件、终端与运行都是本机工具，不属于任务记录；任务里的内容也不会写进这里的历史。";
+const FOOT_KEYS_ZH = "Esc 关闭 · 切换标签不会中断任务";
 
 function makeDrawer(props: Partial<DLocalToolsDrawerProps> = {}) {
   const { children = <p>本机工具内容</p>, ...rest } = props;
@@ -509,10 +509,10 @@ describe("DLocalToolsDrawer English copy", () => {
       "Screen"
     ]);
     expect(
-      within(dialog).getByText("The task keeps running; actions here never join the task stage.")
+      within(dialog).getByText("The task keeps running uninterrupted; actions here never appear in the task record.")
     ).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Close local tools" })).toBeInTheDocument();
-    expect(within(dialog).getByText(/^Note: Files, Terminal and Runs are local tools;/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/^Note: Files, Terminal and Runs are local tools outside the task record;/)).toBeInTheDocument();
     expect(within(dialog).getByText(/to close · switching tabs never interrupts the task/)).toBeInTheDocument();
     expect(dialog.textContent ?? "").not.toMatch(/[\u4e00-\u9fff]/);
     unmount();
@@ -528,7 +528,7 @@ describe("DLocalToolsDrawer English copy", () => {
     const handed = screen.getByRole("dialog");
     expect(
       within(handed).getByText(
-        "The task's Terminal window is now the local terminal; Files, Runs and Screen are available here."
+        "The task's terminal is now this computer's local terminal; Files, Runs and Screen are available here."
       )
     ).toBeInTheDocument();
     expect(within(handed).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
