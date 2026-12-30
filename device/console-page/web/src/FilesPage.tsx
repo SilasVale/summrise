@@ -165,6 +165,13 @@ export function FilesPage({
   const [folderName, setFolderName] = useState("");
   const [creating, setCreating] = useState(false);
   const [uploading, setUploading] = useState(false);
+  /** A chosen upload whose name already exists here; the write waits for an explicit overwrite. */
+  const [pendingUpload, setPendingUpload] = useState<{
+    file: File;
+    name: string;
+    path: string;
+    folder: string;
+  } | null>(null);
   const [actionNote, setActionNote] = useState<string | null>(null);
   const [actionError, setActionError] = useState<Failure | null>(null);
 
@@ -299,6 +306,7 @@ export function FilesPage({
     setRootUnreadable(false);
     setListingTruncated(null);
     setSharedUnavailable(false);
+    setPendingUpload(null);
     setNote(readingRoot());
   };
 
@@ -316,6 +324,7 @@ export function FilesPage({
     setRootUnreadable(false);
     setListingTruncated(null);
     setSharedUnavailable(false);
+    setPendingUpload(null);
     setOpen(null);
     setOpening(null);
     setFileError(null);
@@ -477,13 +486,36 @@ export function FilesPage({
       if (parentOf(path) === dirRef.current) await read(dirRef.current);
     } catch (cause) {
       if (mutationGate.stale(ticket) || viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
-      setFileError({
-        text: tr(
-          `无法保存文件 ${displayFile(path)}。你的草稿仍在这里；请重试。`,
-          `The file ${displayFile(path)} could not be saved. Your draft is still here; try again.`
-        ),
-        detail: message(cause)
-      });
+      const sentence = message(cause);
+      // A definite refusal (the machine answered) cannot be fixed by pressing Save again; a lost
+      // response cannot prove the write did not happen. Say which one it was and what to do next,
+      // and keep the draft in the editor either way.
+      const refused = cause instanceof ToolError && (cause.fromDevice || cause.status === 200);
+      const text = !refused
+        ? tr(
+            `没有收到保存 ${displayFile(path)} 的确认：连接中断或本机服务可能正在重启。草稿仍在编辑器里；请刷新文件列表查看大小，确认是否已保存，再决定是否重试。`,
+            `Saving ${displayFile(path)} was not confirmed: the connection dropped or the local service may be restarting. Your draft is still here; refresh the file list to see whether it was saved before deciding to try again.`
+          )
+        : isTooLargeRefusal(sentence)
+          ? tr(
+              `无法保存 ${displayFile(path)}：内容超过这台机器的 1 MiB 上限，因此没有写入。草稿仍在编辑器里；请删减内容，或把大文件保存到这台电脑上的其他位置。`,
+              `The file ${displayFile(path)} could not be saved: its content is over this machine's 1 MiB cap, so nothing was written. Your draft is still here; shorten the content, or save a large file elsewhere on this computer.`
+            )
+          : sentence.includes("parent directory does not exist")
+            ? tr(
+                `无法保存 ${displayFile(path)}：它所在的文件夹已不存在（可能被移动或删除），因此没有写入。草稿仍在编辑器里；请重新选择或创建文件夹后再保存。`,
+                `The file ${displayFile(path)} could not be saved: its folder no longer exists (it may have been moved or deleted), so nothing was written. Your draft is still here; choose or create the folder again, then save.`
+              )
+            : sentence.includes("the path is not a directory")
+              ? tr(
+                  `无法保存 ${displayFile(path)}：路径中的某一级已不是文件夹，因此没有写入。草稿仍在编辑器里；请重新打开这个文件所在的文件夹后再试。`,
+                  `The file ${displayFile(path)} could not be saved: part of its path is no longer a folder, so nothing was written. Your draft is still here; reopen the folder and try again.`
+                )
+              : tr(
+                  `无法保存 ${displayFile(path)}：机器拒绝了写入，因此没有写入。草稿仍在编辑器里；请查看下面的机器原始应答，检查路径与权限后重试。`,
+                  `The file ${displayFile(path)} could not be saved: the machine refused the write, so nothing was written. Your draft is still here; read the machine's answer below, check the path and permissions, then try again.`
+                );
+      setFileError({ text, detail: sentence });
     } finally {
       if (!mutationGate.stale(ticket) && viewRef.current.grant === grant && viewRef.current.root === root && !viewRef.current.offline) setSaving(false);
     }
@@ -532,9 +564,41 @@ export function FilesPage({
     }
   };
 
+  const sendUpload = async (pending: { file: File; name: string; path: string; folder: string }) => {
+    if (offline || uploading || viewRef.current.grant !== grant || viewRef.current.root !== root) return;
+    const { file, name, path, folder } = pending;
+    const ticket = mutationEpoch.current;
+    setUploading(true);
+    setActionError(null);
+    setActionNote(null);
+    try {
+      const content = await readAsBase64(file);
+      if (mutationGate.stale(ticket) || viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
+      await callTool(grant, "files.write", { path, content, encoding: "base64", ...rootArg });
+      if (mutationGate.stale(ticket) || viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
+      setActionNote(
+        tr(
+          `已将 ${name}（${bytes(file.size)}）上传到 ${displayFile(path)}。`,
+          `Uploaded ${name} (${bytes(file.size)}) to ${displayFile(path)}.`
+        )
+      );
+      if (dirRef.current === folder) await read(folder);
+    } catch (cause) {
+      if (mutationGate.stale(ticket) || viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
+      setActionError({
+        text: tr(
+          `无法上传文件 ${name}。请检查后重试。`,
+          `The file ${name} could not be uploaded. Check it and try again.`
+        ),
+        detail: message(cause)
+      });
+    } finally {
+      if (!mutationGate.stale(ticket) && viewRef.current.grant === grant && viewRef.current.root === root && !viewRef.current.offline) setUploading(false);
+    }
+  };
+
   const upload = async (event: ChangeEvent<HTMLInputElement>) => {
     if (rootUnreadable || offline || uploading) return;
-    const ticket = mutationEpoch.current;
     const input = event.currentTarget;
     const file = input.files?.[0] ?? null;
     // Clearing the selection is what lets the same name be chosen again: a real change event needs
@@ -568,34 +632,35 @@ export function FilesPage({
 
     const folder = dir;
     const path = childPath(folder, name);
-    setUploading(true);
-    setActionError(null);
-    setActionNote(null);
-    try {
-      const content = await readAsBase64(file);
-      if (mutationGate.stale(ticket) || viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
-      await callTool(grant, "files.write", { path, content, encoding: "base64", ...rootArg });
-      if (mutationGate.stale(ticket) || viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
-      setActionNote(
-        tr(
-          `已将 ${name}（${bytes(file.size)}）上传到 ${displayFile(path)}。`,
-          `Uploaded ${name} (${bytes(file.size)}) to ${displayFile(path)}.`
-        )
-      );
-      if (dirRef.current === folder) await read(folder);
-    } catch (cause) {
-      if (mutationGate.stale(ticket) || viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
+    // A same-name entry would be replaced silently by files.write. Ask first for a file; a folder
+    // or other entry cannot be overwritten by an upload at all, so say that before sending.
+    const existing = entries.find((entry) => entry.name === name);
+    if (existing !== undefined && existing.kind !== "file") {
+      setActionNote(null);
       setActionError({
         text: tr(
-          `无法上传文件 ${name}。请检查后重试。`,
-          `The file ${name} could not be uploaded. Check it and try again.`
-        ),
-        detail: message(cause)
+          `未上传 ${name}：这个文件夹里已有同名的${existing.kind === "directory" ? "文件夹" : "条目"}，覆盖它不会成功。请先把要上传的文件改名，再重新选择上传。`,
+          `${name} was not uploaded: a ${existing.kind === "directory" ? "folder" : "entry"} with that name already exists here and cannot be overwritten. Rename the file you want to upload, then choose it again.`
+        )
       });
-    } finally {
-      if (!mutationGate.stale(ticket) && viewRef.current.grant === grant && viewRef.current.root === root && !viewRef.current.offline) setUploading(false);
+      return;
     }
+    if (existing !== undefined) {
+      setActionError(null);
+      setActionNote(null);
+      setPendingUpload({ file, name, path, folder });
+      return;
+    }
+    await sendUpload({ file, name, path, folder });
   };
+
+  const confirmOverwrite = () => {
+    if (pendingUpload === null) return;
+    const next = pendingUpload;
+    setPendingUpload(null);
+    void sendUpload(next);
+  };
+  const cancelOverwrite = () => setPendingUpload(null);
 
   const trail = crumbs(dir);
   const up = parentOf(dir);
@@ -1172,12 +1237,41 @@ export function FilesPage({
         </Modal>
       )}
 
+      {/* A same-name upload is a replacement of the operator's file, so it is asked for, never
+          silent. Cancel is first: Enter and the initial focus go to the way back. */}
+      {pendingUpload !== null && (
+        <Modal title={t("覆盖同名文件？", "Overwrite this file?")} onClose={cancelOverwrite}>
+          <p>
+            {t("这个文件夹里已经有 ", "A file named ")}
+            <span className="mono">{displayFile(pendingUpload.path)}</span>
+            {t(
+              "。上传会用新文件替换机器上的现有内容；替换后不能从本页恢复。",
+              " already exists here. Uploading replaces the existing content on the machine; it cannot be undone from this page."
+            )}
+          </p>
+          <p className="hint">
+            {t(
+              "如果要保留现有文件，请先取消，把要上传的文件改名后再选择。",
+              "To keep the existing file, cancel first, rename the file you want to upload, then choose it again."
+            )}
+          </p>
+          <div className="modal-actions">
+            <button type="button" onClick={cancelOverwrite}>
+              {t("取消", "Cancel")}
+            </button>
+            <button type="button" className="danger" onClick={confirmOverwrite}>
+              {t("覆盖上传", "Overwrite and upload")}
+            </button>
+          </div>
+        </Modal>
+      )}
+
       <details className="limits">
         <summary>{t("限制", "Limits")}</summary>
         <p className="hint">
           {t(
-            "路径相对于机器的文件根目录。大文件夹会分页读取，最多显示 5000 个条目；超过这个数量时页面会说明并指向终端。如果 UTF-8 读取因文件不是文本而被拒绝，可以改用 base64 打开。1 MiB 的读取上限同样适用于 base64，因此超限文件无法打开或下载。保存会替换整个文件；上传会替换同名文件。两者上限均为 1 MiB。机器没有删除或重命名工具，所以本页也不提供这两项操作。",
-            "Paths are relative to the machine's files root. Large folders are read page by page and the page lists up to 5000 entries; past that it says so and points to the terminal. A UTF-8 read that refuses because the file is not text can be opened as base64. The 1 MiB read cap applies to base64 too, so an over-cap file cannot be opened or downloaded. Saving replaces the whole file; an upload replaces a file of the same name. Both are capped at 1 MiB. The machine has no delete or rename tool, so this page offers neither."
+            "路径相对于机器的文件根目录。大文件夹会分页读取，最多显示 5000 个条目；超过这个数量时页面会说明并指向终端。如果 UTF-8 读取因文件不是文本而被拒绝，可以改用 base64 打开。1 MiB 的读取上限同样适用于 base64，因此超限文件无法打开或下载。保存会替换整个文件；上传同名文件前会先确认，确认后才替换。两者上限均为 1 MiB。机器没有删除或重命名工具，所以本页也不提供这两项操作。",
+            "Paths are relative to the machine's files root. Large folders are read page by page and the page lists up to 5000 entries; past that it says so and points to the terminal. A UTF-8 read that refuses because the file is not text can be opened as base64. The 1 MiB read cap applies to base64 too, so an over-cap file cannot be opened or downloaded. Saving replaces the whole file; an upload asks before replacing a file of the same name. Both are capped at 1 MiB. The machine has no delete or rename tool, so this page offers neither."
           )}
         </p>
       </details>

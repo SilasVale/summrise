@@ -202,6 +202,7 @@ function createState({ joined, role = 'admin', scenario = joined ? 'multi' : 'em
     removedTasks: new Set(),
     clearBodies: [],
     lastClearResponse: null,
+    filesWrites: [],
     operatorPaused: false,
     takeover409: true,
     cancelled: new Set(),
@@ -1234,6 +1235,10 @@ function handle(state, req, res) {
         return text(entries);
       }
       if (name === 'files.read') return text('meeting notes\nthe checkout layout fix is tracked in task-demo');
+      if (name === 'files.write') {
+        state.filesWrites.push({ path: args.path ?? null, encoding: args.encoding ?? 'utf8', content: args.content ?? '' });
+        return text({ path: args.path ?? '', bytes: typeof args.content === 'string' ? args.content.length : 0 });
+      }
       if (name === 'plugins.list') return text([
         { id: 'plugin-git', namespace: 'git', name: 'Git tools', version: '0.4.1', description: 'Read-only repository status, diff and log helpers for the local workspace.', state: 'running', tools: 3, path: '~/.summrise/plugins/git', last_error: null },
         { id: 'plugin-notes', namespace: 'notes', name: 'Notes', version: '0.2.0', description: 'Long-term memory notes kept on this machine.', state: 'stopped', tools: 1, path: '~/.summrise/plugins/notes', last_error: null }
@@ -2053,6 +2058,25 @@ async function runHomeLeg(browser, html, evidenceDir) {
     await page.locator('[data-lf-local-tools-body="files"] nav button', { hasText: 'root' }).first().click();
     await waitFor(async () => (await page.locator('[data-lf-local-tools-body="files"]').innerText()).includes('notes.txt'), { label: 'root listing after oversized folder' });
     assertEqual(await page.locator('[data-lf-files-truncated="true"]').count(), 0, 'the root has no truncation banner');
+    // Upload safety: a same-name upload asks before replacing the machine's file. Cancel sends
+    // no write at all; confirming sends exactly one.
+    const overwriteDialog = page.getByRole('dialog', { name: '覆盖同名文件？' });
+    await page.locator('#files-upload').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('new') });
+    await waitFor(async () => (await overwriteDialog.count()) === 1, { label: 'overwrite question for a same-name upload' });
+    assertEqual(await page.evaluate(() => document.activeElement?.textContent?.trim() ?? ''), '取消', 'overwrite question focuses Cancel');
+    assertEqual(state.filesWrites.length, 0, 'no upload write before the overwrite is confirmed');
+    await settle(page);
+    await shot(page, evidenceDir, 'home-local-tools-files-overwrite.png');
+    await overwriteDialog.getByRole('button', { name: '取消' }).click();
+    await waitFor(async () => (await overwriteDialog.count()) === 0, { label: 'cancel closes the overwrite question' });
+    assertEqual(state.filesWrites.length, 0, 'a cancelled upload sends no write');
+    await page.locator('#files-upload').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('new') });
+    await waitFor(async () => (await overwriteDialog.count()) === 1, { label: 'overwrite question again' });
+    await overwriteDialog.getByRole('button', { name: '覆盖上传' }).click();
+    await waitFor(async () => state.filesWrites.length === 1, { label: 'confirmed overwrite uploads once' });
+    assertEqual(state.filesWrites[0].path, 'notes.txt', 'overwrite writes the chosen file');
+    assertEqual(state.filesWrites[0].encoding, 'base64', 'upload bytes travel as base64');
+    await waitFor(async () => (await page.locator('[data-lf-local-tools-body="files"]').innerText()).includes('已将 notes.txt'), { label: 'upload note' });
     // Draft protection: an unsaved edit must survive a tab switch and a drawer close, or the
     // operator must explicitly confirm the discard. Escape on the question cancels the question,
     // never the whole drawer.
@@ -2289,7 +2313,7 @@ async function runHomeLeg(browser, html, evidenceDir) {
       await fixture.close();
     }
   }
-  evidence.shots = ['home-running.png', 'home-paused.png', 'live-card-browser.png', 'live-expanded.png', 'live-expanded-browser.png', 'live-expanded-390.png', 'home-local-tools.png', 'home-local-tools-files.png', 'settings-advanced-legacy.png', 'home-clear-before.png', 'home-clear-after.png'];
+  evidence.shots = ['home-running.png', 'home-paused.png', 'live-card-browser.png', 'live-expanded.png', 'live-expanded-browser.png', 'live-expanded-390.png', 'home-local-tools.png', 'home-local-tools-files.png', 'home-local-tools-files-overwrite.png', 'settings-advanced-legacy.png', 'home-clear-before.png', 'home-clear-after.png'];
   return evidence;
 }
 

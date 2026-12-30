@@ -452,7 +452,7 @@ describe("FilesPage opening a file", () => {
     fireEvent.change(await screen.findByLabelText("Text editor"), { target: { value: "draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const refusal = await screen.findByText(
-      "The file /notes.txt could not be saved. Your draft is still here; try again."
+      "The file /notes.txt could not be saved: the machine refused the write, so nothing was written. Your draft is still here; read the machine's answer below, check the path and permissions, then try again."
     );
     expect(refusal).toHaveAttribute("title", "write refused");
     expect(screen.getByLabelText("Text editor")).toHaveValue("draft");
@@ -461,6 +461,135 @@ describe("FilesPage opening a file", () => {
     await screen.findByText("Saved /notes.txt (5 B).");
     expect(screen.getByLabelText("Text editor")).toHaveValue("draft");
     expect(screen.queryByText("Unsaved changes.")).toBeNull();
+  });
+
+  it("names a missing parent folder as the save refusal and keeps the draft", async () => {
+    mocked.mockImplementation(async (_grant, name) => {
+      if (name === "files.list") return listing(ROOT);
+      if (name === "files.read") return "hello world\n";
+      if (name === "files.write") {
+        throw new ToolError(
+          "the file's parent directory does not exist; create it first with files.mkdir",
+          200,
+          null,
+          true
+        );
+      }
+      throw new Error(`unexpected ${name}`);
+    });
+    render(<FilesPage grant={GRANT} />);
+    fireEvent.click(await screen.findByRole("button", { name: "notes.txt" }));
+    fireEvent.change(await screen.findByLabelText("Text editor"), { target: { value: "draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    const refusal = await screen.findByText(/could not be saved: its folder no longer exists/);
+    expect(refusal).toHaveAttribute(
+      "title",
+      "the file's parent directory does not exist; create it first with files.mkdir"
+    );
+    expect(refusal).toHaveTextContent("choose or create the folder again, then save");
+    expect(screen.getByLabelText("Text editor")).toHaveValue("draft");
+    expect(screen.getByText("Unsaved changes.")).toBeInTheDocument();
+  });
+
+  it("names the 1 MiB cap and does not ask for a blind retry when the save is too large", async () => {
+    mocked.mockImplementation(async (_grant, name) => {
+      if (name === "files.list") return listing(ROOT);
+      if (name === "files.read") return "hello world\n";
+      if (name === "files.write") {
+        throw new ToolError("the file is 2000000 bytes; the cap is 1048576", 200, null, true);
+      }
+      throw new Error(`unexpected ${name}`);
+    });
+    render(<FilesPage grant={GRANT} />);
+    fireEvent.click(await screen.findByRole("button", { name: "notes.txt" }));
+    fireEvent.change(await screen.findByLabelText("Text editor"), { target: { value: "draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    const refusal = await screen.findByText(/could not be saved: its content is over this machine's 1 MiB cap/);
+    expect(refusal).not.toHaveTextContent(/try again/i);
+    expect(refusal).toHaveTextContent("shorten the content, or save a large file elsewhere");
+    expect(refusal).toHaveAttribute("title", "the file is 2000000 bytes; the cap is 1048576");
+    expect(screen.getByLabelText("Text editor")).toHaveValue("draft");
+  });
+
+  it("does not claim a save failed when its response was lost", async () => {
+    mocked.mockImplementation(async (_grant, name) => {
+      if (name === "files.list") return listing(ROOT);
+      if (name === "files.read") return "hello world\n";
+      if (name === "files.write") throw new ToolError("connection dropped", 0);
+      throw new Error(`unexpected ${name}`);
+    });
+    render(<FilesPage grant={GRANT} />);
+    fireEvent.click(await screen.findByRole("button", { name: "notes.txt" }));
+    fireEvent.change(await screen.findByLabelText("Text editor"), { target: { value: "draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    const refusal = await screen.findByText(/Saving \/notes\.txt was not confirmed/);
+    expect(refusal).toHaveTextContent("refresh the file list to see whether it was saved");
+    expect(refusal).toHaveAttribute("title", "connection dropped");
+    expect(screen.getByLabelText("Text editor")).toHaveValue("draft");
+  });
+
+  it("asks before an upload replaces a same-name file, and sends nothing until confirmed", async () => {
+    const writes: unknown[] = [];
+    mocked.mockImplementation(async (_grant, name, args) => {
+      if (name === "files.list") return listing(ROOT);
+      if (name === "files.write") {
+        writes.push(args);
+        return JSON.stringify({ path: "notes.txt", bytes: 3 });
+      }
+      throw new Error(`unexpected ${name}`);
+    });
+    render(<FilesPage grant={GRANT} />);
+    await screen.findByRole("button", { name: "notes.txt" });
+
+    fireEvent.change(screen.getByLabelText("Upload a file"), {
+      target: { files: [new File(["new"], "notes.txt")] }
+    });
+    const dialog = await screen.findByRole("dialog", { name: "Overwrite this file?" });
+    expect(within(dialog).getByText(/already exists here/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(writes).toHaveLength(0);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(writes).toHaveLength(0);
+
+    fireEvent.change(screen.getByLabelText("Upload a file"), {
+      target: { files: [new File(["new"], "notes.txt")] }
+    });
+    const again = await screen.findByRole("dialog", { name: "Overwrite this file?" });
+    fireEvent.click(within(again).getByRole("button", { name: "Overwrite and upload" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toMatchObject({
+      path: "notes.txt",
+      content: "bmV3",
+      encoding: "base64"
+    });
+  });
+
+  it("refuses an upload whose name belongs to a folder, without sending a write", async () => {
+    const writes: unknown[] = [];
+    mocked.mockImplementation(async (_grant, name, args) => {
+      if (name === "files.list") return listing(ROOT);
+      if (name === "files.write") {
+        writes.push(args);
+        return JSON.stringify({ path: "docs", bytes: 1 });
+      }
+      throw new Error(`unexpected ${name}`);
+    });
+    render(<FilesPage grant={GRANT} />);
+    await screen.findByRole("button", { name: "notes.txt" });
+
+    fireEvent.change(screen.getByLabelText("Upload a file"), {
+      target: { files: [new File(["x"], "docs")] }
+    });
+    expect(
+      await screen.findByText(/docs was not uploaded: a folder with that name already exists here/)
+    ).toBeInTheDocument();
+    expect(writes).toHaveLength(0);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("reads a file at the 1 MiB boundary but refuses an upload one byte over it", async () => {
