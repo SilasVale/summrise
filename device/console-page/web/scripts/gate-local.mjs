@@ -2241,6 +2241,7 @@ async function runHomeLeg(browser, html, evidenceDir) {
       await page.click('[data-lf-live-display] [data-lf-live-expand]');
       await waitFor(async () => (await page.locator('[data-lf-live-tab]').count()) === 3, { label: 'three live tabs' });
       assertEqual(await page.locator('[data-lf-live-panel] [role="tab"][aria-selected="true"]').getAttribute('data-lf-live-tab'), 'run', 'expanded view follows the current run');
+      assertEqual(await page.locator('[data-lf-live-panel-badge]').getAttribute('data-lf-live-panel-badge'), 'live', 'the current run frame is labelled live');
       const tabsText = await page.locator('[data-lf-live-tabs], .dh-live-tabs').innerText();
       for (const needle of ['画面', '终端', '命令']) assert(tabsText.includes(needle), `live tab ${needle}`);
       // Keyboard containment: the dialog opens on Close, Shift+Tab wraps to the last tab, Tab
@@ -2259,6 +2260,11 @@ async function runHomeLeg(browser, html, evidenceDir) {
       await page.keyboard.press('Home');
       assertEqual(await page.evaluate(() => document.activeElement?.getAttribute('data-lf-live-tab')), 'browser', 'Home focuses the first tab');
       assert((await page.locator('[data-lf-live-panel-stage] [data-lf-live-image]').count()) === 1, 'Home shows the screen frame');
+      // The browser frame belongs to an earlier call than the running run, so it must not be
+      // presented as the current step's live picture.
+      assertEqual(await page.locator('[data-lf-live-panel-badge]').getAttribute('data-lf-live-panel-badge'), 'stale', 'an earlier call frame is marked previous');
+      assert((await page.locator('[data-lf-live-panel-stale-note]').innerText()).includes('这一步（端到端测试）没有实时画面'), 'stale panel note names the running step');
+      assert((await page.locator('[data-lf-live-panel-stale-note]').innerText()).includes('上一步的画面'), 'stale panel note marks the old frame');
       await page.click('[data-lf-live-tab="browser"]');
       await waitFor(async () => (await page.locator('[data-lf-live-panel-stage] [data-lf-live-image]').count()) === 1, { label: 'panel browser image' });
       const src = await page.locator('[data-lf-live-panel-stage] [data-lf-live-image]').getAttribute('src');

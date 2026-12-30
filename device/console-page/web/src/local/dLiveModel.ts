@@ -4,8 +4,8 @@
  *
  * The display only reuses facts the page already has — the selected task's call view and the
  * observation stream's latest-wins frames. It never invents a frame, a title or a step: no
- * signal means the caller draws an honest placeholder, and a call without a frame keeps the
- * most recent real frame.
+ * signal means the caller draws an honest placeholder, and a frame from an earlier call is
+ * only a fallback the caller must label as the previous step, never as the current step.
  */
 import type { AiCallView, AiStepView, AiTask, AiTaskView } from "./localAiModel";
 import type { ObserveState, ObservedFrame } from "./observeState";
@@ -26,6 +26,8 @@ export type LiveSignal = {
   revision: number;
   tool: string;
   call: string | null;
+  /** The session that emitted the frame; used to attribute call-less frames to a running call. */
+  sessionId: string | null;
   ended: boolean;
 };
 
@@ -72,6 +74,7 @@ export function liveSignals(observation: ObserveState): Partial<Record<LiveKind,
       revision: frame.revision,
       tool: frame.tool,
       call: frame.call,
+      sessionId,
       ended: observation.endedSessions[sessionId] !== undefined
     };
     if (kind === "browser" && (signal.image === null || signal.image.data === "")) continue;
@@ -91,6 +94,18 @@ export function liveKindOfCall(call: AiCallView | null): LiveKind | null {
   if (call.tool.startsWith("terminal.")) return "terminal";
   if (call.tool === "runs.exec") return "run";
   return null;
+}
+
+/**
+ * Whether a signal belongs to the call that is running now. A frame that names its call must
+ * match that exact trace; a call-less frame matches only by the call's session. A frame from an
+ * earlier call in the same session still names that earlier call, so it is not current.
+ */
+export function liveSignalBelongsToCall(signal: LiveSignal, call: AiCallView | null): boolean {
+  if (call === null) return true;
+  if (signal.call !== null) return signal.call === call.trace;
+  const session = call.call.sessionId;
+  return session !== null && signal.sessionId !== null && signal.sessionId === session;
 }
 
 /** The running call, if one is in flight now. */
@@ -113,13 +128,27 @@ function newestKind(signals: Partial<Record<LiveKind, LiveSignal>>): LiveKind | 
   return best;
 }
 
-/** Follow the running call's own frame when it has one, otherwise the newest real frame. */
+/**
+ * Follow the running call's own frame when it has one; else the newest frame of any kind that
+ * belongs to this call; else the newest real frame (which the caller marks as the previous step).
+ */
 export function livePrimaryKind(
   signals: Partial<Record<LiveKind, LiveSignal>>,
   runningCall: AiCallView | null
 ): LiveKind | null {
-  const wanted = liveKindOfCall(runningCall);
-  if (wanted !== null && signals[wanted] !== undefined) return wanted;
+  if (runningCall !== null) {
+    const wanted = liveKindOfCall(runningCall);
+    if (wanted !== null) {
+      const own = signals[wanted];
+      if (own !== undefined && liveSignalBelongsToCall(own, runningCall)) return wanted;
+    }
+    const matching = LIVE_KINDS.find((kind) => {
+      const signal = signals[kind];
+      return signal !== undefined && liveSignalBelongsToCall(signal, runningCall);
+    });
+    if (matching !== undefined) return matching;
+    if (wanted !== null && signals[wanted] !== undefined) return wanted;
+  }
   return newestKind(signals);
 }
 

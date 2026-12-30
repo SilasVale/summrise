@@ -3,7 +3,16 @@ import type { AiCall, AiCallView, AiTask, AiTaskView } from "./localAiModel";
 import { aiTaskView } from "./localAiModel";
 import { emptyObserveState, observeApplyFrame, observeApplyReady, type ObserveState } from "./observeState";
 import type { ObserveFrame } from "./observeApi";
-import { liveFacts, liveKindOfCall, livePrimaryKind, liveRunningCall, liveSignals, liveStep, tailLines } from "./dLiveModel";
+import {
+  liveFacts,
+  liveKindOfCall,
+  livePrimaryKind,
+  liveRunningCall,
+  liveSignalBelongsToCall,
+  liveSignals,
+  liveStep,
+  tailLines
+} from "./dLiveModel";
 
 const AT = 1_790_000_000_000;
 
@@ -131,8 +140,8 @@ describe("liveSignals", () => {
 
 describe("livePrimaryKind", () => {
   const signals = {
-    browser: { kind: "browser" as const, image: { mime: "image/png", data: "x" }, text: null, truncated: false, atMs: AT - 5_000, revision: 1, tool: "browser.open", call: null, ended: false },
-    run: { kind: "run" as const, image: null, text: "output", truncated: false, atMs: AT - 1_000, revision: 1, tool: "runs.exec", call: null, ended: false }
+    browser: { kind: "browser" as const, image: { mime: "image/png", data: "x" }, text: null, truncated: false, atMs: AT - 5_000, revision: 1, tool: "browser.open", call: null, sessionId: null, ended: false },
+    run: { kind: "run" as const, image: null, text: "output", truncated: false, atMs: AT - 1_000, revision: 1, tool: "runs.exec", call: null, sessionId: null, ended: false }
   };
 
   it("follows the running call's own frame even when another kind is newer", () => {
@@ -151,6 +160,17 @@ describe("livePrimaryKind", () => {
     expect(livePrimaryKind({}, files)).toBeNull();
   });
 
+  it("prefers a frame belonging to the running call over a stale frame of its own kind", () => {
+    const browserCall = view([
+      call({ trace: "tr-new", tool: "browser.open", window: "browser", rawState: "running" })
+    ]).cards[0]!;
+    const staleBrowser = { ...signals.browser, call: "tr-old", sessionId: "browser-old" };
+    const currentRun = { ...signals.run, call: "tr-new", sessionId: "run-new" };
+    expect(livePrimaryKind({ browser: staleBrowser, run: currentRun }, browserCall)).toBe("run");
+    // With only the stale frame left, it stays visible as the fallback the display marks stale.
+    expect(livePrimaryKind({ browser: staleBrowser }, browserCall)).toBe("browser");
+  });
+
   it("maps windows and tool prefixes to their kind", () => {
     const card = (overrides: Partial<AiCallView>) => ({ call: call(), window: null, tool: "x", ...overrides }) as AiCallView;
     expect(liveKindOfCall(card({ window: "browser" }))).toBe("browser");
@@ -161,6 +181,31 @@ describe("livePrimaryKind", () => {
     expect(liveKindOfCall(card({ tool: "runs.exec" }))).toBe("run");
     expect(liveKindOfCall(card({ tool: "files.read" }))).toBeNull();
     expect(liveKindOfCall(null)).toBeNull();
+  });
+});
+
+describe("liveSignalBelongsToCall", () => {
+  it("matches by trace when the frame names a call, and by session for call-less frames", () => {
+    const running = view([
+      call({ trace: "tr-now", tool: "browser.open", window: "browser", rawState: "running", sessionId: "browser-1" })
+    ]).cards[0]!;
+    const signal = {
+      kind: "browser" as const,
+      image: { mime: "image/png", data: "x" },
+      text: null,
+      truncated: false,
+      atMs: AT,
+      revision: 1,
+      tool: "browser.open",
+      call: "tr-now",
+      sessionId: "browser-1",
+      ended: false
+    };
+    expect(liveSignalBelongsToCall(signal, running)).toBe(true);
+    expect(liveSignalBelongsToCall({ ...signal, call: "tr-old" }, running)).toBe(false);
+    expect(liveSignalBelongsToCall({ ...signal, call: null }, running)).toBe(true);
+    expect(liveSignalBelongsToCall({ ...signal, call: null, sessionId: "browser-2" }, running)).toBe(false);
+    expect(liveSignalBelongsToCall(signal, null)).toBe(true);
   });
 });
 

@@ -152,7 +152,108 @@ describe("DLiveDisplay card", () => {
     expect(container.querySelector("[data-lf-live-placeholder]")!.textContent).toContain("正在打开实时画面");
     expect(container.querySelector('[data-lf-live-display="true"]')!.getAttribute("data-lf-live-badge")).toBe("connecting");
     rerender(<DLiveDisplay {...props({ observation: observation([]) })} />);
+    expect(container.querySelector("[data-lf-live-placeholder]")!.textContent).toContain(
+      "正在等待这一步（端到端测试）的实时画面"
+    );
+    expect(container.querySelector("[data-lf-live-placeholder]")!.textContent).not.toContain("AI 正在准备下一步");
+    // Only when no call is running yet is the next-step placeholder the truthful one.
+    const idleTask = task({ calls: [] });
+    rerender(
+      <DLiveDisplay
+        {...props({
+          task: idleTask,
+          view: aiTaskView(idleTask, { nowMs: AT + 1_000 }),
+          observation: observation([])
+        })}
+      />
+    );
     expect(container.querySelector("[data-lf-live-placeholder]")!.textContent).toContain("AI 正在准备下一步");
+  });
+
+  it("marks an earlier call's frame as the previous step and names a running step with no live view", () => {
+    const filesTask = task({
+      calls: [
+        call({
+          trace: "tr-f",
+          planStep: 1,
+          tool: "files.write",
+          title: "写入布局修复",
+          window: null,
+          rawState: "running",
+          sessionId: null
+        })
+      ]
+    });
+    const filesView = aiTaskView(filesTask, { nowMs: AT + 1_000 });
+    const oldFrame = observation([
+      frame({
+        sessionId: "run-old",
+        kind: "run",
+        tool: "runs.exec",
+        call: "tr-old",
+        frame: { format: "run", tail: "old output" }
+      })
+    ]);
+    const { container, rerender } = render(
+      <DLiveDisplay {...props({ task: filesTask, view: filesView, observation: oldFrame })} />
+    );
+    const card = container.querySelector('[data-lf-live-display="true"]')!;
+    expect(card.getAttribute("data-lf-live-badge")).toBe("stale");
+    expect(card.getAttribute("data-lf-live-kind")).toBe("run");
+    expect(container.querySelector("[data-lf-live-badge-label]")!.textContent).toContain("上一步");
+    expect(container.querySelector('[data-lf-live-output="run"]')!.textContent).toContain("old output");
+    expect(container.querySelector('[data-lf-live-output="run"]')!.getAttribute("aria-label")).toBe("上一步的命令输出");
+    const note = container.querySelector("[data-lf-live-stale-note]")!;
+    expect(note.textContent).toContain("这一步（写入布局修复）没有实时画面");
+    expect(note.textContent).toContain("上一步的画面");
+    expect(note.textContent).toContain("结果会出现在下面的活动记录里");
+
+    // Without any frame, the placeholder names the running step instead of saying it is preparing
+    // the next one while a call is already running.
+    rerender(
+      <DLiveDisplay {...props({ task: filesTask, view: filesView, observation: observation([]) })} />
+    );
+    expect(container.querySelector("[data-lf-live-stale-note]")).toBeNull();
+    const placeholder = container.querySelector("[data-lf-live-placeholder]")!.textContent!;
+    expect(placeholder).toContain("这一步（写入布局修复）没有实时画面");
+    expect(placeholder).toContain("结果会出现在下面的活动记录里");
+    expect(placeholder).not.toContain("AI 正在准备下一步");
+  });
+
+  it("waits for the current step's frame instead of calling an older same-kind frame live", () => {
+    const browserTask = task({
+      calls: [
+        call({
+          trace: "tr-new",
+          planStep: 1,
+          tool: "browser.open",
+          title: "打开新页面",
+          window: "browser",
+          rawState: "running",
+          sessionId: "browser-new"
+        })
+      ]
+    });
+    const browserView = aiTaskView(browserTask, { nowMs: AT + 1_000 });
+    const oldBrowser = observation([
+      frame({
+        sessionId: "browser-old",
+        kind: "browser",
+        tool: "browser.open",
+        call: "tr-old",
+        frame: { format: "image", mime: "image/png", data: "b2xk", bytes: 3, width: 742, height: 488 }
+      })
+    ]);
+    const { container } = render(
+      <DLiveDisplay {...props({ task: browserTask, view: browserView, observation: oldBrowser })} />
+    );
+    const card = container.querySelector('[data-lf-live-display="true"]')!;
+    expect(card.getAttribute("data-lf-live-badge")).toBe("stale");
+    expect(card.getAttribute("data-lf-live-kind")).toBe("browser");
+    expect(container.querySelector("[data-lf-live-image]")!.getAttribute("alt")).toBe("上一步的画面");
+    expect(container.querySelector("[data-lf-live-stale-note]")!.textContent).toContain(
+      "正在等待这一步（打开新页面）的画面"
+    );
   });
 
   it("shows paused with the last frame kept, and disconnected wins over paused like the topbar", () => {
@@ -234,8 +335,14 @@ describe("DLiveDisplay expanded view", () => {
 
     fireEvent.click(dialog.querySelector('[data-lf-live-tab="browser"]')!);
     expect(dialog.querySelector('[data-lf-live-panel-stage] [data-lf-live-image]')!.getAttribute("src")).toBe("data:image/png;base64,aGVsbG8=");
+    expect(dialog.querySelector("[data-lf-live-panel-badge]")!.getAttribute("data-lf-live-panel-badge")).toBe("stale");
+    expect(dialog.querySelector("[data-lf-live-panel-stale-note]")!.textContent).toContain("上一步的画面");
     fireEvent.click(dialog.querySelector('[data-lf-live-tab="terminal"]')!);
     expect(dialog.querySelector('[data-lf-live-panel-stage] [data-lf-live-output="terminal"]')!.textContent).toContain("npm run build");
+    expect(dialog.querySelector("[data-lf-live-panel-badge]")!.getAttribute("data-lf-live-panel-badge")).toBe("stale");
+    fireEvent.click(dialog.querySelector('[data-lf-live-tab="run"]')!);
+    expect(dialog.querySelector("[data-lf-live-panel-badge]")!.getAttribute("data-lf-live-panel-badge")).toBe("live");
+    expect(dialog.querySelector("[data-lf-live-panel-stale-note]")).toBeNull();
     expect(dialog.textContent).toContain("只读查看，不会打断 AI");
     expect(dialog.textContent).toContain("Esc");
 
