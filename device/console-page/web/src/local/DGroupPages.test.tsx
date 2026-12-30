@@ -255,8 +255,10 @@ describe("DGroupOverview", () => {
     expect(q("[data-lf-group-my-role]").textContent).toBe("管理员");
     expect(q('[data-lf-group-stat="role"]').textContent).toContain("这台机器 workshop");
     expect(q("[data-lf-group-pending-count]").textContent).toBe("1");
-    expect(q('[data-lf-group-stat="anchor"]').textContent).toContain("离线保存");
-    expect(q('[data-lf-group-stat="anchor"]').textContent).toContain(ANCHOR_FP);
+    const anchorStat = q('[data-lf-group-stat="anchor"]').textContent;
+    expect(anchorStat).toContain("公钥已配置");
+    expect(anchorStat).toContain(ANCHOR_FP);
+    expect(anchorStat).not.toContain("离线保存");
 
     // Member rows: one per canonical member, with observed presence and no fake online state.
     const rows = qa("[data-lf-overview-machine]");

@@ -285,6 +285,9 @@ describe("one-button AI access — first level", () => {
     const qr = document.querySelector("[data-lf-ai-connect-qr]") as HTMLImageElement;
     expect(qr.getAttribute("src") ?? "").toMatch(/^data:image\/svg\+xml;charset=utf-8,/);
     expect(decodeURIComponent((qr.getAttribute("src") ?? "").replace(/^data:image\/svg\+xml;charset=utf-8,/, ""))).toContain("<svg ");
+    const connectPrompt = document.querySelector(".dconn-result-prompt")?.textContent ?? "";
+    expect(connectPrompt).toContain("复制后粘贴到你的客户端");
+    expect(connectPrompt).not.toContain("扫码");
     // The connection code is a credential: it is copied and drawn, never inline token text.
     expect(document.body.textContent ?? "").not.toContain("srm_tok-new-1");
     await waitFor(() => expect(document.querySelector('[data-lf-ai-client="token:tok-new-1"]')).toBeTruthy());
@@ -490,6 +493,9 @@ describe("one-button AI access — advanced exceptions", () => {
     expect(clipboardText).toContain("permission / 权限: view only");
     expect(clipboardText).toContain("expiry / 期限: 30 minutes");
     expect(document.querySelector("[data-lf-ai-temp-qr]")).toBeTruthy();
+    const tempPrompt = document.querySelector("[data-lf-ai-temp-result] .dconn-result-prompt")?.textContent ?? "";
+    expect(tempPrompt).toContain("复制后粘贴到你的客户端");
+    expect(tempPrompt).not.toContain("扫码");
     expect(document.body.textContent ?? "").not.toContain("srm_tok-new-1");
     await waitFor(() => expect(document.querySelector('[data-lf-ai-client="token:tok-new-1"]')).toBeTruthy());
     expect((document.querySelector('[data-lf-ai-client="token:tok-new-1"]')?.textContent ?? "")).toContain("30 分钟内有效");

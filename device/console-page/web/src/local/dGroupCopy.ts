@@ -169,13 +169,21 @@ export function dDeviceName(status: HostlessStatus | null, id: string): string {
   return id.length > 12 ? `${id.slice(0, 12)}…` : id;
 }
 
+/** Local wall-clock `YYYY-MM-DD HH:mm`; the page never labels sync times as UTC. */
+function localMinute(ms: number): string {
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return "—";
+  const p2 = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${p2(date.getMonth() + 1)}-${p2(date.getDate())} ${p2(date.getHours())}:${p2(date.getMinutes())}`;
+}
+
 export function dSyncLine(status: HostlessStatus | null): string {
   if (status === null) return "—";
   const label = D_SYNC[status.sync.state] ?? status.sync.state;
   const merged = status.sync.lastSyncedMs !== null
     ? tr(
-        ` · 最近合并 ${new Date(status.sync.lastSyncedMs).toISOString().replace("T", " ").slice(0, 16)} UTC`,
-        ` · last merged ${new Date(status.sync.lastSyncedMs).toISOString().replace("T", " ").slice(0, 16)} UTC`
+        ` · 最近合并 ${localMinute(status.sync.lastSyncedMs)}`,
+        ` · last merged ${localMinute(status.sync.lastSyncedMs)}`
       )
     : "";
   return `${label}${merged}`;

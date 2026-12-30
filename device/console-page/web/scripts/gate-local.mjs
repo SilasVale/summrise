@@ -1729,6 +1729,14 @@ async function runLocalLeg(browser, html, evidenceDir) {
     assert(!createText.includes('在这台电脑上运行下面的命令'), 'anchor key is generated off this computer');
     assert(!createText.includes('64-hex anchor public key'), 'anchor placeholder is localized');
     assertEqual(await page.locator('[data-lf-create-anchor-command-copy]').count(), 1, 'anchor command copy button');
+    // The secondary button goes back to the onboarding choices, never sideways into Join group.
+    assertEqual(await page.locator('[data-lf-create-back]').innerText(), '返回选择', 'create back label');
+    await page.locator('[data-lf-create-back]').click();
+    await waitFor(async () => (await page.locator('[data-lf-group-panel]').count()) === 0, { label: 'create back closes the sheet' });
+    await waitFor(() => page.locator('[data-lf-onboarding]').isVisible(), { label: 'onboarding choices after create back' });
+    assert((await page.locator('[data-lf-onboarding]').innerText()).includes('仅使用本机（推荐）'), 'create back returns to the three choices');
+    await page.click('[data-lf-onboard-create]');
+    await waitFor(async () => (await page.locator('[data-lf-create-name]').count()) === 1, { label: 'create group sheet reopened' });
     await settle(page);
     await shot(page, evidenceDir, 'onboarding-create-group.png');
     await page.click('[data-lf-group-close]');
@@ -1777,6 +1785,9 @@ async function runLocalLeg(browser, html, evidenceDir) {
     assertEqual(new URL(page.url()).hash, '#settings/access', 'CTA lands on #settings/access');
     assertEqual(await page.locator('[data-lf-rail] [aria-current="page"]').getAttribute('data-lf-rail-btn'), 'settings', 'settings rail active');
     assertEqual(await page.locator('[data-lf-settings-tab="access"]').getAttribute('aria-selected'), 'true', 'AI 接入 tab selected');
+    const settingsLede = await page.locator('.ds-lede').innerText();
+    assert(settingsLede.includes('工具、插件、长期记忆和进程'), `settings lede names long-term memory, not RAM: ${settingsLede}`);
+    assert(!settingsLede.includes('工具、插件、内存和进程'), 'settings lede does not call long-term memory 内存');
     assertEqual(await page.locator('[data-lf-access-page], [data-lf-access-mode="page"]').count(), 0, 'old Access page not mounted');
     // Before a client connects, the access page names the connect action and an empty connected
     // list; the install row appears only after the connect flow hands out a code. This is the
@@ -1815,6 +1826,9 @@ async function runLocalLeg(browser, html, evidenceDir) {
     assert((qrSrc ?? '').startsWith('data:image/svg+xml;charset=utf-8,'), `QR is an inline SVG: ${(qrSrc ?? '').slice(0, 40)}`);
     const qrSvg = decodeURIComponent((qrSrc ?? '').replace('data:image/svg+xml;charset=utf-8,', ''));
     assert(qrSvg.includes('<svg ') && qrSvg.includes('<path d="M'), 'QR SVG has a matrix');
+    const connectPrompt = await page.locator('.dconn-result-prompt').first().innerText();
+    assert(connectPrompt.includes('复制后粘贴到你的客户端'), `connect prompt tells the operator to paste the code: ${connectPrompt}`);
+    assert(!connectPrompt.includes('扫码'), 'connect prompt never asks the AI to scan the QR');
     const qrBox = await qr.boundingBox();
     assert(qrBox !== null && qrBox.width >= 150 && qrBox.height >= 150, `QR is laid out: ${JSON.stringify(qrBox)}`);
     await waitFor(async () => (await page.locator('[data-lf-ai-client="install"]').count()) === 1, { label: 'install row appears' });
@@ -2856,6 +2870,8 @@ async function runDevicesLeg(browser, html, evidenceDir) {
     await waitFor(async () => page.locator('[data-lf-group-details]').evaluate((el) => el.open), { label: 'group details open' });
     const detailsText = await page.locator('[data-lf-group-details]').innerText();
     assert(detailsText.includes(GROUP_ID) && detailsText.includes('恢复锚点'), 'group details carry the ID and anchor');
+    assertEqual(await page.locator('[data-lf-group-anchor-stat]').innerText(), '公钥已配置', 'anchor state names the public key, not offline storage');
+    assert(detailsText.includes('日常管理员变更') && detailsText.includes('不需要锚点'), 'anchor note explains when recovery is actually needed');
     await settle(page);
     await shot(page, evidenceDir, 'settings-devices-overview-details.png');
     await page.click('[data-lf-group-details] > summary');

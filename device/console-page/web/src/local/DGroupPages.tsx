@@ -755,20 +755,11 @@ function OverviewBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
   }
 
   const roleValue = D_ROLE[status.role] ?? (status.role !== "" ? status.role : "—");
-  const anchorBadge = recoveryNeeded ? (
-    <Tag tone="amber">{tr("需要恢复", "Recovery needed")}</Tag>
-  ) : status.anchor.configured ? (
-    <Tag tone="green">{tr("离线保存", "Kept offline")}</Tag>
-  ) : null;
   const anchorSub = recoveryNeeded
-    ? status.anchor.fingerprint !== null
-      ? tr(`需要锚点签名的恢复 · 指纹 ${status.anchor.fingerprint}`, `Needs anchor-signed recovery · fingerprint ${status.anchor.fingerprint}`)
-      : tr("需要锚点签名的恢复", "Needs anchor-signed recovery")
+    ? tr("需要锚点签名的恢复", "Needs anchor-signed recovery")
     : status.anchor.configured
-      ? status.anchor.fingerprint !== null
-        ? tr(`ed25519 · 指纹 ${status.anchor.fingerprint}`, `ed25519 · fingerprint ${status.anchor.fingerprint}`)
-        : tr("ed25519 · 已配置", "ed25519 · configured")
-      : tr("未配置：移除管理员或离开群组前需要配置", "Not configured: needed before removing an admin or leaving");
+      ? "ed25519"
+      : null;
   const anchorStat = recoveryNeeded ? "needed" : status.anchor.configured ? "configured" : "unconfigured";
 
   return (
@@ -1229,13 +1220,15 @@ function OverviewBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
             <div className="d-group-anchor-row" data-lf-group-stat="anchor">
               <strong>{tr("恢复锚点", "Recovery anchor")}</strong>
               <span data-lf-group-anchor-stat={anchorStat}>
-                {status.anchor.configured ? tr("已配置", "Configured") : tr("未配置", "Not configured")}
+                {recoveryNeeded
+                  ? tr("需要恢复", "Recovery needed")
+                  : status.anchor.configured
+                    ? tr("公钥已配置", "Public key configured")
+                    : tr("未配置", "Not configured")}
               </span>
-              {anchorBadge}
               <span data-lf-group-anchor-line="true" data-lf-group-info-anchor="true">
                 {status.anchor.configured ? (
                   <>
-                    <span className="d-group-tag is-green">{tr("已配置", "Configured")}</span>{" "}
                     {status.anchor.fingerprint !== null ? (
                       <code className="d-group-code is-inline" data-lf-group-anchor-fingerprint="true">
                         {status.anchor.fingerprint}
@@ -1244,17 +1237,15 @@ function OverviewBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
                       <span className="d-group-muted">{tr("无指纹", "No fingerprint")}</span>
                     )}
                   </>
-                ) : (
-                  <span className="d-group-tag is-amber">{tr("未配置", "Not configured")}</span>
-                )}
+                ) : null}
               </span>
-              <span className="d-group-muted">{anchorSub}</span>
+              {anchorSub !== null && <span className="d-group-muted">{anchorSub}</span>}
             </div>
             <p className="d-group-info-note" data-lf-group-anchor-note="true">
               {status.anchor.configured
                 ? tr(
-                    "移除管理员或离开群组需要离线保存的恢复锚点；日常变更由管理员共同确认。",
-                    "Removing an admin or leaving the group needs the offline recovery anchor; routine changes are co-signed by admins."
+                    "恢复锚点用于管理员冲突、唯一管理员丢失或离开等需要锚点签名的恢复；日常管理员变更由管理员共同确认，不需要锚点。私钥应离线保存在另一台设备或离线介质上，本机只保存公钥。",
+                    "The recovery anchor is used for recovery that needs an anchor signature, such as an admin conflict or a lost or leaving sole admin; routine admin changes are co-signed by admins and do not need the anchor. Keep the private key offline on another device or offline medium; this machine stores only the public key."
                   )
                 : tr(
                     "恢复锚点未配置：需要锚点签名的管理员变更与恢复无法完成。请联系管理员在「群组管理」中配置离线锚点公钥。",
@@ -1694,8 +1685,8 @@ function CoSignCard(props: {
         id="dgm-cosign-title"
         title={tr("管理员共同确认", "Admin co-signing")}
         sub={tr(
-          "变更由管理员共同确认；移除管理员或离开群组还需要恢复锚点。",
-          "Changes are co-signed by admins; removing an admin or leaving the group also needs the recovery anchor."
+          "变更由管理员共同确认；管理员冲突、唯一管理员丢失或离开等无法用共同确认解决的情况才需要恢复锚点。",
+          "Changes are co-signed by admins; anchor recovery is needed only when co-signing cannot resolve it, such as an admin conflict or a lost or leaving sole admin."
         )}
       />
       {!isAdmin && (
@@ -1845,7 +1836,7 @@ function CoSignCard(props: {
                   tr("无指纹", "No fingerprint")
                 )}
                 {" · "}
-                {tr("离线保存", "kept offline")}
+                {tr("本机保存公钥", "public key stored here")}
               </span>
             ) : (
               <span>{tr("未配置：请管理员用离线锚点公钥完成配置。", "Not configured: an admin configures it from the offline anchor public key.")}</span>
@@ -2141,8 +2132,8 @@ function MachinesBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
           id="dgm-machines-title"
           title={tr("成员机器", "Member machines")}
           sub={tr(
-            "成员由管理员共同确认加入；每台机器自己持有的群组状态决定它的角色与归属。",
-            "Members are added by admin co-signing; each machine's own group state decides its role and membership."
+            "成员用管理员发出的邀请链接或邀请码加入；每台机器自己持有的群组状态决定它的角色与归属。",
+            "Members join with an invite link or code from an admin; each machine's own group state decides its role and membership."
           )}
           actions={
             <>
@@ -2333,8 +2324,8 @@ function MachinesBody(props: DGroupCommonProps & { status: HostlessStatus }): JS
               : !canRead
                 ? tr("群组状态读取失败，在线状态未读取。", "The group state read failed, so online status was not read.")
                 : tr(
-                    "成员由管理员共同确认加入或移除；离线机器仍保留在群组里。移除管理员或机器在「群组管理」中发起并需要共同确认。",
-                    "Members are added or removed by admin co-signing; offline machines stay in the group. Removing an admin or machine is started in Group management and needs co-signing."
+                    "成员用管理员发出的邀请加入；移除普通成员由一位管理员即可，移除管理员、管理员离开等管理员变更需要其他管理员共同确认。离线机器仍保留在群组里。",
+                    "Members join by invite from an admin; a single admin can remove a non-admin member, while admin changes such as removing an admin or an admin leaving need other admins to co-sign. Offline machines stay in the group."
                   )}
         </p>
       </section>

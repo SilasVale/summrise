@@ -62,8 +62,8 @@ export function DSettings(props: DSettingsProps) {
             <h1>{tr("设置", "Settings")}</h1>
             <p className="ds-lede">
               {tr(
-                "连接 AI、更新版本、管理电脑与群组；工具、插件、内存和进程等高级选项收在这里。",
-                "Connect AI, update, manage computers and groups; tools, plugins, memory and processes are under Advanced."
+                "连接 AI、更新版本、管理电脑与群组；工具、插件、长期记忆和进程等高级选项收在这里。",
+                "Connect AI, update, manage computers and groups; tools, plugins, long-term memory and processes are under Advanced."
               )}
             </p>
           </div>

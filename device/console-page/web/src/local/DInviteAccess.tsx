@@ -893,7 +893,7 @@ export function DInviteAccess(props: DInviteAccessProps) {
                     </button>
                   )}
                 </div>
-                <p className="dconn-result-prompt">{tr("把连接码发给 AI，或让 AI 扫码。", "Send the code to the AI, or let the AI scan the QR code.")}</p>
+                <p className="dconn-result-prompt">{tr("把连接码发给 AI（复制后粘贴到你的客户端）。二维码和上面的文本是同一个连接。", "Send the code to the AI (copy it and paste it into your client). The QR code and the text above are the same connection.")}</p>
                 <p className="dinv-note dconn-permission">{connectionPermission(connection)}</p>
                 <p className="dconn-tiny">{tr("连接码只显示这一次，请现在发给 AI。", "The code is shown only this time; send it to the AI now.")}</p>
               </div>
@@ -1032,7 +1032,7 @@ export function DInviteAccess(props: DInviteAccessProps) {
                             {tempCopyState === "copied" ? tr("已复制临时连接码", "Temporary code copied") : tr("复制临时连接码", "Copy temporary code")}
                           </button>
                         </div>
-                        <p className="dconn-result-prompt">{tr("把临时连接码发给 AI，或让 AI 扫码。", "Send the temporary code to the AI, or let it scan the QR code.")}</p>
+                        <p className="dconn-result-prompt">{tr("把临时连接码发给 AI（复制后粘贴到你的客户端）。二维码和上面的文本是同一个连接。", "Send the temporary code to the AI (copy it and paste it into your client). The QR code and the text above are the same connection.")}</p>
                         <p className="dinv-note">{tempPermission(tempConnection)}</p>
                       </div>
                     </div>

@@ -1004,8 +1004,13 @@ export function DGroupPanel(props: DGroupPanelProps) {
           <button type="submit" className="d-btn primary" data-lf-create-submit="true" disabled={busy !== null}>
             {busy === "create" ? tr("正在创建…", "Creating…") : tr("创建群组", "Create group")}
           </button>
-          <button type="button" className="d-btn" onClick={() => go(status !== null && joined ? "group" : "join")}>
-            {tr("返回", "Back")}
+          <button
+            type="button"
+            className="d-btn"
+            data-lf-create-back="true"
+            onClick={() => (joined ? go("group") : props.onClose())}
+          >
+            {joined ? tr("返回群组面板", "Back to group panel") : tr("返回选择", "Back to choices")}
           </button>
         </div>
       </form>
