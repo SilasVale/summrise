@@ -165,8 +165,21 @@ describe("RunsPage", () => {
     expect(screen.getByText("Its run history cannot be read.")).toBeInTheDocument();
   });
 
-  it("keeps the route's refusal as the title when the history read fails", async () => {
+  it("shows the machine's refusal sentence and next step for the history read", async () => {
     mocked.mockRejectedValueOnce(new ToolError("the machine refused runs.list", 200, null, true));
+
+    render(<RunsPage grant={GRANT} />);
+
+    const refusal = await screen.findByRole("alert");
+    expect(refusal).toHaveTextContent(
+      "The machine could not read the run history: the machine refused runs.list. Check that this computer's data folder is readable, then try again."
+    );
+    expect(refusal).not.toHaveTextContent(/check that the machine is online/i);
+    expect(refusal).toHaveAttribute("title", "the machine refused runs.list");
+  });
+
+  it("keeps the transport wording for a failed connection, not for a machine answer", async () => {
+    mocked.mockRejectedValueOnce(new ToolError("connect ECONNREFUSED", 0));
 
     render(<RunsPage grant={GRANT} />);
 
@@ -174,10 +187,24 @@ describe("RunsPage", () => {
     expect(refusal).toHaveTextContent(
       "The run history could not be read. Refresh the history, or check that the machine is online."
     );
-    expect(refusal).toHaveAttribute("title", "the machine refused runs.list");
+    expect(refusal).not.toHaveTextContent(/The machine could not read/);
   });
 
-  it("names the run whose record could not be read, keeping the route's words as the title", async () => {
+  it("treats a valid JSON-RPC error from the machine as an answer, not an outage", async () => {
+    mocked.mockRejectedValueOnce(
+      new ToolError("the machine refused the arguments: unknown field offset", 200, -32602, false)
+    );
+
+    render(<RunsPage grant={GRANT} />);
+
+    const refusal = await screen.findByRole("alert");
+    expect(refusal).toHaveTextContent(
+      "The machine could not read the run history: the machine refused the arguments: unknown field offset."
+    );
+    expect(refusal).not.toHaveTextContent(/check that the machine is online/i);
+  });
+
+  it("names the run whose record could not be read, with the machine's sentence visible", async () => {
     mocked.mockImplementation(async (_grant, name) => {
       if (name === "runs.list") return JSON.stringify([HELLO]);
       if (name === "runs.get") throw new ToolError("the machine refused runs.get", 200, null, true);
@@ -188,7 +215,9 @@ describe("RunsPage", () => {
     fireEvent.click(await screen.findByRole("button", { name: "echo hello" }));
 
     const refusal = await screen.findByRole("alert");
-    expect(refusal).toHaveTextContent("Run run-2 could not be read. Choose it again, or refresh the history.");
+    expect(refusal).toHaveTextContent(
+      "The machine could not read run run-2: the machine refused runs.get. Choose it again, or refresh the history."
+    );
     expect(refusal).toHaveAttribute("title", "the machine refused runs.get");
   });
 

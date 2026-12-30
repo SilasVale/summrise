@@ -50,6 +50,50 @@ const REASON_TEXT: Record<string, { zh: string; en: string }> = {
   previous_artifact_missing: { zh: "上一版的程序文件不在磁盘上，无法恢复。", en: "The previous version's executable is not on disk; nothing can be restored." }
 };
 
+/** Why a rollback POST was refused (the device's closed codes), with the next step in plain words. */
+const ROLLBACK_FAILURE_TEXT: Record<string, { zh: string; en: string }> = {
+  no_previous_version: {
+    zh: "恢复被拒绝：没有可恢复的上一版，当前版本没有改变。更新后会自动保留上一版；请刷新版本信息确认当前状态。",
+    en: "Restore refused: there is no previous version to restore, so the current version is unchanged. After an update the previous version is kept; refresh the version facts to confirm."
+  },
+  previous_pointer_unusable: {
+    zh: "恢复被拒绝：上一版指针不可用，当前版本没有改变。请刷新版本信息；如仍失败，查看本机日志或联系管理员。",
+    en: "Restore refused: the previous-version pointer is unusable and the current version is unchanged. Refresh the version facts; if it still fails, check the local logs or contact the administrator."
+  },
+  previous_sidecar_unreadable: {
+    zh: "恢复被拒绝：上一版的签名信息读不出来，当前版本没有改变。请刷新版本信息；如仍失败，查看本机日志或联系管理员。",
+    en: "Restore refused: the previous version's signed facts could not be read and the current version is unchanged. Refresh the version facts; if it still fails, check the local logs or contact the administrator."
+  },
+  previous_sidecar_mismatch: {
+    zh: "恢复被拒绝：上一版的签名信息不匹配，当前版本没有改变。请刷新版本信息；如仍失败，查看本机日志或联系管理员。",
+    en: "Restore refused: the previous version's signed facts do not match and the current version is unchanged. Refresh the version facts; if it still fails, check the local logs or contact the administrator."
+  },
+  previous_artifact_missing: {
+    zh: "恢复被拒绝：上一版的程序文件不在磁盘上，当前版本没有改变。请刷新版本信息；如仍失败，查看本机日志或联系管理员。",
+    en: "Restore refused: the previous version's executable is not on disk and the current version is unchanged. Refresh the version facts; if it still fails, check the local logs or contact the administrator."
+  },
+  rollback_failed: {
+    zh: "恢复被拒绝：启动器没有接受恢复，当前版本没有改变。请稍后重试，或查看本机日志。",
+    en: "Restore refused: the launcher did not accept the restore and the current version is unchanged. Try again shortly, or check the local logs."
+  },
+  audit_unavailable: {
+    zh: "恢复被拒绝：审计日志不可写，没有请求恢复，当前版本没有改变。请检查数据目录权限与磁盘空间。",
+    en: "Restore refused: the audit log is not writable, so no restore was requested and the current version is unchanged. Check the data folder permissions and free disk space."
+  },
+  loopback_only: {
+    zh: "恢复被拒绝：只允许在本机页面执行恢复，当前版本没有改变。请在这台电脑上打开本机页面（设置 → 更新）再试。",
+    en: "Restore refused: restore is only allowed from this computer's local page and the current version is unchanged. Open the local page on this computer (Settings → Update) and try again."
+  }
+};
+
+const ROLLBACK_FAILURE_FALLBACK = {
+  zh: "恢复被拒绝；当前版本没有改变。请刷新版本信息；如仍失败，查看本机日志或联系管理员。",
+  en: "Restore refused; the current version is unchanged. Refresh the version facts; if it still fails, check the local logs or contact the administrator."
+};
+
+/** A visible localized failure sentence plus the raw route answer kept for diagnostics (`title`). */
+type Failure = { text: string; detail: string | null };
+
 function parseVersion(value: unknown): UpdateVersion | null {
   if (typeof value !== "object" || value === null) return null;
   const record = value as Record<string, unknown>;
@@ -138,12 +182,12 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
   const [rollbackOpen, setRollbackOpen] = useState(false);
   const [rollbackState, setRollbackState] = useState<"idle" | "handed_off" | "switching" | "done" | "failed">("idle");
   const [rollbackMessage, setRollbackMessage] = useState<string | null>(null);
-  const [rollbackError, setRollbackError] = useState<string | null>(null);
+  const [rollbackError, setRollbackError] = useState<Failure | null>(null);
   const [versionBefore, setVersionBefore] = useState<string | null>(null);
   const [restartOpen, setRestartOpen] = useState(false);
   const [restartBusy, setRestartBusy] = useState(false);
   const [restartDone, setRestartDone] = useState(false);
-  const [restartError, setRestartError] = useState<string | null>(null);
+  const [restartError, setRestartError] = useState<Failure | null>(null);
   const restartLife = useRef(0);
   const timerRef = useRef<number | null>(null);
   useEffect(
@@ -286,14 +330,27 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
         const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
         const nested = typeof record.error === "object" && record.error !== null ? (record.error as Record<string, unknown>) : null;
         const code = typeof record.code === "string" ? record.code : typeof nested?.code === "string" ? nested.code : `http_${response.status}`;
-        const message =
+        const rawMessage =
           typeof record.message === "string"
             ? record.message
             : typeof nested?.message === "string"
               ? nested.message
-              : tr("恢复被拒绝；当前版本没有改变。", "Rollback was refused; the current version is unchanged.");
+              : "";
+        const mapped =
+          ROLLBACK_FAILURE_TEXT[code] ??
+          (REASON_TEXT[code] !== undefined
+            ? {
+                zh: `恢复被拒绝：${REASON_TEXT[code]!.zh}当前版本没有改变。请刷新版本信息；如仍失败，查看本机日志或联系管理员。`,
+                en: `Restore refused: ${REASON_TEXT[code]!.en} The current version is unchanged. Refresh the version facts; if it still fails, check the local logs or contact the administrator.`
+              }
+            : ROLLBACK_FAILURE_FALLBACK);
         setRollbackState("failed");
-        setRollbackError(`${message} (${code})`);
+        // The backend message is English and the code is an implementation name: keep both in the
+        // diagnostic title, never as the visible sentence.
+        setRollbackError({
+          text: tr(mapped.zh, mapped.en),
+          detail: rawMessage.trim() === "" ? code : `${rawMessage.trim()} (${code})`
+        });
         return;
       }
       const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
@@ -476,12 +533,13 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
         restarting = undefined;
       }
       if (restarting !== true) {
-        setRestartError(
-          tr(
-            "没有确认到重启：机器没有返回 restarting: true。",
-            "Restart not confirmed: the machine did not answer restarting: true."
-          )
-        );
+        setRestartError({
+          text: tr(
+            "重启请求已发送，但本机没有确认重启。请查看桌面托盘或应用窗口；应用恢复后刷新本页。",
+            "Restart was requested, but this computer did not confirm it. Check the desktop tray or the app window; refresh this page once the app is back."
+          ),
+          detail: `restart response: ${text.trim() === "" ? "(empty)" : text.trim()}`
+        });
         return;
       }
       setRestartOpen(false);
@@ -491,7 +549,13 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
       if (mine !== restartLife.current) return;
       const detail =
         cause instanceof Error && cause.message.trim() !== "" ? cause.message.trim() : tr("机器没有说明原因。", "The machine gave no reason.");
-      setRestartError(tr("没有确认到重启：", "Restart not confirmed: ") + detail);
+      setRestartError({
+        text: tr(
+          "没有确认到重启：本机服务可能正在重启。请稍等片刻，查看桌面托盘或应用窗口，恢复后刷新本页。",
+          "Restart not confirmed: the local service may be restarting. Wait a moment, check the desktop tray or the app window, and refresh this page once it is back."
+        ),
+        detail
+      });
     } finally {
       if (mine === restartLife.current) setRestartBusy(false);
     }
@@ -659,8 +723,8 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
             </div>
           )}
           {rollbackError !== null && (
-            <p className="dinv-error" role="alert" data-lf-update-error="true">
-              {rollbackError}
+            <p className="dinv-error" role="alert" data-lf-update-error="true" title={rollbackError.detail ?? undefined}>
+              {rollbackError.text}
             </p>
           )}
           <p className="dinv-note" data-lf-update-record="true">
@@ -696,8 +760,8 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
                 </div>
               )}
               {rollbackError !== null && (
-                <p className="dinv-error" role="alert" data-lf-update-error="true">
-                  {rollbackError}
+                <p className="dinv-error" role="alert" data-lf-update-error="true" title={rollbackError.detail ?? undefined}>
+                  {rollbackError.text}
                 </p>
               )}
             </>
@@ -757,8 +821,8 @@ export function DUpdateRollback(props: DUpdateRollbackProps) {
             </div>
           )}
           {restartError !== null && (
-            <p className="dinv-error" role="alert" data-lf-update-restart-error="true">
-              {restartError}
+            <p className="dinv-error" role="alert" data-lf-update-restart-error="true" title={restartError.detail ?? undefined}>
+              {restartError.text}
             </p>
           )}
           {restartDone && (

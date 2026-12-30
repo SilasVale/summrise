@@ -5,7 +5,7 @@ import { Moment } from "./Clock";
 import { clockTime, exactMoment, isoDate, message } from "./format";
 import { useRequestGate } from "./requests";
 import { age } from "./age";
-import { callTool, type Grant } from "./terminal";
+import { callTool, ToolError, type Grant } from "./terminal";
 import { Skeleton } from "./ui/Skeleton";
 import "./styles/records.css";
 import {
@@ -146,12 +146,21 @@ export function RunsPage({
           tr("无法读取这台电脑的运行历史。", "The machine's run history could not be read.")
         );
       }
+      // A device refusal (or a valid JSON-RPC error from the machine) is the machine answering, not
+      // a transport outage: show its sentence and a next step instead of blaming the connection.
+      const refused = cause instanceof ToolError && (cause.fromDevice || cause.status === 200);
+      const sentence = message(cause);
       setHistoryError({
-        text: tr(
-          "无法读取运行历史。请刷新历史，或检查机器是否在线。",
-          "The run history could not be read. Refresh the history, or check that the machine is online."
-        ),
-        detail: message(cause)
+        text: refused
+          ? tr(
+              `机器无法读取运行历史：${sentence}。请检查这台电脑的数据目录是否可读，然后重试。`,
+              `The machine could not read the run history: ${sentence}. Check that this computer's data folder is readable, then try again.`
+            )
+          : tr(
+              "无法读取运行历史。请刷新历史，或检查机器是否在线。",
+              "The run history could not be read. Refresh the history, or check that the machine is online."
+            ),
+        detail: sentence
       });
     } finally {
       if (!historyGate.stale(ticket)) setLoadingHistory(false);
@@ -228,12 +237,19 @@ export function RunsPage({
       } catch (cause) {
         if (detailGate.stale(ticket)) return;
         setDetail(null);
+        const refused = cause instanceof ToolError && (cause.fromDevice || cause.status === 200);
+        const sentence = message(cause);
         setDetailError({
-          text: tr(
-            `无法读取运行 ${row.id}。请重新选择它，或刷新历史。`,
-            `Run ${row.id} could not be read. Choose it again, or refresh the history.`
-          ),
-          detail: message(cause)
+          text: refused
+            ? tr(
+                `机器无法读取运行 ${row.id}：${sentence}。请重新选择它，或刷新历史。`,
+                `The machine could not read run ${row.id}: ${sentence}. Choose it again, or refresh the history.`
+              )
+            : tr(
+                `无法读取运行 ${row.id}。请重新选择它，或刷新历史。`,
+                `Run ${row.id} could not be read. Choose it again, or refresh the history.`
+              ),
+          detail: sentence
         });
       } finally {
         // A superseded answer cannot release the request that replaced it.

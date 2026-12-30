@@ -48,7 +48,7 @@ type Post = { url: string; contentType: string; body: string };
 function makeServer(options: {
   canRollback?: boolean;
   initial?: { version: string; channel: string | null };
-  rollback?: "ok" | "network" | "refuse";
+  rollback?: "ok" | "network" | "refuse" | "audit" | "launcher" | "loopback" | "unknown";
   afterRollback?: { version: string; channel: string | null };
   /** What the simulated scheduler does after a valid manual check request. */
   updateCheck?: "start" | "downloading" | "none" | "unconfigured" | "error" | "network";
@@ -126,6 +126,18 @@ function makeServer(options: {
     if (url === "/api/local/update/rollback" && method === "POST") {
       if (options.rollback === "refuse") {
         return jsonReply(409, { error: { code: "no_previous_version", message: "no previous version is recorded" }, code: "no_previous_version", message: "no previous version is recorded" });
+      }
+      if (options.rollback === "audit") {
+        return jsonReply(503, { error: { code: "audit_unavailable", message: "the audit log is not writable; the rollback was not requested and nothing changed" }, code: "audit_unavailable", message: "the audit log is not writable; the rollback was not requested and nothing changed" });
+      }
+      if (options.rollback === "launcher") {
+        return jsonReply(500, { error: { code: "rollback_failed", message: "the launcher refused to restore; nothing was changed" }, code: "rollback_failed", message: "the launcher refused to restore; nothing was changed" });
+      }
+      if (options.rollback === "loopback") {
+        return jsonReply(403, { error: { code: "loopback_only", message: "loopback page only" }, code: "loopback_only", message: "loopback page only" });
+      }
+      if (options.rollback === "unknown") {
+        return jsonReply(500, { error: { code: "brand_new_refusal", message: "internal English detail" }, code: "brand_new_refusal", message: "internal English detail" });
       }
       if (options.rollback === "network") {
         // The service exits while handing off: the version flips on the next read.
@@ -237,11 +249,41 @@ describe("更新", () => {
     fireEvent.click(confirmRollback());
     await waitFor(() => expect(document.querySelector("[data-lf-update-error]")).toBeTruthy());
     const error = document.querySelector("[data-lf-update-error]")?.textContent ?? "";
-    expect(error).toContain("no previous version is recorded");
-    expect(error).toContain("no_previous_version");
+    // The visible sentence is the localized reason and next step; the backend's English message
+    // and the code stay only in the diagnostic title.
+    expect(error).toContain("恢复被拒绝：没有可恢复的上一版，当前版本没有改变");
+    expect(error).not.toContain("no previous version is recorded");
+    expect(error).not.toContain("no_previous_version");
+    expect(document.querySelector("[data-lf-update-error]")?.getAttribute("title")).toBe(
+      "no previous version is recorded (no_previous_version)"
+    );
     expect(document.querySelector("[data-lf-update-current]")?.textContent).toBe("2.2.16");
     expect(document.querySelector("[data-lf-update-message]")?.getAttribute("data-lf-update-message")).toBe("failed");
     expect(document.querySelector("[data-lf-update-rollback-panel]")).toBeNull();
+  });
+
+  it("maps launcher, audit and unknown rollback refusals to plain reasons with their next step", async () => {
+    for (const [mode, expected, code, raw] of [
+      ["launcher", "恢复被拒绝：启动器没有接受恢复，当前版本没有改变", "rollback_failed", "the launcher refused to restore; nothing was changed"],
+      ["audit", "恢复被拒绝：审计日志不可写，没有请求恢复，当前版本没有改变", "audit_unavailable", "the audit log is not writable"],
+      ["loopback", "恢复被拒绝：只允许在本机页面执行恢复，当前版本没有改变", "loopback_only", "loopback page only"],
+      ["unknown", "恢复被拒绝；当前版本没有改变。请刷新版本信息", "brand_new_refusal", "internal English detail"]
+    ] as const) {
+      const server = makeServer({ rollback: mode });
+      const view = render(<DUpdateRollback fetchFn={server.fetchFn} pollMs={5} pollCount={3} />);
+      await waitFor(() => expect(document.querySelector("[data-lf-update-current]")?.textContent).toBe("2.2.16"));
+      fireEvent.click(rollbackButton());
+      fireEvent.click(confirmRollback());
+      await waitFor(() => expect(document.querySelector("[data-lf-update-error]")).toBeTruthy());
+      const error = document.querySelector("[data-lf-update-error]") as HTMLElement;
+      expect(error.textContent).toContain(expected);
+      expect(error.textContent).not.toContain(code);
+      expect(error.textContent).not.toContain(raw);
+      expect(error.getAttribute("title")).toContain(code);
+      expect(error.getAttribute("title")).toContain(raw);
+      expect(document.querySelector("[data-lf-update-current]")?.textContent).toBe("2.2.16");
+      view.unmount();
+    }
   });
 
   it("folds the restore section to one honest line when there is no previous version", async () => {
@@ -294,15 +336,23 @@ describe("更新", () => {
     fireEvent.click(document.querySelector("[data-lf-update-restart]")!);
     fireEvent.click(document.querySelector("[data-lf-update-restart-confirm]")!);
     await waitFor(() =>
-      expect(document.querySelector("[data-lf-update-restart-error]")?.textContent).toContain("没有确认到重启：connection dropped")
+      expect(document.querySelector("[data-lf-update-restart-error]")?.textContent).toContain(
+        "没有确认到重启：本机服务可能正在重启。请稍等片刻，查看桌面托盘或应用窗口，恢复后刷新本页。"
+      )
     );
+    expect(document.querySelector("[data-lf-update-restart-error]")?.textContent).not.toContain("connection dropped");
+    expect(document.querySelector("[data-lf-update-restart-error]")?.getAttribute("title")).toBe("connection dropped");
     expect(document.querySelector("[data-lf-update-restart-status]")).toBeNull();
     expect(document.querySelector("[data-lf-update-restart-panel]")).not.toBeNull();
     mode = "false";
     fireEvent.click(document.querySelector("[data-lf-update-restart-confirm]")!);
     await waitFor(() =>
-      expect(document.querySelector("[data-lf-update-restart-error]")?.textContent).toContain("restarting: true")
+      expect(document.querySelector("[data-lf-update-restart-error]")?.textContent).toContain(
+        "重启请求已发送，但本机没有确认重启。请查看桌面托盘或应用窗口；应用恢复后刷新本页。"
+      )
     );
+    expect(document.querySelector("[data-lf-update-restart-error]")?.textContent).not.toContain("restarting");
+    expect(document.querySelector("[data-lf-update-restart-error]")?.getAttribute("title")).toContain('{"restarting":false}');
     expect(document.querySelector("[data-lf-update-restart-status]")).toBeNull();
     view.unmount();
   });
