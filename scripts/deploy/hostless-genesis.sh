@@ -4,7 +4,7 @@
 # Runs `summrise-device hostless-genesis <subcommand> ...`: an offline or stopped-host command
 # that never binds a listener. It never starts hostless group traffic and never touches the
 # running 2.2.0 canary; cutover/flag-day steps remain operator actions (see
-# docs/operations/hostless-migration-runbook.md).
+# the hostless migration/rollback runbook (git history)).
 #
 #   scripts/deploy/hostless-genesis.sh <subcommand> [options]
 #   scripts/deploy/hostless-genesis.sh --help

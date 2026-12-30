@@ -1,60 +1,33 @@
 # Connecting an AI client
 
-> **2026-12-29 update (current canary `v2.2.20`; rollback `2.2.19`, with 2.2.18/2.2.17/2.2.16/2.2.15/2.2.14/2.2.13/2.2.12/2.2.11/2.2.10/2.2.9/2.2.8/2.2.7/2.2.6/2.2.5/2.2.4
-> also retained).** `v2.2.20` is a task-list ghost-fix patch release on 2.2.19: no change to the
-> AI door, client contract, Task API, token format, protocol or page layout. The local `/events`
-> opening tail is marked as replay and ignored by the page's AI task state, the live
-> `operator.tasks_cleared` event is applied, and authoritative `/api/local/tasks?limit=64` reads
-> reconcile the list, so cleared release/acceptance test tasks no longer return as ghost rows;
-> the 2.2.19 page (quiet task thread, browser-following first-visit language, `清除测试任务 (N)` /
-> `Clear test tasks (N)` + `POST /api/local/operator/tasks/clear-tests {}`, release-cleanup
-> ended-test clearing) stands. The one-button **连接 AI** access page (one connection code + QR,
-> one merged `已连接的 AI` list, `高级选项`) and the read-only `操作显示` card in a running task
-> (with its `放大` dialog) ship on the page; AI doors still require `X-Summrise-Client-Id` +
-> `X-Summrise-Client-Name` (optional `-Version`) and a running task (`task.begin`, title required)
-> before non-ambient work, and audit rows carry client identity and
-> `task_id`/`run_id`/`session_id`/`txn_id`. The hard contract stays **enforced**. E2a signing is
-> **internal trust only** (E2b public trust OWNER/open; the internal root is installed on 9VH/84T).
-> The page renders no pause/approval/takeover/end control; page access generates scoped,
-> short-lived, revocable invites (text primary, QR optional; manual MCP fallback). A page-policy
-> change still revokes existing fleet tokens; policy responses say so (`tokens_revoked`,
-> `revokes_fleet_tokens`, `warning`) — re-issue tokens after a policy change. Hub and 9VH/84T on
-> 2.2.20 (`previous=2.2.19`); rollback `2.2.19`; evidence `/home/zss/lf-evidence/2.2.20-release/`;
-> acceptance unchanged (accepted canary, PARTIAL / WAIVED; `R-3` 2026-12-20 NOT RUN; 2.2.20 rerun
-> PASS (14/14 checks; standard /api/group/audit fanout complete this run: rows=24, r3=21, task_rows=20, target=20, probe=0, gaps=0)).
+> **Current: v2.2.21 (2026-12-30, Files paging patch on 2.2.20).** The AI doors and the client
+> contract below are unchanged from 2.2.20: `POST /mcp` (install token) and `POST /mcp/all`
+> (fleet token, explicit non-empty machine list, one direct hop to the target) require the
+> identity headers and a running task for non-ambient work. 2.2.21 adds `files.list` `offset`
+> paging (the old array/1000-entry refusal stays when `offset` is omitted), the Files tab follows
+> `next_offset` to a 5000-entry display bound, and a typed device refusal is no longer shown as a
+> network error (see "Files listing and paging"). No protocol, topology, group-state, data-layout,
+> token-format or page-layout change; page markers are 44 keys / 41 required (marker table
+> version 2.2.21). Hub (vm2, `role: node`) and 9VH/84T run 2.2.21, rollback target 2.2.20; E2a
+> signing is **internal trust only** (E2b public trust is OWNER/open). Acceptance remains the
+> signed 2026-12-20 **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN then; the 2.2.21 rerun
+> is evidence, not a new sign-off). See [RELEASE.md](RELEASE.md),
+> [MASTER-DESIGN.md](MASTER-DESIGN.md) and `/home/zss/lf-evidence/2.2.21-release/EVIDENCE.md`.
 
-> **Prior updates (2026-12-29 and earlier; historical):** the 2.2.19 page-fix record is in
-> [docs/history/2026-12-29-v2.2.19-release.md](history/2026-12-29-v2.2.19-release.md); the 2.2.18 page-fix record is in
-> [docs/history/2026-12-29-v2.2.18-release.md](history/2026-12-29-v2.2.18-release.md); the 2.2.17 patch record is in
-> [docs/history/2026-12-28-v2.2.17-release.md](history/2026-12-28-v2.2.17-release.md); the 2.2.16 single-release record is in
-> [docs/history/2026-12-27-v2.2.16-release.md](history/2026-12-27-v2.2.16-release.md); the 2.2.15
-> hardening record is in [docs/history/2026-12-27-v2.2.15-release.md](history/2026-12-27-v2.2.15-release.md); the 2.2.14 release record is in
-> [docs/history/2026-12-26-v2.2.14-release.md](history/2026-12-26-v2.2.14-release.md); 2.2.13 and
-> earlier updates are preserved in
-> [docs/history/2026-12-26-prior-state.md](history/2026-12-26-prior-state.md).
+The current local page declares `approval_ui=0` and renders no pause, approval, takeover,
+handback, end, cancel or retry control; approval and stop/resume are operator actions on the
+target machine (desktop tray/menu **Stop AI Work** / **Resume AI Work**, `scripts/operator-stop`,
+and the local operator API), as detailed in §Approvals. There is no public MCP origin and no
+operator sign-in. An AI client on a Summrise machine talks to a **localhost** endpoint on that
+machine with an AI-client token. The page and the AI share one language: **Task / Plan / Step /
+Call / Client / Holder**. `txn` is never shown to the AI or the page.
 
-**Status: final client contract, shipped in the operator-directed `v2.2.1` canary; final code
-`211a5973`, candidate HEAD `d4eef5d6`, release commit `339c84de` with tag `v2.2.1` (release
-`489217009`), and carried through 2.2.20.** The design home is
-[`design/2026-12-18-mcp-api.md`](design/2026-12-18-mcp-api.md) (rewritten under operator decision
-D11; earlier annotations are superseded background). Decisions D1–D11 are in
-`/mnt/build/lanes24/lf-evidence/final-ui-mcp/design/DECISIONS.md`; the historical closeout
-acceptance rows are in
-[`design/2026-12-19-final-ui-mcp-acceptance.md`](design/2026-12-19-final-ui-mcp-acceptance.md)
-(local rows `PASS`/`PARTIAL`, `[R]` rows `NOT RUN`, overall **PARTIAL / NOT RELEASABLE**; the
-2.2.1 canary did not re-verify any row). The hostless group base merged to `main` at `5ef77ce9`
-shipped in the 2.2.1 canary, and the hostless migration/cutover (R-2/S5) was executed on
-2026-12-20: vm2 is a hostless hub (`role: node`) and group `Local` has 3/3 machines online. The
-2026-12-20 acceptance is signed **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on
-2026-12-20); 2.2.20 is the current release (the 2026-12-29 v2.2.20 addendum records the 2.2.20
-reruns, rollback drill and cleanup; the 2026-12-29 v2.2.19 and 2.2.18 addenda and the 2026-12-27
-addendum record the earlier closeouts — none is a new sign-off). Current state:
-[status document](design/2026-12-17-local-first-status.md), [RELEASE.md](RELEASE.md).
-
-There is no public MCP origin and no operator sign-in. An AI client on a Summrise machine talks to
-a **localhost** endpoint on that machine with an AI-client token. The page and the AI share one
-language: **Task / Plan / Step / Call / Client / Holder**. `txn` is never shown to the AI or the
-page.
+This is the client contract for the two AI doors, shipped in the operator-directed `v2.2.1`
+canary and carried through 2.2.21. The design rationale is
+[MASTER-DESIGN.md](MASTER-DESIGN.md); release facts and the acceptance boundary are
+[RELEASE.md](RELEASE.md); build/operations commands are [OPERATIONS.md](OPERATIONS.md); the
+quickstart is [QUICKSTART.md](QUICKSTART.md); the wire shapes are
+[PROTOCOL-REFERENCE.md](PROTOCOL-REFERENCE.md); plugin contract: [PLUGINS.md](PLUGINS.md).
 
 ## The doors at a glance
 
@@ -67,8 +40,9 @@ page.
 | `/api/local/*`, `/api/group/*` | local device page surface | loopback + same-origin page gate; group member/epoch checked | page state, approvals, observation, operator controls | **page only**; never MCP tools; AI tokens cannot call them |
 
 Retired and not part of the product: the public console (`console.saisi.online`), the public MCP
-hostname (`mcp.saisi.online`), the hub-entry page/routes and per-device host doors. The 2.2.0 host
-role and its private listener are retained only for 2.2.0 rollback/history.
+hostname (`mcp.saisi.online`), the hub-entry page/routes and the per-device door routes. The
+retired 2.2.0 fixed-host mode and its private listener are kept only for 2.2.0 rollback; git
+history holds the old records.
 
 ## The local door (`POST /mcp`)
 
@@ -80,13 +54,14 @@ POST http://127.0.0.1:<port>/mcp
 Authorization: Bearer <the 64 hex characters in <data>/token>
 X-Summrise-Client-Id: dsh-local
 X-Summrise-Client-Name: DeepSeek Harness
-X-Summrise-Client-Version: 0.4.0-alpha.1
+X-Summrise-Client-Version: 0.4.0-rc.2
 Content-Type: application/json
 Accept: application/json, text/event-stream
 ```
 
-- **Port and token.** `<port>` is the value in `<data>\device.port` (e.g. `18090` on published
-  canary builds; compiled default `7737`). `<data>/token` (on a Windows install `<install>\data\token`; earlier releases used
+- **Port and token.** `<port>` is the value in `<data>\device.port` (e.g. `18080` on the 2.2.21
+  devices, `7737` on the hub; compiled fallback `7737`). `<data>/token` (on a Windows install
+  `<install>\data\token`; earlier releases used
   `C:\ProgramData\Summrise\token`) is the install token: 64 hex characters, protected to the service account and administrators,
   read at startup. Treat it as this machine's password: the page never prints it, and it must not go
   into a URL, repository, shell history or screenshot.
@@ -113,16 +88,16 @@ Accept: application/json, text/event-stream
   `plugins.add/remove/restart`) are never advertised. The token's `tools` allowlist filters the list too. `txn.*` is never advertised and is
   refused at call time on AI doors (§4). On `/mcp/all`, a multi-machine token's standard
   `tools/list` (no `arguments.device`) lists the gateway's own catalogue when its device is in
-  scope, otherwise the first in-scope machine's catalogue (2.2.5, F4); pass
+  scope, otherwise the first in-scope machine's catalogue; pass
   `params.arguments.device` to list another machine's catalogue.
 - **What the install token authorizes.** Standing permission for this machine's tools, including
   destructive ones, and for the core/full profile the credential is assigned. It does **not** waive
-  approval: the 2.2.14+ page declares `approval_ui=0`, so a Call that hits the confirmation policy
+  approval: the current page declares `approval_ui=0`, so a Call that hits the confirmation policy
   fails fast `approval_unavailable` when only non-approval viewers are connected (a legacy
   approval-capable `/events` viewer keeps the pending/allow/deny flow; §7). It does not grant page
   access or admin rights.
 
-## v2.2.16 AI client hard contract
+## AI client hard contract
 
 This applies to the two AI doors: local `/mcp` (install token) and `/mcp/all` (fleet token). The
 page bridges (`/api/local/mcp`, `/api/group/mcp`) and retained legacy doors are not AI doors and
@@ -205,8 +180,8 @@ the task id's 16-hex device prefix when `device` is omitted; an explicit `device
 that same machine; a prefix matching zero or several in-scope machines is `task_unknown` (never
 guessed). `device` is not a base `task.*` field on `/mcp`. For `tools/list`, which has no business
 arguments in standard MCP, a multi-machine token without `arguments.device` lists the gateway's
-own catalogue when its device is in scope, otherwise the first in-scope machine's catalogue
-(2.2.5, F4); an explicit `arguments.device` still selects another machine's catalogue. A
+own catalogue when its device is in scope, otherwise the first in-scope machine's catalogue;
+an explicit `arguments.device` still selects another machine's catalogue. A
 non-list call without `device` on a multi-machine token remains `-32602` ambiguous.
 
 **Call binding (Q1 = C).** Calls carry task context:
@@ -299,8 +274,8 @@ The device registry declares built-in tools in **15 capability groups** (`task`,
   silently for robustness and are never advertised twice. `/mcp/all` does not advertise duplicate
   flat aliases. Verify the real client's name handling before relying on aliases.
 
-Capability groups and what they do (the Tools tab lists the authoritative schema of every tool the
-machine advertises):
+Capability groups and what they do (the page's 设置 → 高级 → 工具目录 (Tool catalogue) lists the
+authoritative schema of every tool the machine advertises):
 
 | Group | Tools (names) | AI profile | Notes |
 |---|---|---|---|
@@ -308,7 +283,7 @@ machine advertises):
 | `browser` | `browser.list`, `browser.open`, `browser.navigate`, `browser.eval`, `browser.click`, `browser.type`, `browser.screenshot`, `browser.close`, `browser.cast`, `browser.shutdown` | core (browser actions/screenshot/close/list/open/navigate/eval/click/type); `browser.shutdown` full; `browser.cast` internal, never AI | one headless Chrome; first call starts it; screenshot returns an image block (default 512 KiB / 1280 px; `full` 8 MiB / 4096 px local `/mcp` only, refused over `/mcp/all`); `click {selector, button?}` and `type {selector, text, submit?}` take optional `target` |
 | `terminal` | `terminal.create`, `terminal.write`, `terminal.read`, `terminal.resize`, `terminal.close`, `terminal.list`, `terminal.goal`, `terminal.screen` | core (terminal core subset; exact membership pinned by the registry profile table) | terminal Session = PTY/SSH/serial; `terminal.write`/`runs.exec`/`files.write`/`files.mkdir`/`host.restart` ask by default; `terminal.read` default page 64 KiB on a UTF-8 boundary, explicit `limit` up to 1 MiB local / 96 KiB over `/mcp/all` |
 | `runs` | `runs.exec`, `runs.status`, `runs.list`, `runs.get` | core | a Run is not a PTY; output default 64 KiB, explicit `max_output_bytes` up to 1 MiB local / 128 KiB over `/mcp/all`; over-cap output is not retained (`next: null`, redirect to file, no re-run hint); history keeps previews only, past output not paged |
-| `files` | `files.read`, `files.write`, `files.mkdir`, `files.list` | core | read default 64 KiB, paging with `cursor` / `max_bytes` up to 1 MiB local (128 KiB text / 640 KiB base64 over `/mcp/all`); a file >1 MiB is refused, not paged; `files.list` returns at most 1000 entries per call — without `offset` a larger directory is refused, with `offset` the answer is `{entries, offset, total, next_offset}` and `next_offset` is null at the end; writes/mkdir ask by default |
+| `files` | `files.read`, `files.write`, `files.mkdir`, `files.list` | core | read default 64 KiB, paging with `cursor` / `max_bytes` up to 1 MiB local (128 KiB text / 640 KiB base64 over `/mcp/all`); a file >1 MiB is refused, not paged; `files.list` without `offset` returns an array and refuses a >1000-entry directory (the refusal message names `offset`); with `offset` it returns `{entries, offset, total, next_offset}` (≤1000 entries per page, `next_offset: null` at the end); `root` and `offset` are in the schema; writes/mkdir ask by default |
 | `memory` | `memory.append`, `memory.update`, `memory.delete`, `memory.search`, `memory.list`, `memory.export` | core (memory core subset; exact membership pinned) | device-local memory store |
 | `monitor` | `monitor.add`, `monitor.remove`, `monitor.list`, `monitor.probe`, `monitor.status` | full | up to 16 watched targets |
 | `system` | `system.process_list`, `system.process_kill`, `system.net_test` | full | process inspection/kill, TCP test |
@@ -319,6 +294,32 @@ machine advertises):
 | `journal` | `journal.get`, `journal.read`, `journal.day` | full | reads this machine's record |
 | `plugins` | `plugins.list`, `plugins.inspect`, `plugins.add`, `plugins.remove`, `plugins.restart`, `plugins.logs` | `plugins.list`/`inspect`/`logs` full; `plugins.add`/`remove`/`restart` operator/page-only (never AI; `-32602` on AI doors) | plugin host management; install only trusted (unsandboxed) code from the page |
 | `txn` | `txn.begin`, `txn.commit`, `txn.abort` | **never advertised; refused on AI doors (`-32602`)** | internal legacy machinery only; page bridge/page/old tests; no aliases into Tasks; not shown on the page |
+
+### Files listing and paging (2.2.21)
+
+`files.list` lists a directory under a declared root, name-sorted. Without `offset` it keeps the
+old contract: an array of at most **1000** entries, and a directory over 1000 is refused with the
+typed device error `files.list: the directory holds more than 1000 entries; files.list is capped
+at 1000` — the message now tells the caller to pass `offset`. With a zero-based `offset`
+(minimum 0) the answer is `{entries, offset, total, next_offset}`: at most 1000 sorted entries
+from that position, `next_offset: null` at the end, and an offset past the end is an empty page
+carrying the real `total`. `root` and `offset` are in the schema; `root` defaults to `workspace`
+(always present), while `shared` is optional operator-configured storage and is refused when the
+device was not launched with it.
+
+The **Files tab** follows `next_offset` through a folder up to a **5000-entry display bound**.
+Over that it reports the folder's real count and points to the terminal or a subfolder; it does
+not silently truncate and does not call the folder unreadable. It keeps the total in the summary
+(`N entries: F folders, M files`). A **typed device refusal** (the device answered; the folder
+could not be read) says the machine could not read the folder/root, while only a **transport
+failure** keeps the "check that the machine is online" sentence. The device itself can page any
+folder; 5000 is only the page's display bound.
+
+Live 2.2.21 evidence: 9VH `total=247`, 1 page, Files tab rows 247, summary `247 entries: 11
+folders, 236 files.`; 84T `total=1168`, 2 pages (1000 + 168), Files tab rows 1168, summary `1168
+entries: 39 folders, 1129 files.`, no alert. The 2.2.20 incident state was 1167 entries (1129
+files + 38 folders); one folder was added before this check. See `files-live-221.log` and the
+2.2.21 evidence root `/home/zss/lf-evidence/2.2.21-release/`.
 
 **Images and caps.** `browser.screenshot` and `screen.capture` return MCP **image content blocks**
 (base64 inside the protocol; no base64 JSON in model text) plus a small JSON metadata block
@@ -388,9 +389,10 @@ Events and connections are first-class; nothing is detected by polling or a hear
   the hostless executor, cancel then drain to audit end `cancelled`); between calls there is no
   persistent connection to observe. No false `AI 已断开` is claimed there: `last_activity_ms`,
   idle TTL and explicit operator end cover it.
-- **Explicit lifecycle.** AI `task.end`; operator page end/pause/takeover/handback; session close;
-  browser pages close on task end; terminals/runs retained. The operator never has to wait for
-  idle expiry to stop or steer a task.
+- **Explicit lifecycle.** AI `task.end`; operator backend end/pause/takeover/handback (the current
+  page renders no such controls; break-glass stop/resume is the tray/menu and
+  `scripts/operator-stop`); session close; browser pages close on task end; terminals/runs
+  retained. The operator never has to wait for idle expiry to stop or steer a task.
 - **Resume.** Task, session and approval state survive MCP connection loss; the same holder
   reconnects and continues via `_meta.summrise.task`, `task.list`, `task.status`, `task.begin.key`.
   No automatic retry is performed by the server or assumed of the client.
@@ -411,7 +413,7 @@ Events and connections are first-class; nothing is detected by polling or a hear
 Authorization and approval are two gates. `Deny` from token scope or group policy can never be
 bypassed by approval. A Call that hits `Ask` or the approval policy creates a pending approval on
 the **target machine** without executing; the Call waits at most `min(call deadline, 60 s)` (TTL
-floor 500 ms). **2.2.15 A2:** the 2.2.14+ page declares `approval_ui=0` on its `/events` viewer —
+floor 500 ms). **A2:** the current page declares `approval_ui=0` on its `/events` viewer —
 when only non-approval viewers are connected, an Ask fails fast with `approval_unavailable` /
 cause `no_approval_surface`, creates no pending row and does not wait; a legacy approval-capable
 `/events` viewer keeps the flow below.
@@ -427,15 +429,15 @@ cause `no_approval_surface`, creates no pending row and does not wait; a legacy 
   `browser_actions: "ask"` (never less asking).
   The device-local policy (`GET|POST /api/local/approvals/policy`) sets the default or a specific
   verified credential (`install`, `token:<record>`, `principal:<id>`, `grant` — never `clientInfo`):
-  ask tools, browser actions `allow`/`ask`/`inherit`, revision CAS. The 2.2.18 page has no
+  ask tools, browser actions `allow`/`ask`/`inherit`, revision CAS. The current page has no
   approval-policy editor (the product path has none; the page's 高级选项 only explains the
   no-approval-card posture). Changes are audited `approval.policy.updated`; the AI cannot change
   the policy; a corrupt policy falls back to built-in defaults (more asking, never less).
-- **Flow:** `/events` pushes `approval.requested`; an approval-capable local page (the pre-2.2.14
-  UI, an API-driven operator or tests) shows the `等待确认` card with the tool, scrubbed argument
-  summary, session and countdown, and the operator clicks `允许一次` or `拒绝`. **The 2.2.14+
-  workbench renders no approval card**, so with only that page connected an Ask is not decided:
-  2.2.15 A2 fails it fast with `approval_unavailable` (cause `no_approval_surface`) instead of
+- **Flow:** `/events` pushes `approval.requested`; an approval-capable local page (a legacy
+  approval-capable viewer, an API-driven operator or tests) shows the `等待确认` card with the
+  tool, scrubbed argument summary, session and countdown, and the operator clicks `允许一次` or
+  `拒绝`. **The current page renders no approval card**, so with only that page connected an Ask
+  is not decided: A2 fails it fast with `approval_unavailable` (cause `no_approval_surface`) instead of
   parking; the supported default keeps `ask_tools` empty, and a legacy approval-capable `/events`
   viewer (old page, API-driven operator, tests) keeps the flow above.
   Allow executes **once** with the same exact arguments and returns the result. Deny, expiry,
@@ -497,9 +499,10 @@ remote Tasks read-only and cannot act on them.
   input/write/resize/close, no holder change, not a tool or Call record, no persistence/replay, no
   per-frame audit; Files and Screen are never observed; there is no `/api/local/presence`
   heartbeat. Ends on page close, subscriber close, task end/handover/expiry, session end, holder
-  change or device stop. Page consumers: `observeApi.ts` / `observeState.ts` /
-  `useTaskObserve.ts` / `useRemoteObserve.ts`. UI label: `只读观察 · 终端会话 #1` / `浏览器会话`;
-  no editable cursor/input.
+  change or device stop. Page consumers live under `device/console-page/web/src/local/`
+  (`observeApi.ts` / `observeState.ts` / `useTaskObserve.ts` / `useRemoteObserve.ts`), feeding
+  the task thread's read-only `操作显示` card and its `放大` dialog; there is no editable
+  cursor/input. The legacy `只读观察` overlay label belongs to the retained debug workbench.
 - **Pause.** `POST /api/local/operator/pause {scope:"all"|"task", task_id?, paused, reason?}`.
   New AI Calls are refused `operator_paused` / `task_paused` with a retry hint; page Calls are
   exempt; in-flight Calls finish by default (cancel one via `POST
@@ -566,7 +569,7 @@ remote Tasks read-only and cannot act on them.
   without `task.*` need not work; no old-token control-plane bypass exists. A new token no longer
   includes the seven operator-only/internal tools by default (they were never advertised to AI and
   remain refused on AI doors); tokens minted before 2.2.15 keep their signed 60-tool snapshots and
-  show `extra_tools` on Access until re-minted.
+  show `extra_tools` in **设置 → AI 接入** (the clients API) until re-minted.
 - **Page caller grant** — internal, short-lived, signed by the caller device for one page
   caller→target call; never an AI credential, never accepted on `/mcp/all`, never shown to the
   operator. A page grant presented to `/mcp/all` is refused.
@@ -591,7 +594,7 @@ merges the revocation/removal.
   list is refused before a frame is sent; an ambiguous name is refused, never guessed. On
   `tools/list` there is no standard selector argument: a multi-machine token without
   `params.arguments.device` receives the gateway's own catalogue when its device is in scope,
-  otherwise the first in-scope machine's catalogue (2.2.5, F4); an explicit
+  otherwise the first in-scope machine's catalogue; an explicit
   `params.arguments.device` selects another machine's catalogue. The target never forwards to a
   second device.
 - `tools/list` accepts `params.capability` / `params.capabilities`; canonical dotted names are
@@ -679,6 +682,16 @@ authoritative within a pair); group/admin/token-lifecycle events are not in the 
 hostless store is `<data>/group-audit.jsonl` with one rotated generation (`group-audit.1.jsonl`,
 8 MiB each); local `/mcp` calls never enter it.
 
+The fanout has a **1.5 s per-peer / 5 s overall budget**, so a slow peer's target rows can be
+missing from the merged answer (it is labelled partial/unreachable). In the 2.2.21 R-3 run the
+standard `/api/group/audit` fanout missed the target's rows (`rows=20 r3=19 task_rows=0 target=0
+gaps=5`, FAIL); reading the target's local audit directly (200 rows) and merging
+target-authoritatively gave `task_rows=18 target=18 gaps=0`, **14/14 PASS**. Treat Activity as
+advisory; for attribution evidence read the target's local audit
+(`GET /api/group/audit?limit=500` on the target) and merge target-authoritatively. See
+[RELEASE.md](RELEASE.md) and
+`/home/zss/lf-evidence/2.2.21-release/R-3-20261230/AUDIT-NOTE.md`.
+
 ## A fixed DeepSeek Harness configuration
 
 ```yaml
@@ -692,35 +705,33 @@ hostless store is `<data>/group-audit.jsonl` with one rotated generation (`group
       Authorization: Bearer <the 64 hex characters in <data>/token>
       X-Summrise-Client-Id: dsh-local
       X-Summrise-Client-Name: DeepSeek Harness
-      X-Summrise-Client-Version: 0.4.0-alpha.1
+      X-Summrise-Client-Version: 0.4.0-rc.2
     toolLoading: on-demand
 ```
 
 Replace `<port>` with `<data>\device.port` and the bearer with the install token (on a Windows
 install, `<install>\data\token`; earlier releases used `C:\ProgramData\Summrise\token`). Keep the header out of the repository or have
-the deployment inject it from a secret. Since 2.2.18, **设置 → AI 接入
-→ 连接 AI** calls `POST /api/local/connect` and produces one connection code: it copies the
-`summrise://connect?…` URI and the same facts in plain language (endpoint `/mcp`, install token,
-client id `dsh-local`, client name `DeepSeek Harness`, permission, expiry), and shows the same
-payload as a QR code. No token is rendered inline. Send the code to the AI; DSH does not yet
-consume the URI or QR directly, so the AI configures its MCP client from the endpoint, bearer and
-identity headers above. The manual block under **高级选项** shows the endpoint and token
-file/command. Tools appear under `mcp__summrise-device__<tool>`. (2.2.17 and earlier showed the previous
-**复制 DSH 接入配置** button, which copied the complete DSH config block; both paths call the same
-`POST /api/local/connect`.)
+the deployment inject it from a secret. On the current page, **设置 → AI 接入 → 连接 AI** produces
+one connection code: standalone it calls `POST /api/local/connect` (install token, endpoint
+`/mcp`); in a joined group an admin's **连接 AI** mints a this-machine fleet token
+(`POST /api/group/tokens`, explicit machine list) and the endpoint is `/mcp/all`. It copies the
+`summrise://connect?…` URI and the same facts in plain language (endpoint, token, client id/name,
+permission, expiry), and shows the same payload as a QR code. No token is rendered inline in the
+page. Send the code to the AI; DSH does not yet consume the URI or QR directly, so the AI
+configures its MCP client from the endpoint, bearer and identity headers above. The manual block
+under **高级选项** shows the endpoint and token file/command. Tools appear under
+`mcp__summrise-device__<tool>`.
 
 For a joined group, the same client points at `http://127.0.0.1:<port>/mcp/all` with a fleet token
 (`srm_…`), minted in **设置 → AI 接入 → 连接 AI** (or the group panel); every tool call names its
 target in `device` unless the token names exactly one machine. The target verifies the caller,
 token, epoch and scope directly. The same two identity headers apply to `/mcp/all`. A token's own
-`allow_destructive` and the group policy gate destructive tools. Since 2.2.18 the
-default **连接 AI** in a joined group mints one long-lived, this-machine-only, operating token
+`allow_destructive` and the group policy gate destructive tools. On the current page, the default
+**连接 AI** in a joined group mints one long-lived, this-machine-only, operating token
 (`allow_destructive: true`, no expiry); **高级选项 → 临时只读连接** mints one this-machine,
 core-tools, `allow_destructive: false` token with a 30-minute TTL. The page lists and
-revokes/rotates both the fleet connections and the local install credential in **已连接的 AI**;
-2.2.17 and earlier offered the required-name `接入别人` card with a fixed
-30-minute, this-machine, core-tools, non-destructive invite.
-The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.20;
+revokes/rotates both the fleet connections and the local install credential in **已连接的 AI**.
+The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.21;
 the hostless cutover was executed on 2026-12-20 and the 2026-12-20 acceptance is signed **accepted
 canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
 
@@ -728,13 +739,15 @@ canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
 
 - **Local only by default.** The page and local `/mcp` are served on this machine's loopback
   listener; the OS account is the operator boundary. No public MCP origin is promised; the old
-  public hostnames are retired.
+  public origins are retired.
 - **The install token is the local AI credential, not a page login.** It authorizes this machine's
   AI surface, but the approval policy still applies per Call. Treat `<data>/token` as the machine's
   password; the page, audit and logs never print it.
 - **The page has no secret to steal.** No login route, operator token, session cookie or public
   origin; the page bridge is gated by loopback + same-origin only. AI tokens never grant page admin
-  rights; approval/pause/takeover/handover/end are page-only.
+  rights; approval/pause/takeover/handover/end are decided only on the target's local page
+  channels (the current page renders no such controls; break-glass is the tray/menu and
+  `scripts/operator-stop`).
 - **Group credentials are verified at the target on every call.** No aggregate/router authority;
   group pages observe remote Tasks read-only and cannot decide approvals or steer a remote machine.
 - **Default policy and limits.** `ask_tools` default as in §Approvals; read-only tools never ask;
@@ -743,11 +756,12 @@ canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
   per task; observation 8 connections / 4 per task / 16 sessions, ≤2 fps, browser frame ≤512 KiB,
   terminal/run ≤16 KiB; task slots 20 (8 per holder), ended retention 64; internal
   `txn.*`/`browser.cast`/`plugins.add`/`remove`/`restart` hidden and refused at call time on AI doors.
-- **Implementation shipped in the 2.2.1 canary and carried through 2.2.20.** The final Task
-  API, profiles, approvals, observation and page shipped in the 2.2.1 canary; the 2.2.1 closeout
-  checklist is historical (local rows `PASS`/`PARTIAL`, `[R]` rows NOT RUN, overall PARTIAL / NOT
-  RELEASABLE; the canary did not re-verify any row), and the 2026-12-20 acceptance is signed
-  **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN).
+- **Implementation and acceptance.** The final Task API, profiles, approvals, observation and page
+  shipped in the 2.2.1 canary and are carried through 2.2.21. The signed 2026-12-20 acceptance is
+  **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN then; 2.2.21 reruns are evidence, not a new
+  sign-off). The signed report records **`R-6` SIGNED** (dated, with waivers/known issues);
+  `R-1` visual/serial and the independent visual/a11y audit remain limited/waived, and no full
+  visual/a11y PASS is claimed. E2a is internal trust only; E2b public trust is OWNER/open.
 
 ## A quick check
 
@@ -808,7 +822,7 @@ curl -sS -X POST "$ENDPOINT" \
 ```
 
 A Call that hits the confirmation policy fails fast with `approval_unavailable` / cause
-`no_approval_surface` on the 2.2.14+ page (there is no per-call approval surface); a legacy
+`no_approval_surface` on the current page (there is no per-call approval surface); a legacy
 approval-capable `/events` viewer keeps the bounded pending/allow/deny flow. For `/mcp/all`, use
 a fleet token and add `device` to a call (or rely on
 the single-machine token rule). The full quickstart is in [`QUICKSTART.md`](QUICKSTART.md).
@@ -820,13 +834,15 @@ the single-machine token rule). The full quickstart is in [`QUICKSTART.md`](QUIC
   only. Old clients that expected the legacy model need not work (operator D6/D11).
 - **The public console and hub-entry page** — `console.saisi.online`, the hub-entry operator page,
   login routes/cookies, operator-minted grants and hub-entry tokens are retired.
-- **The public MCP door (`mcp.saisi.online`)** and the per-device host routes are retired; the
-  2.2.0 host role and its private listener are rollback/history only and never hostless authority.
+- **The public MCP door (`mcp.saisi.online`)** and the per-device door routes are retired; the
+  2.2.0 fixed-host mode and its private listener are kept only for 2.2.0 rollback and are never
+  hostless authority.
   Hostless targets refuse legacy console/root/subkey grants (`legacy_grant_refused`).
 - **The old Connect sheet, hub-entry token lists and five-destination console** are gone with that
   page; the current page's 设置 → AI 接入 (connections, tokens, endpoints) and settings tabs replace them.
 - **No old-client compatibility.** No legacy `txn.*` -> Task aliases, no old-token control-plane
   bypass, no `session_required` / `approval_required` / `-32002` requirements on new AI flows.
 
-See [`mcp-endpoint.md`](mcp-endpoint.md) for the door map and [`ARCHITECTURE.md`](ARCHITECTURE.md)
-for the runtime map.
+See [MASTER-DESIGN.md](MASTER-DESIGN.md) for the design, [ARCHITECTURE.md](ARCHITECTURE.md) for
+the runtime map, [operators' runbook](OPERATIONS.md) for installation/update/hub procedures, and
+[QUICKSTART.md](QUICKSTART.md) for the operator path.

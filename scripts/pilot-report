@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read a pilot evidence directory and fill the pilot report.
 
-The external pilot (docs/PILOT.md, hardening plan B2/B4) records one run as a
+The external pilot (the 2026-12-27 pilot kit, now in git history; hardening plan B2/B4) records one run as a
 small directory of JSON files plus screenshots and a redacted transcript:
 
     versions.json   what ran: pilot version, version installed from, rollback
@@ -470,8 +470,9 @@ def build_report(evidence_dir, data, read_errors, sample):
     lines.append(
         "> Pilot readings only: the external pilot is an OWNER item (B4). This report is input to "
         "the operator's sign-off; it does not change the 2026-12-20 acceptance verdict (`accepted "
-        "canary, PARTIAL / WAIVED`) or any `R-1`..`R-6` row. See `docs/PILOT.md` and "
-        "`docs/design/2026-12-27-acceptance-addendum.md`."
+        "canary, PARTIAL / WAIVED`) or any `R-1`..`R-6` row. See the 2026-12-20 acceptance "
+        "report at `/mnt/build/lanes24/lf-evidence/acceptance-20261220/REPORT.md` (the old pilot kit "
+        "and acceptance addenda are in git history)."
     )
     lines.append("")
     lines.append(
@@ -587,7 +588,7 @@ def build_report(evidence_dir, data, read_errors, sample):
     else:
         lines.append(
             "No screenshots, transcript or audit excerpt are in the directory; "
-            "the kit asks for them (docs/PILOT.md)."
+            "the removed pilot kit asked for them (git history)."
         )
     lines.append("")
     if warnings:
@@ -695,7 +696,7 @@ SAMPLE_EVIDENCE_README = """# Pilot evidence (sample)
 Put the operator's redacted evidence in this directory. `scripts/pilot-report` does not read these
 files; it only lists them. Replace this sample.
 
-Expected names (see docs/PILOT.md):
+Expected names (from the removed pilot kit; git history):
 - screenshot-workbench-live.png — workbench during the long run
 - screenshot-failure.png — failed run state
 - screenshot-disconnect.png — frozen disconnect state

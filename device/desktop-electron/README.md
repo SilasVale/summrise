@@ -3,12 +3,11 @@
 The Electron desktop host: tray, main window, native menu, single instance, helper ownership and
 CDP/browser-session host. It is the installed app's Run/shortcut target and the only desktop
 surface: P2 removed the old Rust/WebView2 fallback, its tray row and its `--fallback` handling.
-Local-first slice 1 (`docs/design/2026-12-17-local-first-group-architecture.md` §7) replaced the
-hub-first main window and the full-size tray with this machine's local entry, native window
+Local-first slice 1 replaced the hub-first main window and the full-size tray with this machine's local entry, native window
 frames, a minimal tray and the approved light brand icons. The local-first shell, the group tray state and the 2.2.15 break-glass AI rows are landed; the
 desktop suite is 249 passed / 0 failed (Electron shell suite) (`node --test test/*.mjs`, no Electron; real Windows interactive
 behavior remains an operator item). See
-`docs/design/2026-12-17-local-first-status.md`.
+`docs/ARCHITECTURE.md` and `docs/MASTER-DESIGN.md`.
 
 ## Local-first main window and offline fallback
 
@@ -112,9 +111,9 @@ fragments, the JSON-escaped hash script and the hash-vs-load decision: an admitt
 page gets the hash through `executeJavaScript`; an offline, foreign or not-yet-loaded main window
 is first loaded at the local entry URL plus the fragment, then focused. Delivery never rewrites
 the hash itself — consuming it is the page's job — so a repeat click triggers the form again.
-At the 2026-12-17 pause the local page's route table maps legacy `#device/<tab>` fragments to a
-Machine tab and does not yet consume `new=`/`open=`, so a fallback fragment opens the tab without
-starting a session (open follow-up — see `docs/design/2026-12-17-local-first-status.md`).
+The legacy `#device/<tab>` fragment mapping was an early local-first detail; the current page map
+is in `docs/PRODUCT.md` and `docs/MASTER-DESIGN.md`. A fallback fragment that the page does not
+consume opens the local entry without starting a session.
 `New Browser Session…` first calls `browserOpen` — the same operation the 9444 `browser-open`
 control route exposes — and only falls back to the main-window fragment when that refuses or
 fails.

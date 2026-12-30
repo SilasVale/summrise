@@ -166,16 +166,12 @@ wording out.
 canary (release commit `339c84de`, tag `v2.2.1`, release `489217009`) ships the hostless group base
 in the tree, with the hostless cutover (R-2/S5) not executed (vm2 runs 2.2.1 in legacy host mode)
 and acceptance PARTIAL / NOT RELEASABLE (`R-1`..`R-6` NOT RUN). The 2.2.0 canary (`b4bf79e1`,
-release `487308970`) remains history; 2.1.0 is held and obsolete. The 2.2.0 canary was the
-host-backed group and its v1 boundaries are narrower than this copy: `vm2` ran the host role,
-existing devices joined, Create a group is deferred on a plain install, fresh-device enrolment is
-deferred, the host-role `/mcp/all` listener is deferred (the local `/mcp/all` gateway stays), and
-console teardown follows the canary. Those 2.2.0 facts remain history; the hostless cutover
-(R-2/S5) has not happened and the operator-run migration remains separate. The cutover removes
-the hub relay and the temporary canary transport workarounds. Deploy the page only with a release
-that backs the copy; the deploy is held for the Lead/operator. See
-[`docs/design/2026-12-18-hostless-group-architecture.md`](../docs/design/2026-12-18-hostless-group-architecture.md)
-and [`docs/design/2026-12-17-local-first-status.md`](../docs/design/2026-12-17-local-first-status.md).
+release `487308970`) remains history; 2.1.0 is held and obsolete. The hostless cutover was
+executed on 2026-12-20: `vm2` is a hostless hub (`role: node`), group `Local` is 3/3, and the
+current release is 2.2.21. **Known copy gap:** the landing page's hero preview still shows the
+2.2.14 workbench capture; it is a design preview, not live data, and updating it is part of the
+page-audit work. See [docs/MASTER-DESIGN.md](../docs/MASTER-DESIGN.md),
+[docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) and [docs/RELEASE.md](../docs/RELEASE.md).
 
 ## Nothing is a hardcoded number that can be fetched
 

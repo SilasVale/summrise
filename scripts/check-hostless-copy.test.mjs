@@ -198,8 +198,6 @@ test("a negation or historical qualifier does not excuse an unrelated banned phr
 
 test("historical paths are allowlisted explicitly, and only the listed paths", () => {
   for (const rel of [
-    "docs/design/2026-12-18-hostless-group-architecture.md",
-    "docs/design/2026-12-17-local-first-status.md",
     "docs/RELEASE.md",
     "docs/OPERATIONS.md",
     "docs/README.md",
@@ -219,14 +217,12 @@ test("historical paths are allowlisted explicitly, and only the listed paths", (
   ]) {
     assert.equal(isAllowlistedHistorical(rel), false, `${rel} is current copy`);
   }
-  assert.equal(HISTORICAL_ALLOWLIST.length, 5);
+  assert.equal(HISTORICAL_ALLOWLIST.length, 4);
   assert.ok(HISTORICAL_ALLOWLIST.every((entry) => entry.reason && entry.reason.length > 20));
 });
 
-test("banned phrases in historical records/design docs do not fail the current-copy gate", () => {
+test("banned phrases in allowlisted historical records do not fail the current-copy gate", () => {
   withFixture((root) => {
-    mkdirSync(join(root, "docs", "design"), { recursive: true });
-    writeFileSync(join(root, "docs", "design", "2026-12-17-local-first-status.md"), "The group host listens on loopback; host_peer_id is the address.\n");
     writeFileSync(join(root, "docs", "RELEASE.md"), "2.2.0: the group host is vm2; the host answers host_unreachable.\n");
     writeFileSync(join(root, "landing", "README.md"), "The previous preview showed host · your private network and every machine in the group.\n");
     const result = checkHostlessCopy({ root });

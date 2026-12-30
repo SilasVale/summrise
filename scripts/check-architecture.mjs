@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The architecture gate: workspace dependencies point one way.
 //
-// The architecture of record (docs/design/architecture-of-record-2026-11-12.md, I8) says
+// The architecture of record (the early 2026-11-12 architecture record (git history), I8) says
 // `core <- bus <- {device, console} <- surfaces`: `core` names no crate above it, `bus` names only
 // `core`, and no surface imports another surface. Until this file existed, nothing checked it.
 //

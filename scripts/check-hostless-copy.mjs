@@ -25,7 +25,7 @@
 //   - explicitly historical 2.2.0 statements (a line that names 2.2.0, legacy, retired, rollback,
 //     earlier or historical — e.g. "the 2.2.0 host role is retained only for rollback");
 //   - explicit negations ("no machine is the host", "no host service is created");
-//   - historical records, design docs and the living handoff/index/operations/release docs, which
+//   - historical release/operations/index records and the landing maintainer notes, which
 //     are allowlisted by path below and may keep the 2.2.0 host record as written.
 //
 // The historical allowlist is explicit, each entry names why, and a stale entry fails the gate (so
@@ -78,15 +78,11 @@ export const PAGE_FILES = [
 /**
  * Paths that are records or reference material, explicitly allowlisted from the ban list. Each
  * entry is a workspace-relative path prefix (or glob-style `/**` prefix) and the reason it is
- * exempt. Historical design/acceptance/release/operations records keep the 2.2.0 host truth as
- * written; the living index and landing README describe the dated 2.2.0 state and the prior
- * preview; `docs/design/**` is the approved design and its superseded predecessor.
+ * exempt. Historical release/operations/index records keep the 2.2.0 host truth as written; the
+ * living index and landing README describe the dated 2.2.0 state and the prior preview. The old
+ * design records were removed from the current tree (git history keeps them).
  */
 export const HISTORICAL_ALLOWLIST = [
-  {
-    path: "docs/design/",
-    reason: "approved hostless design, the superseded 2026-12-17 design/acceptance, and the living status handoff; dated records keep the 2.2.0 host truth"
-  },
   {
     path: "docs/RELEASE.md",
     reason: "release record; the 2.2.0 canary and step-by-step host history stay as written until the Lead records the hostless candidate"

@@ -1,10 +1,11 @@
 # The device runtime
 
 The two-runtime architecture is implemented here through the phase-5 cutover: the supervisor, the
-app, the capability layer, the control role and the update path. The legacy `agent/` tree is gone.
-The current product architecture is the 2026-12-17 local-first page and self-hosted group
-([design](../docs/design/2026-12-17-local-first-group-architecture.md)); what is landed, paused or
-broken is in the [status document](../docs/design/2026-12-17-local-first-status.md).
+app, the capability layer and the update path. The legacy `agent/` tree is gone. The current
+architecture is the local-first page and the hostless group (cutover executed 2026-12-20); the
+current map is [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) and the design rationale is
+[docs/MASTER-DESIGN.md](../docs/MASTER-DESIGN.md). The current release is
+[docs/RELEASE.md](../docs/RELEASE.md).
 
 The workspace has twenty-two members (`device/Cargo.toml`), six of which own decisions and files:
 
