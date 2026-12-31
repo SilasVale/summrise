@@ -371,6 +371,23 @@ describe("recordsApi tool calls", () => {
     expect(calls[4]).toEqual({ name: "records.manage", args: { id: "rec-1", op: "purge" } });
   });
 
+  it("sends task_id on save only when a task id is given", async () => {
+    const { call, calls } = caller((name) => {
+      if (name !== "records.save") throw new Error(`unexpected ${name}`);
+      return { saved: true, id: "rec-new", revision: 1, redacted: false };
+    });
+    const api = createRecordsApi(GRANT, call);
+    await api.save(FIELDS, "key-1", "task-7");
+    await api.save(FIELDS, "key-2", "");
+    await api.save(FIELDS, undefined, "task-8");
+    await api.save(FIELDS);
+    expect(calls[0]).toEqual({ name: "records.save", args: { ...saveContentArguments(FIELDS), key: "key-1", task_id: "task-7" } });
+    expect(calls[1]!.args).not.toHaveProperty("task_id");
+    expect(calls[2]!.args).toEqual({ ...saveContentArguments(FIELDS), task_id: "task-8" });
+    expect(calls[2]!.args).not.toHaveProperty("key");
+    expect(calls[3]!.args).not.toHaveProperty("task_id");
+  });
+
   it("omits a null repro on save and always sends it on update", () => {
     expect(saveContentArguments(FIELDS)).not.toHaveProperty("repro");
     expect(updateContentArguments(FIELDS)).toHaveProperty("repro", null);

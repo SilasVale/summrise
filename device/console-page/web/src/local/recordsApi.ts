@@ -672,7 +672,8 @@ export type RecordsApi = {
   list(args?: { limit?: number; deleted?: boolean; tag?: string }): Promise<RecordsPage>;
   search(args: { query?: string; tags?: string[]; deleted?: boolean; limit?: number; taskId?: string }): Promise<RecordsPage>;
   get(id: string): Promise<OperationRecord>;
-  save(fields: RecordFields, key?: string): Promise<MutationResult & { saved: boolean }>;
+  /** `taskId` links the record to a task; an empty or absent value sends no `task_id`. */
+  save(fields: RecordFields, key?: string, taskId?: string): Promise<MutationResult & { saved: boolean }>;
   update(id: string, revision: number, fields: RecordFields): Promise<MutationResult>;
   remove(id: string, revision: number): Promise<MutationResult>;
   restore(id: string, revision: number): Promise<MutationResult>;
@@ -734,9 +735,10 @@ export function createRecordsApi(grant: Grant, call: RecordsToolInvoker = callTo
       }
       return record;
     },
-    async save(fields, key) {
+    async save(fields, key, taskId) {
       const wire = saveContentArguments(fields);
       if (key !== undefined && key !== "") wire.key = key;
+      if (taskId !== undefined && taskId !== "") wire.task_id = taskId;
       const parsed = await toolText(grant, call, "records.save", wire);
       const holder = isObject(parsed) ? parsed : {};
       const result = mutationFrom(parsed, "records.save");

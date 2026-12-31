@@ -157,7 +157,7 @@ describe("the page's Required-no-session policy is pinned to the device registry
     for (const match of source.matchAll(/name:\s*"([a-z0-9_]+\.[a-z0-9_]+)"/g)) declared.add(match[1]);
   }
 
-  it("names exactly the 24 page-used Required no-session tools", () => {
+  it("names exactly the 37 page-used Required no-session tools", () => {
     expect([...PAGE_REQUIRED_NO_SESSION_TOOLS].sort()).toEqual(
       [
         "browser.close",
@@ -171,8 +171,13 @@ describe("the page's Required-no-session policy is pinned to the device registry
         "files.read",
         "files.write",
         "host.restart",
+        "loops.start",
+        "loops.stop",
+        "memory.append",
+        "memory.delete",
         "memory.list",
         "memory.search",
+        "memory.update",
         "monitor.add",
         "monitor.probe",
         "monitor.remove",
@@ -180,6 +185,14 @@ describe("the page's Required-no-session policy is pinned to the device registry
         "plugins.logs",
         "plugins.remove",
         "plugins.restart",
+        "records.delete",
+        "records.get",
+        "records.list",
+        "records.manage",
+        "records.restore",
+        "records.save",
+        "records.search",
+        "records.update",
         "runs.exec",
         "screen.capture",
         "system.net_test",
@@ -210,6 +223,11 @@ describe("the page's Required-no-session policy is pinned to the device registry
     expect(pageTxnNeeded("txn.commit", { txn: "t" })).toBe(false);
     expect(pageTxnNeeded("host.facts", {})).toBe(false);
     expect(pageTxnNeeded("runs.list", {})).toBe(false);
+    expect(pageTxnNeeded("records.save", { title: "t" })).toBe(true);
+    expect(pageTxnNeeded("records.search", { query: "q" })).toBe(true);
+    expect(pageTxnNeeded("records.manage", { id: "r", op: "purge" })).toBe(true);
+    expect(pageTxnNeeded("loops.stop", { loop_id: "l" })).toBe(true);
+    expect(pageTxnNeeded("memory.append", { text: "x" })).toBe(true);
     expect(pageTxnNeeded("unknown.tool", {})).toBe(false);
   });
 });

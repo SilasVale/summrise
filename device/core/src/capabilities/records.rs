@@ -191,7 +191,17 @@ fn repro_schema(allow_null: bool) -> Value {
 }
 
 fn save_schema() -> Value {
-    record_content_schema(true)
+    let mut schema = record_content_schema(true);
+    // Operator-page linkage: only the local operator page holder may name an existing task on
+    // this machine. `records.save` refuses it `operator_only` for AI holders (an AI save links
+    // the running task automatically). The record's task id, run ids and client come from it.
+    schema["properties"]["task_id"] = json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "description": "Operator page only: link this record to an existing task on this machine (task_id, run ids and client are filled from that task). AI clients omit it; records.save links the running task automatically."
+    });
+    schema
 }
 
 /// The record content fields shared by `records.save`, `records.update` and `task.end`'s `record`
@@ -486,6 +496,9 @@ mod tests {
         let save = save_schema();
         assert_eq!(save["required"], json!(["title", "scenario", "steps"]));
         assert_eq!(save["additionalProperties"], json!(false));
+        assert_eq!(save["properties"]["task_id"]["type"], json!("string"));
+        assert_eq!(save["properties"]["task_id"]["minLength"], json!(1));
+        assert_eq!(save["properties"]["task_id"]["maxLength"], json!(128));
         assert_eq!(
             save["properties"]["title"]["maxLength"],
             json!(TITLE_MAX_CHARS)

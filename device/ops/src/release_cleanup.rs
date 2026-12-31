@@ -1,6 +1,7 @@
 //! `release-cleanup`: the detached SYSTEM task that ends the release's auto tasks and leaked probe
 //! tasks after a release rollout, clears the ended test records from the page's retained list,
-//! posts the facts to the hub receiver, and unregisters itself.
+//! unregisters itself and sweeps stale `LeadCleanup*` scheduled tasks, then posts the facts to the
+//! hub receiver.
 //!
 //! It only talks to the local loopback API (the AI doors are paused by design at that moment):
 //! `GET /`, `GET /api/panel`, `GET /api/local/tasks`, then for each matching running task
@@ -14,10 +15,25 @@
 //! `origin=auto` tasks started at or after `--cutoff-ms`, and `origin=api` probe tasks started at
 //! or after the cutoff. Unrelated tasks are never touched.
 //!
+//! `--task-name` is required and names the task registration running this command, so the
+//! self-unregister cannot drift from the lane's registered name. After the clear-tests step it
+//! unregisters `--task-name` (`--if-present`), lists tasks matching `LeadCleanup`, unregisters
+//! every stale `LeadCleanup*` task except the current name, and re-lists to collect
+//! `stale_remaining`.
+//!
 //! Order: sleep ~12 s (the register/start probe task must finish), probe before, end matches,
-//! clear ended test records, probe after, POST `{label, at, cutoff, page, panel, tasks_before,
-//! running_before, ended, cleared_tests, tasks_after}` to `--receiver-url`, unregister
-//! `LeadCleanup216` (`--if-present`), print one JSON object. It never deletes `summrise-ops.exe`.
+//! clear ended test records, probe after, unregister self, sweep stale cleanup tasks, POST
+//! `{label, task_name, at, cutoff, page, panel, tasks_before, running_before, ended,
+//! cleared_tests, tasks_after, unregistered, stale_unregistered, stale_remaining}` (plus
+//! `unregister_error`/`stale_error` when applicable) to `--receiver-url`, print one JSON object.
+//! `ok` requires the cleanup checks, no unregister error, no stale error and no remaining
+//! `LeadCleanup*` task; the printed copy also requires the receiver POST to succeed.
+//!
+//! Self-unregister runs before the POST so the receiver document carries the unregister and stale
+//! facts. If a real Windows run shows that unregistering the running task stops this process
+//! before the POST, fall back to posting the result first with the stale facts only on stdout and
+//! record that limitation in the evidence; never invent a green result. It never deletes
+//! `summrise-ops.exe`.
 
 // Windows-only helpers are dead code on non-Windows builds; the library still compiles and
 // tests there, and the CLI reports `unsupported_platform`.
@@ -36,8 +52,9 @@ use crate::error::{EXIT_OK, EXIT_REFUSED};
 #[cfg(windows)]
 use crate::timeutil::{now_iso_utc, now_unix_ms};
 
-/// The task's own name, unregistered at the end (`--if-present`).
-pub const CLEANUP_TASK_NAME: &str = "LeadCleanup216";
+/// The shared prefix of the release cleanup's scheduled tasks. The stale sweep covers only tasks
+/// whose name starts with this prefix and never touches rollback or other scheduled tasks.
+pub const STALE_CLEANUP_PREFIX: &str = "LeadCleanup";
 /// The default device port.
 pub const DEFAULT_PORT: u16 = 18080;
 /// The old cleanup script's initial wait: the register/start probe task has to end first.
@@ -54,6 +71,7 @@ pub struct ReleaseCleanupCommand {
     pub label: String,
     pub receiver_url: String,
     pub port: u16,
+    pub task_name: String,
 }
 
 fn base_url(port: u16) -> String {
@@ -80,6 +98,28 @@ fn encode_path_segment(segment: &str) -> String {
         }
     }
     out
+}
+
+/// The stale cleanup tasks to remove: names starting with [`STALE_CLEANUP_PREFIX`] other than the
+/// currently running task `current`, in their given order. [`crate::task::list`] filters by
+/// case-insensitive substring, so this exact-prefix filter keeps unrelated names out of the sweep.
+pub fn stale_cleanup_targets(names: &[String], current: &str) -> Vec<String> {
+    names
+        .iter()
+        .filter(|name| name.starts_with(STALE_CLEANUP_PREFIX) && name.as_str() != current)
+        .cloned()
+        .collect()
+}
+
+/// Every `LeadCleanup*` task still registered after the sweep, in their given order. This includes
+/// `current` when its own unregister failed, so a leftover self-registration is never omitted from
+/// `stale_remaining`.
+fn remaining_cleanup_tasks(names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .filter(|name| name.starts_with(STALE_CLEANUP_PREFIX))
+        .cloned()
+        .collect()
 }
 
 /// Whether a task title is a release/acceptance probe: an `R-3 … probe`. A bare `Release…` title is
@@ -291,8 +331,48 @@ fn post_result(receiver_url: &str, result: &Value) -> (Option<u16>, Option<Strin
     }
 }
 
-/// Run the cleanup and return `(document, exit_code)`. The document is what is posted to the
-/// receiver plus `receiver`/`unregistered` facts for stdout.
+/// Unregister every stale `LeadCleanup*` task except the current one and re-list to report what
+/// remains. Returns `(stale_unregistered, stale_remaining, errors)`; each error is a JSON object
+/// `{stage, code, message}` with `name` on an unregister failure. Never invents a removal: a name
+/// enters `stale_unregistered` only when the unregister call reported it removed.
+#[cfg(windows)]
+fn sweep_stale_cleanup_tasks(current: &str) -> (Vec<String>, Vec<String>, Vec<Value>) {
+    fn list_names(stage: &str, errors: &mut Vec<Value>) -> Vec<String> {
+        match crate::task::list(Some(STALE_CLEANUP_PREFIX)) {
+            Ok(tasks) => tasks.into_iter().map(|task| task.name).collect(),
+            Err(error) => {
+                errors.push(json!({
+                    "stage": stage,
+                    "code": error.code,
+                    "message": error.message,
+                }));
+                Vec::new()
+            }
+        }
+    }
+
+    let mut errors = Vec::new();
+    let names = list_names("list", &mut errors);
+    let mut unregistered = Vec::new();
+    for target in stale_cleanup_targets(&names, current) {
+        match crate::task::unregister(&target, true) {
+            Ok(true) => unregistered.push(target),
+            Ok(false) => {}
+            Err(error) => errors.push(json!({
+                "stage": "unregister",
+                "name": target,
+                "code": error.code,
+                "message": error.message,
+            })),
+        }
+    }
+    let remaining_names = list_names("list-after", &mut errors);
+    let remaining = remaining_cleanup_tasks(&remaining_names);
+    (unregistered, remaining, errors)
+}
+
+/// Run the cleanup and return `(document, exit_code)`. The document carries the posted receiver
+/// facts plus the receiver outcome for stdout.
 pub fn run(command: &ReleaseCleanupCommand) -> (Value, i32) {
     #[cfg(not(windows))]
     {
@@ -369,6 +449,7 @@ pub fn run(command: &ReleaseCleanupCommand) -> (Value, i32) {
         // 6) Build the result: the receiver-shaped document (the old keys) plus diagnostics.
         let mut result = Map::new();
         result.insert("label".into(), json!(command.label));
+        result.insert("task_name".into(), json!(command.task_name));
         result.insert("at".into(), json!(now_iso_utc()));
         result.insert("at_ms".into(), json!(now_unix_ms()));
         result.insert("cutoff".into(), json!(command.cutoff_ms));
@@ -384,7 +465,47 @@ pub fn run(command: &ReleaseCleanupCommand) -> (Value, i32) {
         result.insert("page_before".into(), page);
         result.insert("panel_before".into(), panel);
 
-        // 7) POST to the receiver.
+        // 7) Unregister this task (--if-present) before the final result POST so the receiver
+        //    document carries the unregister fact. If a real Windows run shows that unregistering
+        //    the running task stops this process before the POST, fall back to posting first with
+        //    the unregister/stale facts only on stdout and record that limitation; never delete
+        //    the runner and never invent a green result.
+        let unregister_ok = match crate::task::unregister(&command.task_name, true) {
+            Ok(removed) => {
+                result.insert("unregistered".into(), json!(removed));
+                true
+            }
+            Err(error) => {
+                result.insert("unregistered".into(), Value::Null);
+                result.insert(
+                    "unregister_error".into(),
+                    json!({ "code": error.code, "message": error.message }),
+                );
+                false
+            }
+        };
+
+        // 8) Sweep every other `LeadCleanup*` task, then re-list to confirm what remains. List or
+        //    unregister failures are recorded in `stale_error`; the sweep never claims a stale
+        //    task was removed when it was not.
+        let (stale_unregistered, stale_remaining, stale_errors) =
+            sweep_stale_cleanup_tasks(&command.task_name);
+        let stale_ok = stale_errors.is_empty() && stale_remaining.is_empty();
+        result.insert("stale_unregistered".into(), json!(stale_unregistered));
+        result.insert("stale_remaining".into(), json!(stale_remaining));
+        if !stale_errors.is_empty() {
+            result.insert("stale_error".into(), Value::Array(stale_errors));
+        }
+
+        // 9) POST the final result to the receiver. The posted `ok` covers the local cleanup
+        //    outcome (including self-unregister and the stale sweep); the printed copy also
+        //    requires the receiver POST itself to succeed.
+        let local_complete = cleared_ok
+            && running_after.is_empty()
+            && ended.len() == running_before.len()
+            && unregister_ok
+            && stale_ok;
+        result.insert("ok".into(), json!(local_complete));
         let result_value = Value::Object(result.clone());
         let (receiver_status, receiver_error) = post_result(&command.receiver_url, &result_value);
         let receiver_ok = receiver_error.is_none();
@@ -397,24 +518,7 @@ pub fn run(command: &ReleaseCleanupCommand) -> (Value, i32) {
                 "error": receiver_error,
             }),
         );
-
-        // 8) Unregister this task (--if-present) and record the outcome; never delete the runner.
-        let unregistered = match crate::task::unregister(CLEANUP_TASK_NAME, true) {
-            Ok(removed) => json!(removed),
-            Err(error) => {
-                result.insert(
-                    "unregister_error".into(),
-                    json!({ "code": error.code, "message": error.message }),
-                );
-                Value::Null
-            }
-        };
-        result.insert("unregistered".into(), unregistered);
-
-        let complete = receiver_ok
-            && cleared_ok
-            && running_after.is_empty()
-            && ended.len() == running_before.len();
+        let complete = local_complete && receiver_ok;
         result.insert("ok".into(), json!(complete));
         let exit = if complete {
             EXIT_OK
@@ -515,6 +619,43 @@ mod tests {
     }
 
     #[test]
+    fn stale_cleanup_targets_filters_prefix_and_current() {
+        let names = vec![
+            "LeadCleanup216".to_owned(),
+            "LeadCleanup223".to_owned(),
+            "LeadCleanup".to_owned(),
+            "LeadCleanup224".to_owned(),
+            "SummriseRepair".to_owned(),
+            "OtherLeadCleanup".to_owned(),
+            "leadcleanup225".to_owned(),
+        ];
+        assert_eq!(
+            stale_cleanup_targets(&names, "LeadCleanup223"),
+            vec![
+                "LeadCleanup216".to_owned(),
+                "LeadCleanup".to_owned(),
+                "LeadCleanup224".to_owned(),
+            ]
+        );
+        assert!(stale_cleanup_targets(&["LeadCleanup223".to_owned()], "LeadCleanup223").is_empty());
+    }
+
+    #[test]
+    fn remaining_cleanup_tasks_reports_every_prefixed_name_including_current() {
+        let names = vec![
+            "LeadCleanup216".to_owned(),
+            "LeadCleanup223".to_owned(),
+            "SummriseRepair".to_owned(),
+            "OtherLeadCleanup".to_owned(),
+        ];
+        assert_eq!(
+            remaining_cleanup_tasks(&names),
+            vec!["LeadCleanup216".to_owned(), "LeadCleanup223".to_owned()]
+        );
+        assert!(remaining_cleanup_tasks(&[]).is_empty());
+    }
+
+    #[test]
     fn non_object_or_missing_tasks_are_empty() {
         assert!(matching_running(&json!({"error": "unreachable"}), 0).is_empty());
         assert!(matching_running(&json!({}), 0).is_empty());
@@ -534,6 +675,7 @@ mod tests {
             label: "9vh".into(),
             receiver_url: "http://127.0.0.1:1/result-9vh".into(),
             port: DEFAULT_PORT,
+            task_name: "LeadCleanup223".into(),
         });
         assert_eq!(exit, 4);
         assert_eq!(document["error"]["code"], json!("unsupported_platform"));

@@ -64,8 +64,10 @@ export const PAGE_TXN_IDLE_MS = 15 * 60_000;
  * `terminal.*` and `txn.*` are deliberately absent: `terminal.read/write/resize/close/screen` name
  * their session with `id` and inherit its working transaction (B2), while `txn.*` is the protocol's
  * control plane. A tool that names no session but is not listed here (the page does not call
- * `browser.cast`, `forward.*` or `memory.append/update/delete/export`) would be passed through
- * untouched; adding a call site means adding it here and to the registry-comparison test.
+ * `browser.cast`, `forward.*` or `memory.export`) would be passed through untouched; adding a
+ * call site means adding it here and to the registry-comparison test. The memory writers, all
+ * eight records tools and the two loop controls are listed because the records page, its
+ * recycle bin and the workbench's record save call them directly.
  */
 export const PAGE_REQUIRED_NO_SESSION_TOOLS = [
   "browser.close",
@@ -79,8 +81,13 @@ export const PAGE_REQUIRED_NO_SESSION_TOOLS = [
   "files.read",
   "files.write",
   "host.restart",
+  "loops.start",
+  "loops.stop",
+  "memory.append",
+  "memory.delete",
   "memory.list",
   "memory.search",
+  "memory.update",
   "monitor.add",
   "monitor.probe",
   "monitor.remove",
@@ -88,6 +95,14 @@ export const PAGE_REQUIRED_NO_SESSION_TOOLS = [
   "plugins.logs",
   "plugins.remove",
   "plugins.restart",
+  "records.delete",
+  "records.get",
+  "records.list",
+  "records.manage",
+  "records.restore",
+  "records.save",
+  "records.search",
+  "records.update",
   "runs.exec",
   "screen.capture",
   "system.net_test",

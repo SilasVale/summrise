@@ -180,7 +180,8 @@ enum Command {
         #[command(subcommand)]
         command: ProbeCommand,
     },
-    /// End the release's auto/leaked probe tasks, post the result to the receiver and unregister.
+    /// End the release's auto/leaked probe tasks, unregister self, sweep stale cleanup tasks and
+    /// post the result to the receiver.
     ReleaseCleanup(ReleaseCleanupArgs),
 }
 
@@ -639,6 +640,8 @@ struct ReleaseCleanupArgs {
     label: String,
     #[arg(long = "receiver-url")]
     receiver_url: String,
+    #[arg(long = "task-name")]
+    task_name: String,
     #[arg(long, default_value_t = 18080, value_parser = parse_port)]
     port: u16,
 }
@@ -744,6 +747,7 @@ fn dispatch(command: Command) -> CliResult<Outcome> {
                 label: args.label,
                 receiver_url: args.receiver_url,
                 port: args.port,
+                task_name: args.task_name,
             };
             let (document, exit) = release_cleanup::run(&command);
             Ok(Outcome::JsonExit(document, exit))
@@ -1342,6 +1346,8 @@ mod tests {
             "9vh",
             "--receiver-url",
             "http://100.85.163.159:18999/result-9vh",
+            "--task-name",
+            "LeadCleanup223",
         ]);
         match cli.command {
             Command::ReleaseCleanup(args) => {
@@ -1349,9 +1355,27 @@ mod tests {
                 assert_eq!(args.label, "9vh");
                 assert_eq!(args.port, 18080);
                 assert_eq!(args.receiver_url, "http://100.85.163.159:18999/result-9vh");
+                assert_eq!(args.task_name, "LeadCleanup223");
             }
             other => panic!("unexpected parse: {other:?}"),
         }
+    }
+
+    #[test]
+    fn release_cleanup_requires_task_name() {
+        let mut argv = vec!["summrise-ops"];
+        argv.extend_from_slice(&[
+            "release-cleanup",
+            "--cutoff-ms",
+            "1798329600000",
+            "--label",
+            "9vh",
+            "--receiver-url",
+            "http://100.85.163.159:18999/result-9vh",
+        ]);
+        let error = Cli::try_parse_from(argv).unwrap_err();
+        assert_eq!(error.exit_code(), 2);
+        assert!(error.to_string().contains("--task-name"));
     }
 
     #[test]

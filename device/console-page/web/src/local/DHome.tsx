@@ -11,11 +11,16 @@
  * an expanded view); `本机工具` opens the local Terminal/Files/Runs/Screen drawer.
  */
 import { useEffect, useRef, useState } from "react";
+import { Modal } from "../Modal";
 import { useLocale, useTr } from "./locale";
 import { useAiCopy } from "./localAiCopy";
 import type { AiTask, AiTaskView } from "./localAiModel";
 import type { ObserveState } from "./observeState";
 import { DLiveDisplay } from "./DLiveDisplay";
+import { RelatedRecordsChips, SaveAsRecordForm } from "./DRecordsWorkbenchBits";
+import { prefillRecordForm, type RecordFields, type RelatedRecordChip } from "./dRecordsModel";
+import { failureCopy, recordsFailureFrom, type RecordsFailure } from "./recordsApi";
+import type { WorkbenchRecordSaveResult } from "./useWorkbenchRecords";
 import { liveSignals } from "./dLiveModel";
 import { trapTabKey } from "./focusTrap";
 import { desktopTaskHasFailure } from "./dDesktopModel";
@@ -75,6 +80,20 @@ export type DHomeProps = {
   onRetryDetail?: () => void;
   /** Connected/recent AI credentials from `/api/local/clients`; null while unknown. */
   connectedClients?: number | null;
+  /** Related operation records for the selected local task (empty on a remote machine). */
+  relatedRecords?: readonly RelatedRecordChip[];
+  /** Related-records read state; idle for a remote machine (nothing is requested). */
+  relatedState?: "idle" | "loading" | "ok" | "failed";
+  /** Normalized related-records read failure, shown as cause + next step with Retry. */
+  relatedError?: RecordsFailure | null;
+  /** Re-read the selected task's related records after a failure. */
+  onRetryRelated?: () => void;
+  /** Operation-record count per local task id, for the task-row marker. */
+  recordCounts?: Readonly<Record<string, number>>;
+  /** Open one operation record (routes to the records page). */
+  onOpenRecord?: (id: string) => void;
+  /** Save the selected task as a linked operation record; the parent owns the tool call. */
+  onSaveRecord?: (fields: RecordFields, key: string) => Promise<WorkbenchRecordSaveResult>;
 };
 
 const DONE_MARK = "✓";
@@ -167,13 +186,29 @@ export function DHome(props: DHomeProps) {
   const detailState = props.detailState ?? "ok";
   const detailError = props.detailError ?? "";
   const connectedClients = props.connectedClients ?? null;
+  const relatedRecords = props.relatedRecords ?? [];
+  const relatedState = props.relatedState ?? "idle";
+  const relatedError = props.relatedError ?? null;
+  const recordCounts = props.recordCounts ?? {};
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [imageOpen, setImageOpen] = useState<{ src: string; alt: string } | null>(null);
   const imageModalRef = useRef<HTMLDivElement | null>(null);
   const imageOpenerRef = useRef<HTMLElement | null>(null);
+  const [saveOpen, setSaveOpen] = useState<{ key: string } | null>(null);
+  const [saveBusy, setSaveBusy] = useState(false);
+  const [saveError, setSaveError] = useState<RecordsFailure | null>(null);
+  const [savedRecord, setSavedRecord] = useState<{ id: string; title: string } | null>(null);
+  const saveNonceRef = useRef(0);
+  const selectedTaskIdRef = useRef<string | null>(selectedTask?.id ?? null);
+  selectedTaskIdRef.current = selectedTask?.id ?? null;
   useEffect(() => {
     setExpanded({});
     setImageOpen(null);
+    // A task switch starts with no open save dialog, stale save failure or old success line.
+    setSaveOpen(null);
+    setSaveBusy(false);
+    setSaveError(null);
+    setSavedRecord(null);
   }, [selectedTask?.id]);
   useEffect(() => {
     if (imageOpen === null) {
@@ -218,6 +253,50 @@ export function DHome(props: DHomeProps) {
   const connectedIdle = tasks.length === 0 && !remote && connectedClients !== null && connectedClients > 0;
 
   const toggle = (key: string) => setExpanded((current) => ({ ...current, [key]: !current[key] }));
+
+  // One idempotency key per dialog opening: retrying the same form reuses its key, while a later
+  // "保存为操作档案 / 再存一条" gets a fresh nonce and therefore creates a second record.
+  const openSaveRecord = () => {
+    if (selectedTask === null || props.onSaveRecord === undefined) return;
+    saveNonceRef.current += 1;
+    const key = `operator-task:${selectedTask.id}:${Date.now()}-${saveNonceRef.current}`;
+    setSaveOpen({ key });
+    setSaveBusy(false);
+    setSaveError(null);
+  };
+
+  const closeSaveRecord = () => {
+    if (saveBusy) return;
+    setSaveOpen(null);
+    setSaveError(null);
+  };
+
+  const submitSaveRecord = async (fields: RecordFields) => {
+    if (saveOpen === null || props.onSaveRecord === undefined || saveBusy || selectedTask === null) return;
+    const taskId = selectedTask.id;
+    const key = saveOpen.key;
+    setSaveBusy(true);
+    setSaveError(null);
+    try {
+      const result = await props.onSaveRecord(fields, key);
+      // The operator may have switched tasks while the save was in flight; the old task's
+      // success/error must not land on the new thread.
+      if (selectedTaskIdRef.current !== taskId) return;
+      if (result.ok) {
+        setSaveOpen(null);
+        setSaveBusy(false);
+        setSavedRecord({ id: result.id, title: result.title });
+      } else {
+        setSaveBusy(false);
+        setSaveError(result.error);
+      }
+    } catch (cause) {
+      if (selectedTaskIdRef.current !== taskId) return;
+      setSaveBusy(false);
+      setSaveError(recordsFailureFrom(cause));
+    }
+  };
+
   const recentColumn = (
     <aside className="dh-tasks" data-lf-recent-tasks="true" aria-label={tr("最近任务", "Recent tasks")}>
       <div className="dh-tasks-head">
@@ -341,6 +420,7 @@ export function DHome(props: DHomeProps) {
             const failed = task.state === "running" && desktopTaskHasFailure(task);
             const state = taskStateLabel(task, locale, { globalPaused: listPaused, failed });
             const on = selectedTask !== null && task.id === selectedTask.id;
+            const recordCount = remote ? 0 : (recordCounts[task.id] ?? 0);
             return (
               <li key={task.id}>
                 <button
@@ -360,6 +440,11 @@ export function DHome(props: DHomeProps) {
                     {isTestTask(task) && (
                       <span className="dh-task-tag" data-lf-test-task-tag="true">
                         {tr("测试", "Test")}
+                      </span>
+                    )}
+                    {recordCount > 0 && (
+                      <span className="dh-task-record" data-lf-task-record-count={recordCount}>
+                        {tr(`档案 ${recordCount}`, `${recordCount} ${recordCount === 1 ? "record" : "records"}`)}
                       </span>
                     )}
                   </span>
@@ -545,6 +630,29 @@ export function DHome(props: DHomeProps) {
   const plan = selectedView.hasPlan ? selectedView.steps : [];
   const progress = selectedView.progress;
   const pausedStep = entries.some((entry) => entry.state === "running") && paused;
+  const savePrefill =
+    selectedTask !== null
+      ? prefillRecordForm({
+          title: selectedTask.title,
+          scenario: tr(
+            `在任务「${selectedTask.title}」中完成的工作（结果：${state.label}）。`,
+            `Work done in task "${selectedTask.title}" (outcome: ${state.label}).`
+          ),
+          steps: selectedTask.plan ?? []
+        })
+      : null;
+  const relatedFailureCopy = relatedError !== null ? failureCopy(relatedError, tr) : null;
+  const saveFailureCopy = saveError !== null ? failureCopy(saveError, tr) : null;
+  const saveErrorNode =
+    saveFailureCopy !== null ? (
+      <div className="dh-save-error" role="alert" data-lf-save-record-error="true">
+        <p className="dh-failure">{saveFailureCopy.text}</p>
+        <p className="dh-related-next">
+          {tr("下一步：", "Next: ")}
+          {saveFailureCopy.next}
+        </p>
+      </div>
+    ) : null;
 
   return (
     <main className="dh-home" id="main" tabIndex={-1} data-lf-main="true" data-lf-home="true">
@@ -720,6 +828,64 @@ export function DHome(props: DHomeProps) {
             </section>
           )}
 
+          <section className="dh-related" data-lf-related-section="true" aria-label={tr("操作档案", "Operation records")}>
+            {remote ? (
+              <p className="dh-related-remote" data-lf-related-remote="true">
+                {tr(
+                  "操作档案只保存在执行这台任务的电脑上；远程机器的档案请在它自己的本机页面查看。这里不会读取远程档案。",
+                  "Operation records live only on the computer that ran this task; view that machine's records on its own local page. Nothing is fetched from the remote machine here."
+                )}
+              </p>
+            ) : (
+              <>
+                {relatedState === "loading" && (
+                  <p className="dh-related-note" data-lf-related-loading="true">
+                    {tr("正在读取相关操作档案…", "Reading related operation records…")}
+                  </p>
+                )}
+                {relatedState === "failed" && relatedFailureCopy !== null && relatedError !== null && (
+                  <div className="dh-related-failure" role="alert" data-lf-related-failure={relatedFailureCopy.code ?? relatedError.kind}>
+                    <p className="dh-failure">{relatedFailureCopy.text}</p>
+                    <p className="dh-related-next">
+                      {tr("下一步：", "Next: ")}
+                      {relatedFailureCopy.next}
+                    </p>
+                    {props.onRetryRelated !== undefined && (
+                      <button type="button" className="dh-link" data-lf-related-retry="true" onClick={props.onRetryRelated}>
+                        {tr("重试", "Retry")}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {relatedRecords.length > 0 && (
+                  <RelatedRecordsChips records={relatedRecords} onOpen={(id) => props.onOpenRecord?.(id)} tr={tr} />
+                )}
+                {props.onSaveRecord !== undefined && (
+                  <div className="dh-related-actions">
+                    <button type="button" className="dh-btn" data-lf-save-record-open="true" onClick={openSaveRecord}>
+                      {relatedRecords.length > 0
+                        ? tr("再存一条", "Save another")
+                        : tr("保存为操作档案", "Save as operation record")}
+                    </button>
+                    {savedRecord !== null && (
+                      <p className="dh-record-saved" role="status" data-lf-record-saved="true">
+                        <span>{tr(`已保存为操作档案：${savedRecord.title}`, `Saved as operation record: ${savedRecord.title}`)}</span>
+                        <button
+                          type="button"
+                          className="dh-link"
+                          data-lf-record-saved-open="true"
+                          onClick={() => props.onOpenRecord?.(savedRecord.id)}
+                        >
+                          {tr("查看档案", "View record")}
+                        </button>
+                      </p>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+
           <div className="dh-activity-head">
             <span>{tr("活动", "Activity")}</span>
             {entries.length > 0 && <span className="n">{tr(`${entries.length} 条记录`, `${entries.length} entries`)}</span>}
@@ -887,6 +1053,20 @@ export function DHome(props: DHomeProps) {
           </footer>
         </section>
       </div>
+      {saveOpen !== null && selectedTask !== null && savePrefill !== null && props.onSaveRecord !== undefined && (
+        <Modal title={tr("保存为操作档案", "Save as operation record")} onClose={closeSaveRecord}>
+          <SaveAsRecordForm
+            key={selectedTask.id}
+            prefill={savePrefill}
+            submitLabel={tr("保存为操作档案", "Save as operation record")}
+            busy={saveBusy}
+            error={saveErrorNode}
+            onCreate={submitSaveRecord}
+            onCancel={closeSaveRecord}
+            tr={tr}
+          />
+        </Modal>
+      )}
       {imageOpen !== null && (
         <div className="dh-img-backdrop" onClick={() => setImageOpen(null)}>
           <div

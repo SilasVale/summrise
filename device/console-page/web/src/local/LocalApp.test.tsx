@@ -107,7 +107,27 @@ function reply(status: number, body: unknown, statusText = ""): Response {
   } as unknown as Response;
 }
 
-function localMcpReply(body: { id?: number; method?: string; params?: { name?: string } }): Response {
+type FakeRecords = {
+  store: Record<string, unknown>[];
+  calls: { name: string; args: Record<string, unknown> }[];
+  seq: number;
+};
+
+function recordsPageWire(records: Record<string, unknown>[]) {
+  return {
+    records,
+    count: records.length,
+    total: records.length,
+    limit: 50,
+    deleted: false,
+    usage: { active: records.length, active_max: 5_000, deleted: 0, deleted_max: 200, skipped_lines: 0 }
+  };
+}
+
+function localMcpReply(
+  body: { id?: number; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } },
+  records: FakeRecords
+): Response {
   if (body.method === "tools/list") {
     return reply(200, {
       jsonrpc: "2.0",
@@ -122,6 +142,7 @@ function localMcpReply(body: { id?: number; method?: string; params?: { name?: s
     });
   }
   const name = body.params?.name;
+  const args = body.params?.arguments ?? {};
   let text = "{}";
   if (name === "txn.begin") text = JSON.stringify({ txn: "txn-local-1" });
   if (name === "terminal.list") text = "[]";
@@ -130,6 +151,47 @@ function localMcpReply(body: { id?: number; method?: string; params?: { name?: s
   if (name === "system.process_list") text = "[]";
   if (name === "memory.list") text = JSON.stringify({ ok: true, results: [] });
   if (name === "plugins.list") text = "[]";
+  if (name === "records.list" || name === "records.search" || name === "records.save") {
+    records.calls.push({ name, args });
+    if (name === "records.save") {
+      const id = `rec-local-${++records.seq}`;
+      const record = {
+        id,
+        revision: 1,
+        title: String(args.title ?? ""),
+        scenario: String(args.scenario ?? ""),
+        steps: Array.isArray(args.steps) ? args.steps : [],
+        verification: String(args.verification ?? ""),
+        notes: String(args.notes ?? ""),
+        tags: Array.isArray(args.tags) ? args.tags : [],
+        task_id: typeof args.task_id === "string" && args.task_id !== "" ? args.task_id : null,
+        use_count: 0,
+        last_used_at_ms: null,
+        updated_at_ms: Date.now(),
+        machine_id: "dev-this-0001",
+        deleted: false,
+        redacted: false,
+        source: "operator",
+        author: { kind: "operator", name: "operator" },
+        has_repro: false,
+        last_loop_state: null
+      };
+      records.store.push(record);
+      text = JSON.stringify({ saved: true, id, revision: 1, redacted: false, task_id: record.task_id });
+    } else {
+      const taskId = typeof args.task_id === "string" && args.task_id !== "" ? args.task_id : null;
+      const rows = records.store.filter(
+        (record) => record.deleted !== true && (taskId === null || record.task_id === taskId)
+      );
+      text = JSON.stringify(recordsPageWire(rows));
+    }
+  }
+  if (name === "records.get") {
+    records.calls.push({ name, args });
+    const record = records.store.find((entry) => entry.id === args.id);
+    text = JSON.stringify(record === undefined ? {} : { ...record, steps: [], scenario: "", verification: "", notes: "", last_loop: null, active_loop: null });
+  }
+  if (name === "loops.list") text = JSON.stringify({ loops: [], count: 0, limit: 50 });
   return reply(200, {
     jsonrpc: "2.0",
     id: body.id ?? 1,
@@ -145,6 +207,8 @@ function makeServer(initial: Mode = "local", initialRole: "admin" | "member" = "
   let fleetMode: "healthy" | "error" = "healthy";
   let clientsConnected = false;
   let statusHold: Promise<void> | null = null;
+  const records: FakeRecords = { store: [], calls: [], seq: 0 };
+  let tasksFixture: Record<string, unknown>[] = [];
   const urls: string[] = [];
   const bodies: { url: string; body: unknown }[] = [];
 
@@ -373,7 +437,7 @@ function makeServer(initial: Mode = "local", initialRole: "admin" | "member" = "
       });
     }
     if (url === "/api/local/mcp") {
-      return localMcpReply(body as { id?: number; method?: string; params?: { name?: string } });
+      return localMcpReply(body as { id?: number; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }, records);
     }
     if (url === "/api/group/mcp") {
       return reply(200, { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "{}" }] } });
@@ -422,8 +486,13 @@ function makeServer(initial: Mode = "local", initialRole: "admin" | "member" = "
         install_root: "/opt/summrise"
       });
     }
-    if (url.split("?")[0] === "/api/local/tasks") return reply(200, { tasks: [] });
-    if (url.startsWith("/api/local/tasks/")) return reply(404, { error: "task_unknown", message: "no such task" }, "Not Found");
+    if (url.split("?")[0] === "/api/local/tasks") return reply(200, { tasks: tasksFixture });
+    if (url.startsWith("/api/local/tasks/")) {
+      const taskId = decodeURIComponent(url.split("?")[0]!.slice("/api/local/tasks/".length));
+      const found = tasksFixture.find((task) => task.task_id === taskId || task.id === taskId);
+      if (found !== undefined) return reply(200, { ...found, calls: [] });
+      return reply(404, { error: "task_unknown", message: "no such task" }, "Not Found");
+    }
     if (url.startsWith("/api/local/approvals")) return reply(200, { pending: [], recent: [], limits: {}, revision: 1 });
     if (url === "/api/local/operator/pause") return reply(200, { paused: true, revision: 2 });
     if (url.startsWith("/api/panel/ops")) return reply(200, { operations: [], missing_session: false, truncated: false });
@@ -453,6 +522,11 @@ function makeServer(initial: Mode = "local", initialRole: "admin" | "member" = "
     setClientsConnected: (next: boolean) => {
       clientsConnected = next;
     },
+    setTasks: (next: Record<string, unknown>[]) => {
+      tasksFixture = next;
+    },
+    recordsCalls: () => records.calls,
+    recordsStore: () => records.store,
     statusCalls: () => paths().filter((path) => path === "/api/group/status").length,
     fleetCalls: () => paths().filter((path) => path === "/api/group/fleet").length,
     auditCalls: () => paths().filter((path) => path === "/api/group/audit").length,
@@ -617,6 +691,55 @@ describe("the one-task workbench shell", () => {
     fireEvent.click(document.querySelector('[data-lf-rail-btn="home"]')!);
     await waitFor(() => expect(document.querySelector('[data-lf-home="true"]')).toBeTruthy());
     expect(window.location.hash).toBe("#home");
+  });
+
+  it("loads workbench records for the selected local task and opens the record from its chip", async () => {
+    seedOnboarded();
+    const server = makeServer("local");
+    server.setTasks([
+      {
+        task_id: "task-local-1",
+        title: "核对 checkout 页面",
+        state: "running",
+        origin: "api",
+        plan: ["打开页面", "核对摘要"],
+        started_at_ms: 1_000,
+        updated_at_ms: 2_000,
+        last_activity_ms: 2_000,
+        paused: false,
+        ai_detached: false,
+        sessions: [],
+        calls: [],
+        client: { name: "claude-code", version: "1.0" }
+      }
+    ]);
+    server.recordsStore().push({
+      id: "rec-local-seed",
+      title: "修复 checkout 布局",
+      revision: 1,
+      tags: [],
+      use_count: 0,
+      last_used_at_ms: null,
+      updated_at_ms: 1_500,
+      task_id: "task-local-1",
+      machine_id: "dev-this-0001",
+      deleted: false,
+      redacted: false
+    });
+    render(<LocalApp session={SESSION} statusRefreshMs={60_000} />);
+    await waitLocal();
+    await waitFor(() => expect(document.querySelector('[data-lf-recent-task="task-local-1"]')).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-lf-related-record="rec-local-seed"]')).toBeTruthy());
+    const listCall = server.recordsCalls().find((call) => call.name === "records.list");
+    const searchCall = server.recordsCalls().find((call) => call.name === "records.search");
+    expect(listCall?.args).toMatchObject({ limit: 50 });
+    expect(searchCall?.args).toMatchObject({ limit: 50, task_id: "task-local-1" });
+    expect(
+      document.querySelector('[data-lf-recent-task="task-local-1"] [data-lf-task-record-count]')?.getAttribute("data-lf-task-record-count")
+    ).toBe("1");
+    fireEvent.click(document.querySelector('[data-lf-related-record="rec-local-seed"]')!);
+    await waitFor(() => expect(window.location.hash).toBe("#records/rec-local-seed"));
+    expect(document.title).toContain("操作档案");
   });
 
   it("draws the joined shell from canonical state; 设备与群组 hosts the read-only group pages and group panel", async () => {

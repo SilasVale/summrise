@@ -1420,13 +1420,15 @@ function handle(state, req, res) {
       }
       // ── 2.2.22 operation records and loops fixture ─────────────────────────────────────────
       if (name === 'records.list' || name === 'records.search') {
-        state.recordsCalls.push({ tool: name, query: args.query ?? null, tags: args.tags ?? null, deleted: args.deleted === true });
+        const linkedTask = typeof args.task_id === 'string' && args.task_id !== '' ? args.task_id : null;
+        state.recordsCalls.push({ tool: name, query: args.query ?? null, tags: args.tags ?? null, deleted: args.deleted === true, task_id: linkedTask });
         const deleted = args.deleted === true;
         const limit = Math.min(50, Math.max(1, Number.isFinite(args.limit) ? args.limit : 20));
         const query = name === 'records.search' && typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
         const wantedTags = Array.isArray(args.tags) ? args.tags.map((tag) => String(tag).toLowerCase()) : [];
         const tag = typeof args.tag === 'string' ? args.tag.toLowerCase() : null;
         let rows = state.records.filter((record) => record.deleted === deleted);
+        if (name === 'records.search' && linkedTask !== null) rows = rows.filter((record) => record.task_id === linkedTask);
         if (query !== '') {
           const haystack = (record) => [record.title, record.scenario, record.verification, record.notes, ...record.steps, ...record.tags].join('\n').toLowerCase();
           rows = rows.filter((record) => haystack(record).includes(query));
@@ -1449,6 +1451,7 @@ function handle(state, req, res) {
       }
       if (name === 'records.save') {
         const id = `rec-gate-${++state.recordsSeq}`;
+        const linkedTask = typeof args.task_id === 'string' && args.task_id !== '' ? args.task_id : null;
         const record = {
           id, revision: 1,
           title: String(args.title ?? ''), scenario: String(args.scenario ?? ''),
@@ -1456,14 +1459,14 @@ function handle(state, req, res) {
           verification: String(args.verification ?? ''), notes: String(args.notes ?? ''),
           tags: Array.isArray(args.tags) ? args.tags.map(String) : [],
           ...(args.repro === undefined || args.repro === null ? {} : { repro: args.repro }),
-          created_at_ms: state.now(), updated_at_ms: state.now(), machine_id: DEVICE_ID, task_id: null,
+          created_at_ms: state.now(), updated_at_ms: state.now(), machine_id: DEVICE_ID, task_id: linkedTask,
           run_ids: [], source: 'operator', author: { kind: 'operator', name: 'operator' },
           updated_by: { kind: 'operator', name: 'operator' }, use_count: 0, last_used_at_ms: null,
           redacted: false, deleted: false
         };
         state.records.push(record);
-        state.recordsCalls.push({ tool: name, id });
-        return text({ saved: true, id, revision: 1, title: record.title, redacted: false, created_at_ms: record.created_at_ms, updated_at_ms: record.updated_at_ms, task_id: null });
+        state.recordsCalls.push({ tool: name, id, task_id: linkedTask });
+        return text({ saved: true, id, revision: 1, title: record.title, redacted: false, created_at_ms: record.created_at_ms, updated_at_ms: record.updated_at_ms, task_id: linkedTask });
       }
       if (name === 'records.update') {
         const record = state.records.find((entry) => entry.id === args.id);
@@ -3595,6 +3598,134 @@ async function runRecordsLeg(browser, html, evidenceDir) {
 }
 
 
+async function runWorkbenchLeg(browser, html, evidenceDir) {
+  // 2.2.23 web workbench linkage: a local selected task shows its record count and related chips,
+  // a chip opens the record, and the save form writes a record linked to the task from a fresh
+  // page. A remote machine shows the static local-only note and makes no records/loops call.
+  const state = createState({ joined: true, scenario: 'multi' });
+  const fixture = await startFixture(state, html);
+  const { context, page, external, consoleErrors } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
+  const evidence = {};
+  const shell = '[data-lf-shell]';
+  const threadMain = `[data-lf-thread-task="${MAIN_ID}"]`;
+  try {
+    await goto(page, fixture.base);
+    await waitFor(async () => (await page.locator(threadMain).count()) === 1, { label: 'local main thread' });
+    await waitFor(async () => (await page.locator('[data-lf-related-record="rec-gate-1"]').count()) === 1, { label: 'related chip for MAIN task' });
+
+    // Task-row count + related chips come from the local list seed and selected-task search.
+    const mainCount = page.locator(`[data-lf-recent-task="${MAIN_ID}"] [data-lf-task-record-count]`);
+    assertEqual(await mainCount.count(), 1, 'MAIN task row shows a record count');
+    assertEqual(await mainCount.getAttribute('data-lf-task-record-count'), '1', 'MAIN record count value');
+    assertEqual((await mainCount.textContent()) ?? '', '档案 1', 'MAIN record count label');
+    assertEqual(await page.locator(`[data-lf-recent-task="${AUTO_ID}"] [data-lf-task-record-count]`).getAttribute('data-lf-task-record-count'), '1', 'AUTO record count value');
+    assert((await page.locator('[data-lf-related-records]').innerText()).includes('操作档案 1 条'), 'related chips group label');
+    const chip = page.locator('[data-lf-related-record="rec-gate-1"]');
+    assert((await chip.innerText()).includes('修复 checkout 布局并验证跳转'), 'related chip shows the record title');
+    assert(state.recordsCalls.some((call) => call.tool === 'records.list'), 'workbench seeded counts from records.list');
+    assert(state.recordsCalls.some((call) => call.tool === 'records.search' && call.task_id === MAIN_ID), 'workbench searched the selected task');
+    await noHorizontalOverflow(page, 'workbench home 1600', { allowHeight: true });
+    await settle(page);
+    await shot(page, evidenceDir, 'workbench-records.png');
+    // Narrow phone: the count pill, related chips and save button never overflow the thread.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await settle(page);
+    await noHorizontalOverflow(page, 'workbench home 390', { allowHeight: true });
+    await shot(page, evidenceDir, 'workbench-records-390.png');
+    await page.setViewportSize({ width: 1600, height: 896 });
+    await settle(page);
+
+    // Clicking a chip opens that record on the records page.
+    await page.click('[data-lf-related-record="rec-gate-1"]');
+    await waitFor(async () => new URL(page.url()).hash === '#records/rec-gate-1', { label: 'chip opens the record route' });
+    await waitFor(async () => (await page.locator('[data-lf-page="records"]').count()) === 1 && (await page.locator('[data-lf-records-row="rec-gate-1"]').count()) === 1, { label: 'records page opens rec-gate-1' });
+    await waitFor(async () => (await page.locator('[data-lf-records-detail]').innerText()).includes('修复 checkout 布局并验证跳转'), { label: 'record detail open' });
+
+    // Return home, then reload the page to prove the workbench reads records with a fresh page
+    // transaction (the 2.2.22 page-txn gap: a fresh page must open its own records txn).
+    await page.click('[data-lf-rail-btn="home"]');
+    await waitFor(async () => new URL(page.url()).hash === '#home' && (await page.locator(threadMain).count()) === 1, { label: 'home after chip' });
+    const txnsBeforeReload = state.mcpBodies.filter((body) => body?.params?.name === 'txn.begin').length;
+    const listsBeforeReload = state.recordsCalls.filter((call) => call.tool === 'records.list').length;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector(shell, { timeout: 20000 });
+    await waitFor(async () => (await page.locator(threadMain).count()) === 1, { label: 'fresh page main thread' });
+    await waitFor(async () => (await page.locator('[data-lf-related-record="rec-gate-1"]').count()) === 1, { label: 'fresh page related chip' });
+    await waitFor(() => state.recordsCalls.filter((call) => call.tool === 'records.list').length > listsBeforeReload, { timeoutMs: 4000, label: 'fresh page records.list seed' });
+    assert(state.mcpBodies.filter((body) => body?.params?.name === 'txn.begin').length > txnsBeforeReload, 'fresh page opened its own work-transaction');
+    assert(state.recordsCalls.filter((call) => call.tool === 'records.search' && call.task_id === MAIN_ID).length >= 2, 'fresh page searched the task again');
+
+    // Save the task as a new linked record from the fresh page.
+    await page.click('[data-lf-save-record-open]');
+    await waitFor(async () => (await page.locator('[data-lf-record-preset]').count()) === 1, { label: 'save record form open' });
+    assertEqual(await page.inputValue('#d-records-preset-title'), MAIN_TITLE, 'save form prefilled with the task title');
+    assert((await page.inputValue('#d-records-preset-scenario')).includes(MAIN_TITLE), 'save form scenario names the task');
+    assert((await page.inputValue('#d-records-preset-steps')).includes(MAIN_PLAN[0]), 'save form steps come from the task plan');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await settle(page);
+    await noHorizontalOverflow(page, 'save record modal 390', { allowHeight: true });
+    await shot(page, evidenceDir, 'workbench-save-390.png');
+    await page.setViewportSize({ width: 1600, height: 896 });
+    await settle(page);
+    const savedTitle = '复盘：修复 checkout 布局';
+    await page.fill('#d-records-preset-title', savedTitle);
+    await page.fill('#d-records-preset-scenario', '任务完成后复盘 checkout 布局修复过程。');
+    await page.fill('#d-records-preset-steps', '复现错位并定位原因\n修复栅格与订单摘要布局\n验证结算流程');
+    await page.click('[data-lf-record-preset-submit="true"]');
+    await waitFor(async () => (await page.locator('[data-lf-record-saved="true"]').count()) === 1, { label: 'save success line' });
+    assert((await page.locator('[data-lf-record-saved="true"]').innerText()).includes(savedTitle), 'success line names the saved record');
+    await waitFor(async () => (await page.locator('[data-lf-related-record="rec-gate-4"]').count()) === 1, { label: 'new chip after save' });
+    assertEqual(await page.locator('[data-lf-record-preset]').count(), 0, 'save modal closed after success');
+    const savedRecord = state.records.find((record) => record.id === 'rec-gate-4');
+    assert(savedRecord?.title === savedTitle, 'saved record has the operator title');
+    assertEqual(savedRecord?.task_id, MAIN_ID, 'saved record is linked to the task');
+    const saveCall = state.recordsCalls.find((call) => call.tool === 'records.save');
+    assertEqual(saveCall?.task_id, MAIN_ID, 'records.save call carried task_id');
+    const saveBody = state.mcpBodies.filter((body) => body?.params?.name === 'records.save').at(-1);
+    assert(String(saveBody?.params?.arguments?.key ?? '').startsWith(`operator-task:${MAIN_ID}:`), `save used the per-opening link key: ${JSON.stringify(saveBody?.params?.arguments?.key)}`);
+    assertEqual(savedRecord?.source, 'operator', 'saved record is operator-authored');
+    await settle(page);
+    await shot(page, evidenceDir, 'workbench-record-saved.png');
+
+    // The saved line's link opens the new record.
+    await page.click('[data-lf-record-saved-open]');
+    await waitFor(async () => new URL(page.url()).hash === '#records/rec-gate-4', { label: 'saved-open opens the new record route' });
+    await waitFor(async () => (await page.locator('[data-lf-page="records"]').count()) === 1 && (await page.locator('[data-lf-records-row="rec-gate-4"]').count()) === 1, { label: 'records page shows the new record' });
+    await waitFor(async () => (await page.locator('[data-lf-records-detail]').innerText()).includes(savedTitle), { label: 'new record detail open' });
+
+    // Remote machine: static local-only note, no save control, no marker/chips and no record call.
+    await page.click('[data-lf-rail-btn="home"]');
+    await waitFor(async () => (await page.locator(threadMain).count()) === 1 && (await page.locator('[data-lf-related-record="rec-gate-4"]').count()) === 1, { label: 'home before remote selection' });
+    const recordsBeforeRemote = state.recordsCalls.length;
+    const mcpBeforeRemote = state.mcpBodies.length;
+    await page.selectOption('[data-lf-machine-selector]', OTHER_ID.slice(0, 12));
+    await waitFor(async () => (await page.locator('[data-lf-thread-task="task-remote-1"]').count()) === 1, { label: 'remote thread' });
+    await waitFor(async () => (await page.locator('[data-lf-related-remote="true"]').count()) === 1, { label: 'remote records note' });
+    const remoteNote = await page.locator('[data-lf-related-remote="true"]').innerText();
+    assert(remoteNote.includes('操作档案只保存在执行这台任务的电脑上'), `remote note explains local-only records: ${remoteNote}`);
+    assertEqual(await page.locator('[data-lf-save-record-open]').count(), 0, 'no save button on a remote machine');
+    assertEqual(await page.locator('[data-lf-related-records]').count(), 0, 'no related chips on a remote machine');
+    assertEqual(await page.locator('[data-lf-task-record-count]').count(), 0, 'no task-record markers on a remote machine');
+    assertEqual(await page.locator('[data-lf-related-retry]').count(), 0, 'no records retry on a remote machine');
+    await settle(page);
+    assertEqual(state.recordsCalls.length, recordsBeforeRemote, 'remote selection made no records/loops call');
+    const leakedRemote = state.mcpBodies.slice(mcpBeforeRemote).filter((body) => /^(records|loops)\./.test(String(body?.params?.name ?? '')));
+    assertEqual(leakedRemote.length, 0, `remote selection sent no records/loops tools: ${leakedRemote.map((body) => body?.params?.name).join(',')}`);
+    await assertNoHumanControls(page, state, 'workbench remote');
+    await noHorizontalOverflow(page, 'remote workbench 1600', { allowHeight: true });
+    await shot(page, evidenceDir, 'workbench-records-remote.png');
+
+    assertEqual(external.length, 0, `workbench made no external requests: ${external.join(', ')}`);
+    assertEqual(consoleErrors.length, 0, `workbench had no console errors: ${consoleErrors.join(' | ')}`);
+    evidence.shots = ['workbench-records.png', 'workbench-records-390.png', 'workbench-save-390.png', 'workbench-record-saved.png', 'workbench-records-remote.png'];
+    return evidence;
+  } finally {
+    await context.close();
+    await fixture.close();
+  }
+}
+
+
 const CONTROL_WORDS = /暂停|允许一次|允许|拒绝|接手|交还|结束|重试|取消|急停|审批|等待确认/;
 const CONTROL_PHRASES = ['允许一次', '拒绝', '接手操作', '结束任务', '等待确认', '人工重试', '急停', 'AI 在等你', 'AI 正在等待你'];
 
@@ -3731,7 +3862,7 @@ function parseArgs(argv) {
   }
   return args;
 }
-const LEGS = ['local', 'home', 'states', 'layout', 'access', 'update', 'devices', 'records', 'en'];
+const LEGS = ['local', 'home', 'states', 'layout', 'access', 'update', 'devices', 'records', 'workbench', 'en'];
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -3751,7 +3882,7 @@ async function main() {
     for (const leg of only) {
       const t0 = Date.now();
       try {
-        const runners = { local: runLocalLeg, home: runHomeLeg, states: runStatesLeg, layout: runLayoutLeg, access: runAccessLeg, update: runUpdateLeg, devices: runDevicesLeg, records: runRecordsLeg, en: runEnLeg };
+        const runners = { local: runLocalLeg, home: runHomeLeg, states: runStatesLeg, layout: runLayoutLeg, access: runAccessLeg, update: runUpdateLeg, devices: runDevicesLeg, records: runRecordsLeg, workbench: runWorkbenchLeg, en: runEnLeg };
         const evidence = await runners[leg](browser, html, evidenceDir);
         report.legs[leg] = { ok: true, ms: Date.now() - t0, evidence };
         report.passed.push(leg);

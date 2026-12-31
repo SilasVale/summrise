@@ -432,8 +432,15 @@ function groupKeyOf(capability: string): string {
 }
 
 /**
- * One-line Chinese descriptions for the known tools (the 60 in `accessApi.ts` PINNED_PROFILES:
- * core 38 + full 22). A served `description` is the fallback, and the served description is what
+ * The advertised AI surface as the product states it (49 core + 19 full = 68 advertised; the page
+ * catalogue stays 76). The profile split is the fixed contract, not a count of what loaded.
+ */
+const AI_CORE_TOOL_COUNT = 49;
+const AI_FULL_EXTRA_TOOL_COUNT = 19;
+
+/**
+ * One-line Chinese descriptions for the known tools (the 76-tool page catalogue in `accessApi.ts`
+ * PINNED_PROFILES). A served `description` is the fallback, and the served description is what
  * English uses; an unknown tool keeps its served text and shows `—` when there is none.
  */
 const TOOL_ZH: Readonly<Record<string, string>> = {
@@ -616,12 +623,13 @@ function ToolsCatalogueCard({ catalogue }: { catalogue: ReturnType<typeof useToo
   };
 
   const count = catalogue.tools.length;
-  // The profile split is the product's fixed contract (38 core + 19 full-only; A3 made plugin
-  // mutations page-only), not a count of what loaded: the real loaded counts live on each group
-  // row, so a partial or fallback list cannot make this sentence lie about the composition.
+  // The profile split is the product's fixed contract (49 core + 19 full-only = 68 advertised; A3
+  // made plugin mutations page-only), not a count of what loaded: the real loaded counts live on
+  // each group row, so a partial or fallback list cannot make this sentence lie about the
+  // composition.
   const subtitle = tr(
-    "这台机器向 AI 客户端提供的工具；core 38 个默认下发，full 另加 19 个管理工具。",
-    "Tools this machine offers to AI clients; core ships 38 by default, full adds 19 management tools."
+    `这台机器向 AI 客户端提供的工具；core ${AI_CORE_TOOL_COUNT} 个默认下发，full 另加 ${AI_FULL_EXTRA_TOOL_COUNT} 个管理工具，共 ${AI_CORE_TOOL_COUNT + AI_FULL_EXTRA_TOOL_COUNT} 个对外公布。`,
+    `Tools this machine offers to AI clients; core ships ${AI_CORE_TOOL_COUNT} by default, full adds ${AI_FULL_EXTRA_TOOL_COUNT} management tools, ${AI_CORE_TOOL_COUNT + AI_FULL_EXTRA_TOOL_COUNT} advertised.`
   );
 
   let body: ReactNode;
@@ -764,8 +772,8 @@ function ToolsCatalogueCard({ catalogue }: { catalogue: ReturnType<typeof useToo
 
       <p className="d-machine-footnote" data-lf-tools-footnote="true">
         {tr(
-          `标签只表示动作类别（只读 / 修改 / 未标注），不是审批要求。此版本默认策略不要求逐次确认：AI 会直接执行这些工具；页面没有逐次确认入口，需要确认的调用会直接失败。要停止 AI：${trayStop(tr)}；要断开一条 AI 连接，请到「AI 接入」。core 38 个默认下发，full 另加 19 个管理工具。`,
-          `Tags describe the action class only (read-only / modifies / unlabeled); they are not approval requirements. The default policy in this version asks for nothing per call: the AI runs these tools directly, and this page has no approval surface, so a call that requires confirmation fails instead. To stop the AI: ${trayStop(tr)}; to disconnect an AI client open AI access. Core ships 38 by default and full adds 19 management tools.`
+          `标签只表示动作类别（只读 / 修改 / 未标注），不是审批要求。此版本默认策略不要求逐次确认：AI 会直接执行这些工具；页面没有逐次确认入口，需要确认的调用会直接失败。要停止 AI：${trayStop(tr)}；要断开一条 AI 连接，请到「AI 接入」。core ${AI_CORE_TOOL_COUNT} 个默认下发，full 另加 ${AI_FULL_EXTRA_TOOL_COUNT} 个管理工具，共 ${AI_CORE_TOOL_COUNT + AI_FULL_EXTRA_TOOL_COUNT} 个对外公布。`,
+          `Tags describe the action class only (read-only / modifies / unlabeled); they are not approval requirements. The default policy in this version asks for nothing per call: the AI runs these tools directly, and this page has no approval surface, so a call that requires confirmation fails instead. To stop the AI: ${trayStop(tr)}; to disconnect an AI client open AI access. Core ships ${AI_CORE_TOOL_COUNT} by default and full adds ${AI_FULL_EXTRA_TOOL_COUNT} management tools, ${AI_CORE_TOOL_COUNT + AI_FULL_EXTRA_TOOL_COUNT} advertised.`
         )}
       </p>
     </section>

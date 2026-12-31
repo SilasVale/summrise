@@ -109,6 +109,7 @@ import {
 import { useLocalFeed } from "./localFeed";
 import { observeWanted, useTaskObserve } from "./useTaskObserve";
 import { useTaskTails } from "./useTaskTails";
+import { useWorkbenchRecords } from "./useWorkbenchRecords";
 import { overlayRemoteTask, useRemoteObserve } from "./useRemoteObserve";
 import type { DDecisionError, DLocalTool, DWorkbenchProps } from "./DWorkbench";
 import { desktopFollowTarget, desktopRunningTasks, desktopTopbarStatus } from "./dDesktopModel";
@@ -510,6 +511,12 @@ export function LocalApp({
 
   const selected = effectiveMachine;
   const grant: Grant = useMemo(() => ({ deviceId: selected.id, envelope: null }), [selected.id]);
+  // Workbench records belong to this machine only: the local grant stays this device's while a
+  // remote machine is selected, and the hook gets `null` so it issues no call at all.
+  const workbenchGrant: Grant | null = useMemo(
+    () => (selected.remote ? null : { deviceId: thisId, envelope: null }),
+    [selected.remote, thisId]
+  );
   const device: Device = useMemo(
     () => ({
       id: selected.id,
@@ -949,6 +956,13 @@ export function LocalApp({
 
   // ── AI task + observation wiring ───────────────────────────────────────────────────────────
   const taskForPage = selected.remote ? remoteTask : selectedTask;
+  // Local-only workbench records linkage: one list seed + the selected task's search, refreshed on
+  // save/Retry; a remote selection passes a null grant and the hook calls nothing.
+  const workbenchRecords = useWorkbenchRecords({
+    grant: workbenchGrant,
+    remote: selected.remote,
+    task: taskForPage
+  });
   const taskView = useMemo(
     () => (taskForPage !== null ? aiTaskView(taskForPage, { nowMs, approvals: pendingApprovals }) : null),
     [taskForPage, nowMs, pendingApprovals]
@@ -2193,6 +2207,13 @@ export function LocalApp({
         if (taskForPage !== null && !selected.remote) void loadTaskDetail(taskForPage.id);
       }}
       connectedClients={connectedClients}
+      relatedRecords={workbenchRecords.records}
+      relatedState={workbenchRecords.state}
+      relatedError={workbenchRecords.error}
+      onRetryRelated={workbenchRecords.retry}
+      recordCounts={workbenchRecords.counts}
+      onOpenRecord={(id) => go({ kind: "records", id })}
+      onSaveRecord={workbenchRecords.save}
     />
   );
   const homeStat = homeStatus({

@@ -408,16 +408,16 @@ describe("DMachineToolsPage", () => {
     expect(byAttr('[data-lf-tool-row="terminal.write"]')).not.toBeNull();
   });
 
-  it("uses the policy subtitle (core 38 + full 19) instead of a fake loaded composition, and reports the real count", async () => {
+  it("uses the policy subtitle (core 49 + full 19 = 68 advertised) instead of a fake loaded composition, and reports the real count", async () => {
     const onToolCount = vi.fn();
     const view = render(toolsPage({ onToolCount }));
     await screen.findByText("browser.open");
     expect(byAttr('[data-lf-tools-subtitle="true"]')?.textContent).toBe(
-      "这台机器向 AI 客户端提供的工具；core 38 个默认下发，full 另加 19 个管理工具。"
+      "这台机器向 AI 客户端提供的工具；core 49 个默认下发，full 另加 19 个管理工具，共 68 个对外公布。"
     );
-    // The real loaded list has 10 rows, not 60: the subtitle must not claim a loaded total.
+    // The real loaded list has 10 rows, not 68: the subtitle must not claim a loaded total.
     expect(byAttr('[data-lf-tools-subtitle="true"]')?.textContent).not.toContain("共 10");
-    expect(byAttr('[data-lf-tools-footnote="true"]')?.textContent).toContain("core 38 个默认下发，full 另加 19 个管理工具");
+    expect(byAttr('[data-lf-tools-footnote="true"]')?.textContent).toContain("core 49 个默认下发，full 另加 19 个管理工具，共 68 个对外公布");
     expect(byAttr('[data-lf-tool-group="browser"]')?.textContent).toContain("2");
     await waitFor(() => expect(onToolCount).toHaveBeenLastCalledWith(10));
 
@@ -828,7 +828,7 @@ describe("DMachineToolsPage", () => {
     render(toolsPage({ onBack: vi.fn() }));
     await screen.findByText("browser.open");
     expect(byAttr('[data-lf-tools-subtitle="true"]')?.textContent).toBe(
-      "Tools this machine offers to AI clients; core ships 38 by default, full adds 19 management tools."
+      "Tools this machine offers to AI clients; core ships 49 by default, full adds 19 management tools, 68 advertised."
     );
     expect(byAttr('[data-lf-memory-note="true"]')?.textContent).toContain("Memory is stored only on this machine");
     expect(byAttr('[data-lf-machine-back-hint="true"]')?.textContent).toContain("Need to run a command or look at files?");

@@ -28,6 +28,7 @@ import {
   recordMarkdown,
   recordToForm,
   relatedChipLabel,
+  relatedChipsFromSummaries,
   relatedGroupLabel,
   relevanceScore,
   sourceLabel,
@@ -579,5 +580,55 @@ describe("dRecordsModel workbench chips", () => {
     expect(relatedGroupLabel(2, trZh)).toBe("操作档案 2 条");
     expect(relatedGroupLabel(2, trEn)).toBe("Operation records: 2");
     expect(relatedChipLabel(chips[0]!, trZh)).toBe("发布前检查本机页面 · 已复现");
+  });
+
+  it("maps loaded record summaries to the task.begin chip shape", () => {
+    const rows = [
+      {
+        id: "rec-1",
+        title: "发布前检查本机页面",
+        scenarioPreview: "s",
+        tags: ["runbook"],
+        revision: 3,
+        source: "operator",
+        author: null,
+        useCount: 4,
+        lastUsedAtMs: NOW,
+        updatedAtMs: NOW,
+        taskId: "task-1",
+        machineId: null,
+        deleted: false,
+        redacted: false,
+        hasRepro: true,
+        lastLoopState: "ok",
+        lastLoopAtMs: NOW
+      },
+      {
+        id: "rec-2",
+        title: "修复登录",
+        scenarioPreview: "",
+        tags: [],
+        revision: 1,
+        source: "operator",
+        author: null,
+        useCount: 0,
+        lastUsedAtMs: null,
+        updatedAtMs: null,
+        taskId: null,
+        machineId: null,
+        deleted: false,
+        redacted: false,
+        hasRepro: false,
+        lastLoopState: null,
+        lastLoopAtMs: null
+      }
+    ];
+    const chips = relatedChipsFromSummaries(rows);
+    expect(chips).toEqual([
+      { id: "rec-1", title: "发布前检查本机页面", tags: ["runbook"], useCount: 4, lastLoopState: "ok", updatedAtMs: NOW },
+      { id: "rec-2", title: "修复登录", tags: [], useCount: 0, lastLoopState: null, updatedAtMs: null }
+    ]);
+    expect(relatedChipsFromSummaries([{ ...rows[0]!, id: "" }, { ...rows[0]!, title: "" }])).toEqual([]);
+    expect(chips[0]!.tags).not.toBe(rows[0]!.tags);
   });
 });

@@ -1070,6 +1070,23 @@ export function relatedGroupLabel(count: number, tr: Tr): string {
   return tr(`操作档案 ${count} 条`, `Operation records: ${count}`);
 }
 
+/** Map loaded `RecordSummary` rows (records.list/search) to the same chip shape task.begin returns. */
+export function relatedChipsFromSummaries(rows: readonly RecordSummary[]): RelatedRecordChip[] {
+  const chips: RelatedRecordChip[] = [];
+  for (const row of rows) {
+    if (row.id === "" || row.title === "") continue;
+    chips.push({
+      id: row.id,
+      title: row.title,
+      tags: [...row.tags],
+      useCount: row.useCount,
+      lastLoopState: row.lastLoopState,
+      updatedAtMs: row.updatedAtMs
+    });
+  }
+  return chips;
+}
+
 /** The compact chip label: title + loop evidence + use count, for the workbench's related-records line. */
 export function relatedChipLabel(chip: RelatedRecordChip, tr: Tr): string {
   const evidence = chip.lastLoopState === null ? null : lastLoopStateLabel(chip.lastLoopState, tr);
