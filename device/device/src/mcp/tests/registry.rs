@@ -1106,7 +1106,14 @@ fn every_schemas_required_set_is_the_parsers_required_set() {
             "records.save",
             Required::new(
                 &["title", "scenario", "steps"],
-                &["verification", "notes", "tags", "repro", "key"],
+                &[
+                    "verification",
+                    "notes",
+                    "tags",
+                    "repro",
+                    "key",
+                    "task_id",
+                ],
             ),
         ),
         (
