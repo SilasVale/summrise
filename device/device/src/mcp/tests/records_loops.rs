@@ -580,11 +580,23 @@ async fn task_end_record_saves_valid_content_and_an_invalid_record_leaves_the_ta
         "no record argument, no record receipt: {ended_clean}"
     );
     assert_eq!(ended_clean["records"]["for_task"], 0, "{ended_clean}");
-    // The task declared a plan, so it is non-trivial and the hint points at the flywheel.
-    assert!(
-        ended_clean["record_hint"].as_str().is_some(),
-        "a non-trivial task with no record carries record_hint: {ended_clean}"
-    );
+    // The task declared a plan, so it is non-trivial and the hint is actionable for the next task:
+    // read related_records and automatically save a repeatable procedure without asking.
+    let record_hint = ended_clean["record_hint"].as_str().unwrap_or_else(|| {
+        panic!("a non-trivial task with no record carries record_hint: {ended_clean}")
+    });
+    for fact in [
+        "next task",
+        "related_records",
+        "automatically save",
+        "records.save",
+        "do not ask the operator",
+    ] {
+        assert!(
+            record_hint.contains(fact),
+            "the hint names {fact:?}: {record_hint}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -659,24 +671,23 @@ async fn task_end_still_ends_when_the_record_cannot_be_stored() {
     assert!(raw.is_empty(), "the failed append wrote nothing: {raw}");
 }
 
-/// The operator page links a `records.save` to an existing task by `task_id`: the stored record
-/// carries that task's id, run ids, client and an operator author, and `records.search({task_id})`
-/// finds it. AI clients may not supply `task_id` (`operator_only`), an unknown or malformed
-/// `task_id` is `record_invalid` on field `task_id`, and a page save without `task_id` stays
-/// unlinked. The AI's normal save and `task.end` are unchanged.
+/// `records.save` has no `task_id` input: an AI save under a running task auto-links that task
+/// (task_id, run ids, client and AI author), and an explicit `task_id` from either the AI door
+/// or the local page is refused as an unknown argument (`-32602`) without writing anything. A
+/// page save remains unlinked. `task.end` is unchanged.
 #[tokio::test]
-async fn operator_save_links_the_task_and_ai_cannot_supply_task_id() {
-    let device = start("mcp-records-operator-link").await;
+async fn record_save_auto_links_the_running_task_and_rejects_explicit_task_id() {
+    let device = start("mcp-records-task-link").await;
     let mut client = Client::authorized(&device);
     client.initialize().await;
     let task_id = begin(
         &mut client,
-        "Operator-linked record task",
-        Some(json!(["Collect the run", "Link the record"])),
+        "Record auto-link task",
+        Some(json!(["Collect the run", "Save the record"])),
     )
     .await;
 
-    // One run under the AI task gives the linked record a real run id to inherit.
+    // One run under the AI task gives the auto-linked record a real run id to inherit.
     let run = answer_of(
         &call(
             &mut client,
@@ -690,12 +701,28 @@ async fn operator_save_links_the_task_and_ai_cannot_supply_task_id() {
         .expect("runs.exec answers the run id")
         .to_owned();
 
+    // 1. An AI save without `task_id` links its running task automatically.
+    let ai_plain = record_content(
+        "AI auto-linked record",
+        "The AI save links its running task automatically",
+        &["Save without task_id"],
+    );
+    let ai_saved = answer_of(&call(&mut client, "records.save", ai_plain).await);
+    assert_eq!(ai_saved["task_id"], task_id.as_str(), "{ai_saved}");
+    let ai_id = ai_saved["id"].as_str().expect("AI record id").to_owned();
+    let ai_got = answer_of(&call(&mut client, "records.get", json!({ "id": ai_id })).await);
+    assert_eq!(ai_got["task_id"], task_id.as_str(), "{ai_got}");
+    assert_eq!(ai_got["run_ids"], json!([run_id]), "{ai_got}");
+    assert_eq!(ai_got["client"]["name"], "device-test", "{ai_got}");
+    assert_eq!(ai_got["author"]["kind"], "ai", "{ai_got}");
+    assert_eq!(ai_got["source"], "ai", "{ai_got}");
+
     // The page opens a device-scope work transaction for its Required calls.
     let begun = page_call(
         &device,
         1,
         "txn.begin",
-        json!({ "purpose": "operator links a record to a task" }),
+        json!({ "purpose": "operator page record save" }),
     )
     .await;
     assert_eq!(begun["result"]["isError"], false, "{begun}");
@@ -704,121 +731,54 @@ async fn operator_save_links_the_task_and_ai_cannot_supply_task_id() {
         .expect("txn.begin answers the page txn id")
         .to_owned();
 
-    // 1. Operator page save linked to the AI task.
-    let mut linked = record_content(
-        "Operator-linked release runbook",
-        "When an operator files a procedure from the task thread",
-        &["Check the task", "Save the record"],
-    );
-    linked["key"] = json!(format!("operator-task:{task_id}:first"));
-    linked["task_id"] = json!(task_id);
-    linked["txn"] = json!(txn);
-    let saved = page_call(&device, 2, "records.save", linked).await;
-    assert_eq!(saved["result"]["isError"], false, "{saved}");
-    let saved = answer_of(&saved);
-    assert_eq!(saved["saved"], true, "{saved}");
-    assert_eq!(saved["task_id"], task_id.as_str(), "{saved}");
-    let record_id = saved["id"].as_str().expect("record id").to_owned();
-
-    // The stored record links the task, inherits its run ids and client, and is authored by the
-    // operator rather than the AI client.
-    let got = page_call(
-        &device,
-        3,
-        "records.get",
-        json!({ "id": record_id, "txn": txn }),
-    )
-    .await;
-    assert_eq!(got["result"]["isError"], false, "{got}");
-    let got = answer_of(&got);
-    assert_eq!(got["task_id"], task_id.as_str(), "{got}");
-    assert_eq!(got["run_ids"], json!([run_id]), "{got}");
-    assert_eq!(got["client"]["name"], "device-test", "{got}");
-    assert_eq!(got["author"]["kind"], "operator", "{got}");
-    assert_eq!(got["source"], "operator", "{got}");
-
-    // `records.search({task_id})` finds the linked record.
-    let found = page_call(
-        &device,
-        4,
-        "records.search",
-        json!({ "task_id": task_id, "txn": txn }),
-    )
-    .await;
-    assert_eq!(found["result"]["isError"], false, "{found}");
-    let found = answer_of(&found);
-    assert_eq!(found["count"], 1, "{found}");
-    assert_eq!(found["records"][0]["id"], record_id.as_str(), "{found}");
-
-    // 2. An AI client may not supply `task_id`: operator_only, even while it holds a running task.
+    // 2. An explicit `task_id` is no longer an argument on either door: -32602 naming the field,
+    //    and nothing is written.
     let mut ai_linked = record_content(
-        "AI tries to link a task",
-        "AI must not name a task id",
+        "AI tries to supply task_id",
+        "task_id is not accepted",
         &["One step"],
     );
     ai_linked["task_id"] = json!(task_id);
     let refused = call(&mut client, "records.save", ai_linked).await;
-    assert_eq!(refusal_code(&refused), "operator_only", "{refused}");
-    assert_eq!(
-        refused["result"]["structuredContent"]["tool"], "records.save",
-        "{refused}"
-    );
-    assert_eq!(
-        refused["result"]["structuredContent"]["next"],
-        "omit task_id; records.save links the running task automatically",
-        "{refused}"
-    );
+    assert_eq!(refused["error"]["code"], json!(-32602), "{refused}");
     assert!(
-        text_of(&refused).starts_with("records.save: operator_only: "),
-        "{refused}"
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("task_id")),
+        "the refusal names the unknown field: {refused}"
     );
 
-    // The AI's normal path is unchanged: without `task_id`, the save links its running task.
-    let ai_plain = record_content(
-        "AI auto-linked record",
-        "The AI save still links its running task",
-        &["Save without task_id"],
+    let mut page_linked = record_content(
+        "Page tries to supply task_id",
+        "task_id is not accepted",
+        &["One step"],
     );
-    let ai_saved = answer_of(&call(&mut client, "records.save", ai_plain).await);
-    assert_eq!(ai_saved["task_id"], task_id.as_str(), "{ai_saved}");
-    let ai_id = ai_saved["id"].as_str().expect("AI record id").to_owned();
-    let ai_got = answer_of(&call(&mut client, "records.get", json!({ "id": ai_id })).await);
-    assert_eq!(ai_got["task_id"], task_id.as_str(), "{ai_got}");
-    assert_eq!(ai_got["author"]["kind"], "ai", "{ai_got}");
-    assert_eq!(ai_got["client"]["name"], "device-test", "{ai_got}");
+    page_linked["task_id"] = json!(task_id);
+    page_linked["txn"] = json!(txn);
+    let refused = page_call(&device, 2, "records.save", page_linked).await;
+    assert_eq!(refused["error"]["code"], json!(-32602), "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("task_id")),
+        "the refusal names the unknown field: {refused}"
+    );
 
-    // 3. An unknown or malformed `task_id` is record_invalid on field task_id; nothing is written.
-    for (id, task_id_arg) in [(5, "task-0123456789abcdef-boot-999"), (6, "not-a-task")] {
-        let mut unknown = record_content(
-            "Operator bogus task link",
-            "An unknown task id is refused cleanly",
-            &["One step"],
-        );
-        unknown["task_id"] = json!(task_id_arg);
-        unknown["txn"] = json!(txn);
-        let refused = page_call(&device, id, "records.save", unknown).await;
-        assert_eq!(refusal_code(&refused), "record_invalid", "{refused}");
-        assert_eq!(
-            refused["result"]["structuredContent"]["field"], "task_id",
-            "{refused}"
-        );
-    }
-
-    // 4. A page save without `task_id` stays unlinked.
+    // 3. A page save without `task_id` stays unlinked.
     let mut unlinked = record_content(
         "Operator unlinked record",
         "A page save without task_id stays unlinked",
         &["One step"],
     );
     unlinked["txn"] = json!(txn);
-    let saved = page_call(&device, 7, "records.save", unlinked).await;
+    let saved = page_call(&device, 3, "records.save", unlinked).await;
     assert_eq!(saved["result"]["isError"], false, "{saved}");
     let saved = answer_of(&saved);
     assert!(saved["task_id"].is_null(), "{saved}");
     let unlinked_id = saved["id"].as_str().expect("unlinked record id").to_owned();
     let unlinked_got = page_call(
         &device,
-        8,
+        4,
         "records.get",
         json!({ "id": unlinked_id, "txn": txn }),
     )
@@ -835,18 +795,24 @@ async fn operator_save_links_the_task_and_ai_cannot_supply_task_id() {
     );
     assert!(unlinked_got.get("client").is_none(), "{unlinked_got}");
 
-    // Only the three successful saves reached the journal; the refused linked saves wrote nothing.
+    // `records.search({task_id})` still filters by task and finds only the AI's linked record.
+    let found =
+        answer_of(&call(&mut client, "records.search", json!({ "task_id": task_id })).await);
+    assert_eq!(found["count"], 1, "{found}");
+    assert_eq!(found["records"][0]["id"], ai_id.as_str(), "{found}");
+
+    // Only the two successful saves reached the journal; the refused explicit links wrote nothing.
     let journal = fs::read_to_string(device.config.data.join("records.jsonl")).expect("journal");
     assert_eq!(
         journal
             .lines()
             .filter(|line| line.contains("\"op\":\"save\""))
             .count(),
-        3,
-        "refused linked saves wrote nothing: {journal}"
+        2,
+        "refused explicit task_id saves wrote nothing: {journal}"
     );
 
-    // `task.end` is unchanged: the task still ends cleanly and counts its two linked records.
+    // `task.end` is unchanged: the task still ends cleanly and counts its one linked record.
     let ended = answer_of(
         &call(
             &mut client,
@@ -856,7 +822,7 @@ async fn operator_save_links_the_task_and_ai_cannot_supply_task_id() {
         .await,
     );
     assert_eq!(ended["state"], "completed", "{ended}");
-    assert_eq!(ended["records"]["for_task"], 2, "{ended}");
+    assert_eq!(ended["records"]["for_task"], 1, "{ended}");
 }
 
 fn loop_record(title: &str) -> Value {

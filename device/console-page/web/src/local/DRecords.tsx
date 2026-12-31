@@ -1,16 +1,17 @@
 /**
  * The operation-records page: this machine's reusable AI-recorded procedures.
  *
- * Scope (design §7): list + detail, search/status/tag filters, create/edit with validation and
- * stale-revision conflict reload, delete-to-recycle-bin and restore/purge confirmations, copy as
- * Markdown, repro action display, recent loop history with failing actions, and a running-loop
- * card with a Stop control. Records live on each machine only: when the topbar selects a remote
- * machine the page explains that and calls nothing.
+ * Scope (design §7): list + detail, search/status/tag filters, delete-to-recycle-bin and
+ * restore/purge confirmations, copy as Markdown, repro action display, recent loop history with
+ * failing actions, and a running-loop card with a Stop control. Records are written only by the
+ * AI through MCP (`records.save`, or `task.end({record})`); this page only views and maintains
+ * them, so it has no manual create or edit surface. Records live on each machine only: when the
+ * topbar selects a remote machine the page explains that and calls nothing.
  *
  * There is no manual sign-off control here: a record is trusted by its provenance and its latest
  * repro evidence (`last_loop`), and the page is an optional dashboard for the operator.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Modal } from "../Modal";
 import { ErrorLine } from "../ui/ErrorLine";
 import { Notice } from "../ui/Notice";
@@ -18,13 +19,10 @@ import { Skeleton } from "../ui/Skeleton";
 import { callTool as defaultCallTool, type Grant } from "../terminal";
 import { copyText } from "./clipboard";
 import { useLocale, useTr } from "./locale";
-import { RecordFieldsEditor } from "./DRecordsWorkbenchBits";
 import {
   actorLabel,
   EMPTY_USAGE,
-  emptyRecordForm,
   expectText,
-  FORM_FIELD_TO_ERROR,
   findRunningLoop,
   formatDuration,
   formatRelative,
@@ -47,19 +45,14 @@ import {
   mergeLoopDetails,
   mergeLoopSummary,
   recordMarkdown,
-  recordToForm,
   sourceLabel,
   summaryLoopLabel,
   tagOptions,
   usageDisplay,
-  validateRecordForm,
   visibleRecords,
   type LoopSummary,
   type OperationRecord,
-  type RecordFieldKey,
   type RecordFilter,
-  type RecordFormErrors,
-  type RecordFormValues,
   type RecordSort,
   type RecordStatusFilter,
   type RecordSummary,
@@ -97,13 +90,6 @@ export type DRecordsProps = {
   refreshToken?: number;
 };
 
-function fieldControlId(prefix: string, key: RecordFieldKey): string {
-  if (key === "repro") return `${prefix}-repro-root`;
-  return `${prefix}-${key}`;
-}
-
-const FIELD_ORDER: readonly RecordFieldKey[] = ["title", "scenario", "steps", "verification", "notes", "tags", "repro"];
-
 function InlineFailure({ failure, tr, action }: { failure: RecordsFailure; tr: Tr; action?: ReactNode }) {
   const copy = failureCopy(failure, tr);
   return (
@@ -115,176 +101,6 @@ function InlineFailure({ failure, tr, action }: { failure: RecordsFailure; tr: T
       </p>
       {action}
     </div>
-  );
-}
-
-/** The create/edit dialog: six content fields plus optional repro, validation and conflict reload. */
-function RecordFormModal({
-  api,
-  mode,
-  record,
-  tr,
-  onClose,
-  onSaved
-}: {
-  api: RecordsApi;
-  mode: "create" | "edit";
-  record: OperationRecord | null;
-  tr: Tr;
-  onClose: () => void;
-  onSaved: (saved: { id: string; created: boolean }) => void;
-}) {
-  const prefix = "d-records-form";
-  const [values, setValues] = useState<RecordFormValues>(() => (record === null ? emptyRecordForm() : recordToForm(record)));
-  const [errors, setErrors] = useState<RecordFormErrors>({});
-  const [revision, setRevision] = useState<number | null>(record?.revision ?? null);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<RecordsFailure | null>(null);
-  const [conflict, setConflict] = useState<{
-    latestRevision: number | null;
-    loading: boolean;
-    reloaded: boolean;
-    reloadFailure: RecordsFailure | null;
-  } | null>(null);
-
-  const onChange = (field: keyof RecordFormValues, value: string) => {
-    setValues((previous) => ({ ...previous, [field]: value }));
-    setErrors((previous) => {
-      const key = FORM_FIELD_TO_ERROR[field];
-      if (previous[key] === undefined && previous.form === undefined) return previous;
-      const next = { ...previous };
-      delete next[key];
-      delete next.form;
-      return next;
-    });
-  };
-
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (busy) return;
-    const result = validateRecordForm(values, tr);
-    if (!result.ok || result.fields === null) {
-      setErrors(result.errors);
-      const first = FIELD_ORDER.find((key) => result.errors[key] !== undefined);
-      if (first !== undefined) document.getElementById(fieldControlId(prefix, first))?.focus();
-      return;
-    }
-    setErrors({});
-    setFailure(null);
-    setBusy(true);
-    try {
-      if (mode === "create") {
-        const saved = await api.save(result.fields);
-        onSaved({ id: saved.id, created: true });
-      } else if (record !== null) {
-        await api.update(record.id, revision ?? record.revision, result.fields);
-        onSaved({ id: record.id, created: false });
-      }
-    } catch (cause) {
-      const normalized = recordsFailureFrom(cause);
-      setFailure(normalized);
-      if (normalized.code === "record_conflict") {
-        const copy = failureCopy(normalized, tr);
-        setConflict({ latestRevision: copy.latestRevision, loading: false, reloaded: false, reloadFailure: null });
-      }
-      if (normalized.code === "record_invalid" && normalized.field !== null) {
-        const key = FIELD_ORDER.find((candidate) => candidate === normalized.field);
-        if (key !== undefined) {
-          setErrors((previous) => ({ ...previous, [key]: failureCopy(normalized, tr).text }));
-        }
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const reloadLatest = async () => {
-    if (record === null || conflict === null || conflict.loading || busy) return;
-    setConflict({ ...conflict, loading: true, reloadFailure: null });
-    try {
-      const latest = await api.get(record.id);
-      setValues(recordToForm(latest));
-      setRevision(latest.revision);
-      setErrors({});
-      setFailure(null);
-      setConflict({ latestRevision: latest.revision, loading: false, reloaded: true, reloadFailure: null });
-    } catch (cause) {
-      setConflict({ ...conflict, loading: false, reloadFailure: recordsFailureFrom(cause) });
-    }
-  };
-
-  const title = mode === "create" ? tr("新建操作档案", "New operation record") : tr("编辑操作档案", "Edit operation record");
-  const showConflictReload = failure !== null && conflict !== null && !conflict.reloaded && record !== null;
-
-  return (
-    <Modal
-      title={title}
-      onClose={() => {
-        if (!busy) onClose();
-      }}
-    >
-      <form className="d-records-form" onSubmit={submit} noValidate data-lf-records-form={mode}>
-        {mode === "edit" && record !== null && (
-          <p className="d-records-form-meta" data-lf-records-form-revision={revision ?? ""}>
-            {tr("当前 revision：", "Current revision: ")}
-            {revision ?? "—"}
-            {" · "}
-            {tr("保存时会带上这个 revision，若已被别处更新会提示冲突而不是覆盖。", "Saving carries this revision; if it changed elsewhere you will see a conflict instead of an overwrite.")}
-          </p>
-        )}
-        {failure !== null && <InlineFailure failure={failure} tr={tr} />}
-        {showConflictReload && conflict !== null && (
-          <div className="d-records-conflict">
-            <p className="d-records-muted">
-              {conflict.latestRevision !== null
-                ? tr(`机器上的最新 revision 是 ${conflict.latestRevision}；载入后核对再保存。`, `The machine's current revision is ${conflict.latestRevision}; reload, compare, then save.`)
-                : tr("载入最新版本并核对后再保存，不会静默覆盖。", "Reload the latest revision, compare, then save; nothing is overwritten silently.")}
-            </p>
-            <div className="d-records-form-actions">
-              <button
-                type="button"
-                className="d-records-btn"
-                onClick={() => void reloadLatest()}
-                disabled={conflict.loading || busy}
-                data-lf-records-reload-latest="true"
-              >
-                {conflict.loading ? tr("正在载入…", "Loading…") : tr("重新载入最新版本", "Reload the latest revision")}
-              </button>
-            </div>
-          </div>
-        )}
-        {conflict?.reloadFailure != null && <InlineFailure failure={conflict.reloadFailure} tr={tr} />}
-        {conflict?.reloaded === true && (
-          <Notice tone="info">
-            {tr(
-              `已载入最新版本（revision ${revision ?? "—"}）；请核对内容后再保存。`,
-              `Loaded the latest revision (revision ${revision ?? "—"}); compare the content, then save.`
-            )}
-          </Notice>
-        )}
-        {errors.form !== undefined && <ErrorLine>{errors.form}</ErrorLine>}
-        <RecordFieldsEditor
-          values={values}
-          errors={errors}
-          onChange={onChange}
-          disabled={busy}
-          idPrefix={prefix}
-          tr={tr}
-        />
-        <div className="d-records-form-actions">
-          <button type="button" className="d-records-btn" onClick={onClose} disabled={busy}>
-            {tr("取消", "Cancel")}
-          </button>
-          <button type="submit" className="d-records-btn d-records-btn-primary" disabled={busy} data-lf-records-submit="true">
-            {busy
-              ? tr("保存中…", "Saving…")
-              : mode === "create"
-                ? tr("保存档案", "Save record")
-                : tr("保存修改", "Save changes")}
-          </button>
-        </div>
-      </form>
-    </Modal>
   );
 }
 
@@ -355,8 +171,8 @@ function stateSummary(usage: RecordsUsage, tr: Tr): { full: boolean; text: strin
           ? tr(`活跃档案已满：${info.active}。`, `Active records are full: ${info.active}.`)
           : tr(`活跃档案已满：${info.bytes}。`, `Active records are full: ${info.bytes}.`),
       next: tr(
-        "删除旧的或低价值档案（移入回收站释放活跃额度；回收站自动清理最旧项），再保存新档案。AI 保存时也会收到 records_full 并自行清理重试。",
-        "Delete old or low-value records (they move to the recycle bin, which frees active space and auto-cleans) before saving. The AI also receives records_full and cleans up itself."
+        "删除旧的或低价值档案（移入回收站释放活跃额度；回收站自动清理最旧项）。AI 保存时也会收到 records_full 并自行清理重试。",
+        "Delete old or low-value records (they move to the recycle bin, which frees active space and auto-cleans). The AI also receives records_full and cleans up itself."
       )
     };
   }
@@ -439,7 +255,6 @@ export function DRecords(props: DRecordsProps) {
   // ── transient feedback, modals and icons ───────────────────────────────────────────────────
   const [flash, setFlash] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [formModal, setFormModal] = useState<{ mode: "create" | "edit"; record: OperationRecord | null } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<OperationRecord | null>(null);
   const [deleteFailure, setDeleteFailure] = useState<RecordsFailure | null>(null);
   const [purgeTarget, setPurgeTarget] = useState<OperationRecord | null>(null);
@@ -676,36 +491,6 @@ export function DRecords(props: DRecordsProps) {
     setDetailActionFailure(null);
   };
 
-  const openCreate = () => {
-    setFlash(null);
-    setDetailActionFailure(null);
-    setFormModal({ mode: "create", record: null });
-  };
-
-  const openEdit = (record: OperationRecord) => {
-    setFlash(null);
-    setDetailActionFailure(null);
-    setFormModal({ mode: "edit", record });
-  };
-
-  const onFormSaved = (saved: { id: string; created: boolean }) => {
-    setFormModal(null);
-    if (saved.created) {
-      setScope("all");
-      setQuery("");
-      setTagFilter([]);
-      setSort("recent");
-      autoSelected.current = true;
-      select(saved.id);
-      setFlash({ tone: "ok", text: tr("已保存新档案。", "New record saved.") });
-    } else {
-      setFlash({ tone: "ok", text: tr("已保存修改。", "Changes saved.") });
-    }
-    setReloadNonce((value) => value + 1);
-    setDetailNonce((value) => value + 1);
-    setLoopsNonce((value) => value + 1);
-  };
-
   const copyMarkdown = async (record: OperationRecord) => {
     setFlash(null);
     setDetailActionFailure(null);
@@ -816,7 +601,6 @@ export function DRecords(props: DRecordsProps) {
     }
   };
 
-  const closeForm = () => setFormModal(null);
   const closeDelete = () => {
     if (dialogBusy) return;
     setDeleteTarget(null);
@@ -838,6 +622,12 @@ export function DRecords(props: DRecordsProps) {
               <h1 className="d-records-title">{tr("操作档案", "Records")}</h1>
               <p className="d-records-desc">
                 {tr("AI 记录的可复用操作步骤；只存在这台电脑上。", "Reusable procedures recorded by the AI; they stay on this machine.")}
+              </p>
+              <p className="d-records-auto-note" data-lf-records-auto-note="true">
+                {tr(
+                  "操作档案由 AI 通过 MCP 自动保存；本页只用于查看与维护。",
+                  "Operation records are saved automatically by the AI through MCP; this page is for viewing and maintaining them only."
+                )}
               </p>
             </div>
           </header>
@@ -867,6 +657,12 @@ export function DRecords(props: DRecordsProps) {
             <p className="d-records-desc">
               {tr("AI 记录的可复用操作步骤；只存在这台电脑上。", "Reusable procedures recorded by the AI; they stay on this machine.")}
             </p>
+            <p className="d-records-auto-note" data-lf-records-auto-note="true">
+              {tr(
+                "操作档案由 AI 通过 MCP 自动保存；本页只用于查看与维护。",
+                "Operation records are saved automatically by the AI through MCP; this page is for viewing and maintaining them only."
+              )}
+            </p>
             <p className="d-records-usage" data-lf-records-usage="true">
               <span>{usageInfo.active}</span>
               <span aria-hidden="true"> · </span>
@@ -888,15 +684,6 @@ export function DRecords(props: DRecordsProps) {
               data-lf-records-refresh="true"
             >
               {refreshing ? tr("刷新中…", "Refreshing…") : tr("刷新", "Refresh")}
-            </button>
-            <button
-              type="button"
-              className="d-records-btn d-records-btn-primary"
-              onClick={openCreate}
-              disabled={!canUsePage || formModal !== null}
-              data-lf-records-new="true"
-            >
-              + {tr("新建", "New")}
             </button>
           </div>
         </header>
@@ -1198,17 +985,12 @@ export function DRecords(props: DRecordsProps) {
                     </button>
                   </>
                 ) : (
-                  <>
-                    <p>
-                      {tr(
-                        "还没有操作档案。AI 完成任务时会自动保存一条；你也可以点「新建」。",
-                        "No operation records yet. The AI saves one when it finishes a repeatable task; you can also click New."
-                      )}
-                    </p>
-                    <button type="button" className="d-records-btn d-records-btn-primary" onClick={openCreate} data-lf-records-empty-new="true">
-                      + {tr("新建", "New")}
-                    </button>
-                  </>
+                  <p>
+                    {tr(
+                      "还没有操作档案。AI 完成任务时会自动保存一条；档案只由 AI 通过 MCP 写入。",
+                      "No operation records yet. The AI saves one automatically when it finishes a repeatable task; records are written only by the AI through MCP."
+                    )}
+                  </p>
                 )}
               </div>
             )}
@@ -1630,15 +1412,6 @@ export function DRecords(props: DRecordsProps) {
                     <>
                       <button
                         type="button"
-                        className="d-records-btn d-records-btn-primary"
-                        onClick={() => openEdit(detail)}
-                        disabled={detailPhase === "loading" || busy !== null || dialogBusy}
-                        data-lf-records-edit="true"
-                      >
-                        {tr("编辑", "Edit")}
-                      </button>
-                      <button
-                        type="button"
                         className="d-records-btn"
                         onClick={() => void copyMarkdown(detail)}
                         disabled={busy !== null || dialogBusy}
@@ -1666,17 +1439,6 @@ export function DRecords(props: DRecordsProps) {
           </article>
         </div>
       </div>
-
-      {formModal !== null && api !== null && (
-        <RecordFormModal
-          api={api}
-          mode={formModal.mode}
-          record={formModal.record}
-          tr={tr}
-          onClose={closeForm}
-          onSaved={onFormSaved}
-        />
-      )}
 
       {deleteTarget !== null && (
         <ConfirmDialog

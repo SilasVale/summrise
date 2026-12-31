@@ -9,11 +9,9 @@ import {
   normalizeUsage,
   recordsFailureFrom,
   RecordsToolFailure,
-  saveContentArguments,
-  updateContentArguments,
   type RecordsToolInvoker
 } from "./recordsApi";
-import { loopFailedActions, type RecordFields } from "./dRecordsModel";
+import { loopFailedActions } from "./dRecordsModel";
 
 const GRANT: Grant = { deviceId: "dev-1", envelope: null };
 const trZh = (zh: string) => zh;
@@ -109,16 +107,6 @@ function caller(handler: Handler): { call: RecordsToolInvoker; calls: { name: st
   };
   return { call, calls };
 }
-
-const FIELDS: RecordFields = {
-  title: "新档案",
-  scenario: "场景",
-  steps: ["step 1"],
-  verification: "",
-  notes: "",
-  tags: ["a"],
-  repro: null
-};
 
 describe("recordsApi normalizers", () => {
   it("reads the backend's records.list summary shape", () => {
@@ -337,14 +325,9 @@ describe("recordsApi tool calls", () => {
     await expect(bad.get("rec-1")).rejects.toMatchObject({ failure: { kind: "protocol", code: null } });
   });
 
-  it("saves, updates, deletes, restores and purges with the design arguments", async () => {
-    const fields: RecordFields = { ...FIELDS, repro: { workspaceRoot: "C:\\w", actions: [{ tool: "files.read", arguments: { path: "a" }, expect: null }] } };
+  it("deletes, restores and purges with the design arguments", async () => {
     const { call, calls } = caller((name) => {
       switch (name) {
-        case "records.save":
-          return { saved: true, id: "rec-new", revision: 1, redacted: false };
-        case "records.update":
-          return { updated: true, id: "rec-1", revision: 4 };
         case "records.delete":
           return { deleted: true, id: "rec-1", revision: 5 };
         case "records.restore":
@@ -356,43 +339,20 @@ describe("recordsApi tool calls", () => {
       }
     });
     const api = createRecordsApi(GRANT, call);
-    await expect(api.save(fields, "key-1")).resolves.toEqual({ id: "rec-new", revision: 1, saved: true });
-    await expect(api.update("rec-1", 3, { ...fields, repro: null })).resolves.toEqual({ id: "rec-1", revision: 4 });
     await expect(api.remove("rec-1", 3)).resolves.toEqual({ id: "rec-1", revision: 5 });
     await expect(api.restore("rec-1", 5)).resolves.toEqual({ id: "rec-1", revision: 6 });
     await expect(api.purge("rec-1")).resolves.toEqual({ id: "rec-1" });
-    expect(calls[0]).toEqual({
-      name: "records.save",
-      args: { ...saveContentArguments(fields), key: "key-1" }
-    });
-    expect(calls[1]!.args).toMatchObject({ id: "rec-1", revision: 3, repro: null, title: "新档案", steps: ["step 1"] });
-    expect(calls[2]).toEqual({ name: "records.delete", args: { id: "rec-1", revision: 3 } });
-    expect(calls[3]).toEqual({ name: "records.restore", args: { id: "rec-1", revision: 5 } });
-    expect(calls[4]).toEqual({ name: "records.manage", args: { id: "rec-1", op: "purge" } });
+    expect(calls[0]).toEqual({ name: "records.delete", args: { id: "rec-1", revision: 3 } });
+    expect(calls[1]).toEqual({ name: "records.restore", args: { id: "rec-1", revision: 5 } });
+    expect(calls[2]).toEqual({ name: "records.manage", args: { id: "rec-1", op: "purge" } });
   });
 
-  it("sends task_id on save only when a task id is given", async () => {
-    const { call, calls } = caller((name) => {
-      if (name !== "records.save") throw new Error(`unexpected ${name}`);
-      return { saved: true, id: "rec-new", revision: 1, redacted: false };
-    });
+  it("exposes no page-side record write methods (the AI saves through MCP)", () => {
+    const { call, calls } = caller(() => ({ ok: true }));
     const api = createRecordsApi(GRANT, call);
-    await api.save(FIELDS, "key-1", "task-7");
-    await api.save(FIELDS, "key-2", "");
-    await api.save(FIELDS, undefined, "task-8");
-    await api.save(FIELDS);
-    expect(calls[0]).toEqual({ name: "records.save", args: { ...saveContentArguments(FIELDS), key: "key-1", task_id: "task-7" } });
-    expect(calls[1]!.args).not.toHaveProperty("task_id");
-    expect(calls[2]!.args).toEqual({ ...saveContentArguments(FIELDS), task_id: "task-8" });
-    expect(calls[2]!.args).not.toHaveProperty("key");
-    expect(calls[3]!.args).not.toHaveProperty("task_id");
-  });
-
-  it("omits a null repro on save and always sends it on update", () => {
-    expect(saveContentArguments(FIELDS)).not.toHaveProperty("repro");
-    expect(updateContentArguments(FIELDS)).toHaveProperty("repro", null);
-    const withRepro = { ...FIELDS, repro: { workspaceRoot: "C:\\w", actions: [{ tool: "files.read", arguments: { path: "a" }, expect: null }] } };
-    expect(saveContentArguments(withRepro)).toMatchObject({ repro: { workspace_root: "C:\\w", actions: [{ tool: "files.read", arguments: { path: "a" } }] } });
+    expect(Object.keys(api)).not.toContain("save");
+    expect(Object.keys(api)).not.toContain("update");
+    expect(calls).toEqual([]);
   });
 
   it("calls loops.start/status/stop/list with the design arguments", async () => {
@@ -449,7 +409,7 @@ describe("recordsApi tool calls", () => {
         content: [{ type: "text", text: "records.save: record_invalid: title: required; next: fix the named field and retry" }],
         structuredContent: { code: "record_invalid", field: "title", message: "title is required", next: "fix the named field and retry" }
       });
-    await expect(createRecordsApi(GRANT, isErrorBody).save(FIELDS)).rejects.toMatchObject({
+    await expect(createRecordsApi(GRANT, isErrorBody).remove("rec-1", 1)).rejects.toMatchObject({
       failure: { kind: "refused", code: "record_invalid", field: "title", message: "title is required", detail: { code: "record_invalid", field: "title" } }
     });
 
@@ -466,17 +426,17 @@ describe("recordsApi tool calls", () => {
   it("reads ToolError resultData (structuredContent) as the refusal facts", async () => {
     const call: RecordsToolInvoker = async () => {
       throw new ToolError(
-        "records.update: record_conflict: cannot update record rec-1: it is at revision 5 and deleted=false; next: call records.get to read the current revision, then retry with it",
+        "records.delete: record_conflict: cannot delete record rec-1: it is at revision 5 and deleted=false; next: call records.get to read the current revision, then retry with it",
         200,
         null,
         true,
         "answered",
-        { code: "record_conflict", id: "rec-1", action: "update", current_revision: 5, deleted: false, next: "call records.get to read the current revision, then retry with it" }
+        { code: "record_conflict", id: "rec-1", action: "delete", current_revision: 5, deleted: false, next: "call records.get to read the current revision, then retry with it" }
       );
     };
     let failure: ReturnType<typeof recordsFailureFrom> | null = null;
     try {
-      await createRecordsApi(GRANT, call).update("rec-1", 3, FIELDS);
+      await createRecordsApi(GRANT, call).remove("rec-1", 3);
     } catch (cause) {
       expect(cause).toBeInstanceOf(RecordsToolFailure);
       failure = recordsFailureFrom(cause);
@@ -486,14 +446,14 @@ describe("recordsApi tool calls", () => {
     expect(copy.text).toContain("最新 revision 为 5");
     expect(copy.next).toContain("载入最新版本");
     expect(copy.latestRevision).toBe(5);
-    expect(copy.raw).toContain("records.update: record_conflict");
+    expect(copy.raw).toContain("records.delete: record_conflict");
   });
 
   it("parses a JSON error message and keeps unknown refusals in the machine's words", async () => {
     const jsonMessage: RecordsToolInvoker = async () => {
       throw new Error(JSON.stringify({ code: "record_key_conflict", message: "key already used", next: "use a new key" }));
     };
-    await expect(createRecordsApi(GRANT, jsonMessage).save(FIELDS)).rejects.toMatchObject({
+    await expect(createRecordsApi(GRANT, jsonMessage).remove("rec-1", 1)).rejects.toMatchObject({
       failure: { kind: "refused", code: "record_key_conflict", message: "key already used", next: "use a new key" }
     });
 
@@ -579,7 +539,7 @@ describe("recordsApi error mapping: every closed code has a real cause and a nex
     };
     let failure: ReturnType<typeof recordsFailureFrom> | null = null;
     try {
-      await createRecordsApi(GRANT, call).save(FIELDS);
+      await createRecordsApi(GRANT, call).remove("rec-1", 1);
     } catch (thrown) {
       failure = recordsFailureFrom(thrown);
     }

@@ -70,7 +70,6 @@ struct SaveArgs {
     tags: Option<Vec<String>>,
     repro: Option<Value>,
     key: Option<String>,
-    task_id: Option<String>,
 }
 
 #[allow(dead_code)]
@@ -214,25 +213,15 @@ fn run_ids_for_task(ctx: &Ctx<'_>, task_id: Option<&TaskId>) -> Vec<String> {
     run_ids
 }
 
-/// Build the server-filled record provenance. `linked_task` is the operator page's chosen task
-/// (`records.save` `task_id`); otherwise the call's own task supplies the link. The author always
-/// stays the calling holder, so a linked operator save is authored by the operator.
-fn save_meta(
-    ctx: &Ctx<'_>,
-    key: Option<String>,
-    linked_task: Option<&crate::txns::Task>,
-) -> SaveMeta {
-    let task_id = linked_task
-        .map(|task| task.id.clone())
-        .or_else(|| ctx.task.cloned());
+/// Build the server-filled record provenance. The call's own running task always supplies the
+/// link (`task_id`, its run ids and client); the author stays the calling holder.
+fn save_meta(ctx: &Ctx<'_>, key: Option<String>) -> SaveMeta {
     SaveMeta {
         at_ms: crate::http::now_ms(),
         machine_id: ctx.txns.device_prefix().to_owned(),
-        task_id: task_id.as_ref().map(|id| id.as_str().to_owned()),
-        client: linked_task
-            .and_then(|task| task.client.clone())
-            .or_else(|| ctx.client.cloned()),
-        run_ids: run_ids_for_task(ctx, task_id.as_ref()),
+        task_id: ctx.task.map(|id| id.as_str().to_owned()),
+        client: ctx.client.cloned(),
+        run_ids: run_ids_for_task(ctx, ctx.task),
         author: actor(ctx),
         key,
     }
@@ -248,37 +237,6 @@ fn save(
     ctx: &Ctx<'_>,
 ) -> Result<String, ToolError> {
     let parsed: SaveArgs = parse(arguments.clone(), "records.save")?;
-    // The task link is the local operator page's action: an AI client supplies no `task_id` and
-    // lets the running task be filled in automatically, so it cannot attach a record to a task
-    // it does not own.
-    let linked_task = match parsed.task_id.as_deref() {
-        Some(task_id) => {
-            if !is_operator_holder(&ctx.holder) {
-                return Err(ToolError::Declined {
-                    kind: "operator_only",
-                    message: "records.save: operator_only: task_id is the local operator page's task link; AI clients let records.save link the running task automatically"
-                        .to_owned(),
-                    data: Some(json!({
-                        "code": "operator_only",
-                        "tool": "records.save",
-                        "next": "omit task_id; records.save links the running task automatically",
-                    })),
-                });
-            }
-            let trimmed = task_id.trim();
-            let Some(task) = TaskId::parse(trimmed).and_then(|id| ctx.txns.task(&id)) else {
-                return Err(refused(
-                    "records.save",
-                    invalid(
-                        "task_id",
-                        "does not name a task on this machine; omit it to save an unlinked record",
-                    ),
-                ));
-            };
-            Some(task)
-        }
-        None => None,
-    };
     let Some(title) = parsed.title else {
         return Err(refused(
             "records.save",
@@ -341,7 +299,7 @@ fn save(
         repro,
     };
     let record = store
-        .save(content, save_meta(ctx, key, linked_task.as_ref()))
+        .save(content, save_meta(ctx, key))
         .map_err(|error| refused("records.save", error))?;
     Ok(json!({
         "saved": true,
@@ -734,7 +692,7 @@ pub fn save_task_end_record(
 }
 
 /// Whether a holder is an operator door for the purpose of operator-only record actions
-/// (`records.manage` and the `records.save` task link).
+/// (`records.manage`).
 pub fn is_operator_holder(holder: &summrise_core::Holder) -> bool {
     matches!(
         holder.kind,
@@ -769,6 +727,17 @@ mod tests {
             serde_json::from_value(json!({ "title": "t", "scenario": "s" })).unwrap();
         assert!(parsed.steps.is_none());
         assert!(parsed.repro.is_none());
+        // `task_id` is no longer a `records.save` argument: the running task is linked automatically.
+        assert!(
+            serde_json::from_value::<SaveArgs>(json!({
+                "title": "t",
+                "scenario": "s",
+                "steps": ["one"],
+                "task_id": "task-0123456789abcdef-boot-1",
+            }))
+            .is_err(),
+            "an explicit task_id is rejected as an unknown argument"
+        );
         assert!(is_operator_holder(&summrise_core::Holder::panel()));
         assert!(!is_operator_holder(&summrise_core::Holder::install()));
     }

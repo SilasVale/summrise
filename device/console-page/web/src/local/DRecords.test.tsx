@@ -265,39 +265,6 @@ function makeWorld(options: WorldOptions = {}): World {
         if (!found) throw toolFailure("record_not_found", { id, well_formed: true, next: "use records.search or records.list to find the id" });
         return clone(found.record);
       }
-      case "records.save": {
-        const id = `rec-new-${world.records.length + world.deleted.length + 1}`;
-        const created = blankRecord({
-          id,
-          title: args.title,
-          scenario: args.scenario,
-          steps: args.steps,
-          verification: args.verification ?? "",
-          notes: args.notes ?? "",
-          tags: args.tags ?? [],
-          repro: args.repro ?? null,
-          created_at_ms: NOW,
-          updated_at_ms: NOW,
-          author: { kind: "operator", name: "operator" },
-          updated_by: { kind: "operator", name: "operator" }
-        });
-        world.records.unshift(created);
-        return { saved: true, id, revision: 1, title: created.title, redacted: false, created_at_ms: NOW, updated_at_ms: NOW };
-      }
-      case "records.update": {
-        const id = String(args.id ?? "");
-        const found = findAny(id);
-        if (!found) throw toolFailure("record_not_found", { id, well_formed: true, next: "use records.search or records.list to find the id" });
-        if (found.record.revision !== args.revision) throw conflict(id, "update", found.record);
-        for (const key of ["title", "scenario", "steps", "verification", "notes", "tags"]) {
-          if (args[key] !== undefined) found.record[key] = clone(args[key]);
-        }
-        if ("repro" in args) found.record.repro = args.repro === null ? null : clone(args.repro);
-        found.record.revision = Number(found.record.revision) + 1;
-        found.record.updated_at_ms = NOW;
-        found.record.updated_by = { kind: "operator", name: "operator" };
-        return { updated: true, id, revision: found.record.revision, redacted: false, updated_at_ms: NOW };
-      }
       case "records.delete": {
         const id = String(args.id ?? "");
         const found = findAny(id);
@@ -397,6 +364,19 @@ function queryRows(container: HTMLElement): string[] {
 const FORBIDDEN = ["\u5f85\u6821\u5bf9", "\u5df2\u6821\u5bf9", "\u6279\u51c6", "\u542f\u7528\u6302\u673a", "\u4eba\u5de5\u786e\u8ba4"];
 const FORBIDDEN_PATTERN = new RegExp(FORBIDDEN.join("|"));
 
+// The 2.2.24 removal: no operator write surface for operation records on the page.
+const MANUAL_WRITE_SELECTORS = [
+  "[data-lf-records-new]",
+  "[data-lf-records-edit]",
+  "[data-lf-records-form]",
+  "[data-lf-records-empty-new]",
+  "[data-lf-records-submit]",
+  "[data-lf-save-record-open]",
+  "[data-lf-record-preset]",
+  "[data-lf-record-saved]",
+  "[data-lf-record-saved-open]"
+];
+
 describe("DRecords list, detail and filters", () => {
   it("loads the list, selects the first record once and draws the full detail with provenance and repro", async () => {
     const world = makeWorld({ records: [recordWire()] });
@@ -439,9 +419,14 @@ describe("DRecords list, detail and filters", () => {
     expect(repro.textContent).toContain("npm test");
     // No control that starts a loop from the page.
     expect(within(repro).queryByRole("button")).toBeNull();
-    expect(screen.getByRole("button", { name: "编辑" })).toBeInTheDocument();
+    // Records are AI-written: no manual create/edit surface; maintenance actions remain.
+    expect(screen.queryByRole("button", { name: "编辑" })).toBeNull();
     expect(screen.getByRole("button", { name: "复制 Markdown" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "删除" })).toBeInTheDocument();
+    const autoNote = container.querySelector('[data-lf-records-auto-note="true"]');
+    expect(autoNote?.textContent).toBe("操作档案由 AI 通过 MCP 自动保存；本页只用于查看与维护。");
+    for (const selector of MANUAL_WRITE_SELECTORS) expect(container.querySelector(selector)).toBeNull();
+    expect(world.calls.some((call) => call.name === "records.save" || call.name === "records.update")).toBe(false);
   });
 
   it("searches through records.search (full text on the machine), filters immediately and clears back to the list", async () => {
@@ -526,9 +511,13 @@ describe("DRecords list, detail and filters", () => {
     const first = renderRecords(empty);
     await waitFor(() => expect(first.container.querySelector('[data-lf-records-empty="all"]')).not.toBeNull());
     expect(first.container.querySelector('[data-lf-records-empty="all"]')?.textContent).toContain("还没有操作档案");
-    expect(first.container.querySelector('[data-lf-records-empty="all"]')?.textContent).toContain("点「新建」");
+    expect(first.container.querySelector('[data-lf-records-empty="all"]')?.textContent).toContain("AI 完成任务时会自动保存一条");
+    expect(first.container.querySelector('[data-lf-records-empty="all"]')?.textContent).toContain("档案只由 AI 通过 MCP 写入");
+    expect(first.container.querySelector('[data-lf-records-empty="all"] button')).toBeNull();
+    expect(first.container.querySelector('[data-lf-records-auto-note="true"]')).toBeTruthy();
     expect(first.container.querySelectorAll("[data-lf-records-row]")).toHaveLength(0);
     expect(empty.calls.some((call) => call.name === "records.get")).toBe(false);
+    expect(empty.calls.some((call) => call.name === "records.save" || call.name === "records.update")).toBe(false);
     first.unmount();
 
     const world = makeWorld({ records: [recordWire()] });
@@ -620,135 +609,35 @@ describe("DRecords list, detail and filters", () => {
   });
 });
 
-describe("DRecords create and edit", () => {
-  it("validates the create form field by field, then saves the new record with repro and selects it", async () => {
+describe("DRecords has no manual write surface", () => {
+  it("renders no create or edit controls on the list, detail and empty state, and never calls records.save/records.update", async () => {
+    const world = makeWorld({ records: [recordWire()] });
+    const { container } = renderRecords(world);
+    await waitRow(container, "rec-1");
+    await waitDetail("发布前检查本机页面");
+
+    for (const selector of MANUAL_WRITE_SELECTORS) expect(container.querySelector(selector)).toBeNull();
+    expect(screen.queryByRole("button", { name: /新建|编辑|保存档案|保存修改/ })).toBeNull();
+    expect(container.querySelector('[data-lf-records-auto-note="true"]')?.textContent).toContain("AI 通过 MCP 自动保存");
+
+    // Opening and searching the page must not touch the write tools.
+    fireEvent.change(screen.getByLabelText("搜索操作档案"), { target: { value: "发布" } });
+    await waitFor(() => expect(world.calls.some((call) => call.name === "records.search")).toBe(true));
+    expect(world.calls.some((call) => call.name === "records.save" || call.name === "records.update")).toBe(false);
+  });
+
+  it("describes the AI auto-save path on an empty store without offering a New button", async () => {
     const world = makeWorld();
     const { container } = renderRecords(world);
     await waitFor(() => expect(container.querySelector('[data-lf-records-empty="all"]')).not.toBeNull());
-
-    fireEvent.click(container.querySelector<HTMLButtonElement>("[data-lf-records-new]")!);
-    const dialog = await screen.findByRole("dialog", { name: "新建操作档案" });
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "保存档案" }));
-    expect(within(dialog).getByText(/标题必填/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/场景必填/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/至少写 1 条步骤/)).toBeInTheDocument();
-    expect(within(dialog).getByLabelText("标题")).toHaveAttribute("aria-invalid", "true");
-    expect(world.calls.some((call) => call.name === "records.save")).toBe(false);
-
-    // Typing clears the field error.
-    fireEvent.change(within(dialog).getByLabelText("标题"), { target: { value: "新档案标题" } });
-    expect(within(dialog).queryByText(/标题必填/)).toBeNull();
-
-    fireEvent.change(within(dialog).getByLabelText("场景"), { target: { value: "部署新版本之前使用。" } });
-    fireEvent.change(within(dialog).getByLabelText("步骤（每行一条）"), { target: { value: "运行 check.sh\n运行 build-web.sh --check" } });
-    fireEvent.change(within(dialog).getByLabelText("验证（可选）"), { target: { value: "全部通过" } });
-    fireEvent.change(within(dialog).getByLabelText("注意（可选）"), { target: { value: "先看 CI" } });
-    fireEvent.change(within(dialog).getByLabelText("标签（逗号分隔，可选）"), { target: { value: "release, page, Release" } });
-    fireEvent.change(within(dialog).getByLabelText("工作目录（workspace_root）"), { target: { value: "C:\\work\\new" } });
-    fireEvent.change(within(dialog).getByLabelText("动作数组（JSON，1–20 个）"), {
-      target: { value: '[{"tool":"runs.exec","arguments":{"command":"npm test"},"expect":{"exit_code":0}}]' }
-    });
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "保存档案" }));
-    await waitFor(() => expect(world.calls.some((call) => call.name === "records.save")).toBe(true));
-    const save = world.calls.find((call) => call.name === "records.save")!;
-    expect(save.args).toEqual({
-      title: "新档案标题",
-      scenario: "部署新版本之前使用。",
-      steps: ["运行 check.sh", "运行 build-web.sh --check"],
-      verification: "全部通过",
-      notes: "先看 CI",
-      tags: ["release", "page"],
-      repro: { workspace_root: "C:\\work\\new", actions: [{ tool: "runs.exec", arguments: { command: "npm test" }, expect: { exit_code: 0 } }] }
-    });
-
-    await waitDetail("新档案标题");
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "新建操作档案" })).toBeNull());
-    expect(container.querySelector('[data-lf-records-flash="ok"]')?.textContent).toContain("已保存新档案");
-    expect(await waitRow(container, "rec-new-1")).toBeTruthy();
-    expect(world.calls.some((call) => call.name === "records.get" && call.args.id === "rec-new-1")).toBe(true);
-  });
-
-  it("rejects an invalid repro block in the edit form before calling the machine", async () => {
-    const world = makeWorld({ records: [recordWire()] });
-    const { container } = renderRecords(world);
-    await waitRow(container, "rec-1");
-    await waitDetail("发布前检查本机页面");
-
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
-    const dialog = await screen.findByRole("dialog", { name: "编辑操作档案" });
-    fireEvent.change(within(dialog).getByLabelText("动作数组（JSON，1–20 个）"), { target: { value: '[{"tool":"runs.exec","arguments":{},' } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "保存修改" }));
-    await waitFor(() => expect(within(dialog).getByText(/不是合法 JSON/)).toBeInTheDocument());
-    expect(world.calls.some((call) => call.name === "records.update")).toBe(false);
-  });
-
-  it("edits a record with its current revision and keeps the repro content on update", async () => {
-    const world = makeWorld({ records: [recordWire()] });
-    const { container } = renderRecords(world);
-    await waitRow(container, "rec-1");
-    await waitDetail("发布前检查本机页面");
-
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
-    const dialog = await screen.findByRole("dialog", { name: "编辑操作档案" });
-    expect(within(dialog).getByText(/当前 revision：/)).toHaveTextContent("当前 revision：3");
-    fireEvent.change(within(dialog).getByLabelText("标题"), { target: { value: "更新后的标题" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "保存修改" }));
-
-    await waitFor(() => expect(world.calls.some((call) => call.name === "records.update")).toBe(true));
-    const update = world.calls.find((call) => call.name === "records.update")!;
-    expect(update.args).toMatchObject({
-      id: "rec-1",
-      revision: 3,
-      title: "更新后的标题",
-      scenario: "准备发新版页面，需要确认门禁全过并推送时使用。",
-      steps: ["运行 scripts/check.sh --fast 并看退出码", "运行 scripts/build-web.sh --check"],
-      tags: ["runbook", "release", "page"],
-      repro: { workspace_root: "C:\\work\\project", actions: [{ tool: "runs.exec", arguments: { command: "npm test", cwd: "C:\\work\\project\\app" }, expect: { exit_code: 0 } }] }
-    });
-    await waitDetail("更新后的标题");
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "编辑操作档案" })).toBeNull());
-    expect(container.querySelector('[data-lf-records-flash="ok"]')?.textContent).toContain("已保存修改");
-    expect(world.calls.some((call) => call.name === "records.get" && call.args.id === "rec-1")).toBe(true);
-  });
-
-  it("on a stale revision shows the conflict and latest revision, reloads explicitly, then saves with the new revision", async () => {
-    const world = makeWorld({ records: [recordWire()] });
-    const { container } = renderRecords(world);
-    await waitRow(container, "rec-1");
-    await waitDetail("发布前检查本机页面");
-
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
-    const dialog = await screen.findByRole("dialog", { name: "编辑操作档案" });
-
-    // Another writer changes the record while the form is open.
-    world.records[0]!.revision = 5;
-    world.records[0]!.title = "别人改的标题";
-    fireEvent.change(within(dialog).getByLabelText("标题"), { target: { value: "我的修改" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "保存修改" }));
-
-    await waitFor(() => expect(within(dialog).getByText(/最新 revision 为 5/)).toBeInTheDocument());
-    expect(within(dialog).getByText(/下一步：/).textContent).toContain("载入最新版本");
-    expect(within(dialog).getByRole("button", { name: "重新载入最新版本" })).toBeInTheDocument();
-    // The stale save was rejected and the draft is not silently replaced.
-    expect(world.calls.filter((call) => call.name === "records.update")).toHaveLength(1);
-    expect((within(dialog).getByLabelText("标题") as HTMLInputElement).value).toBe("我的修改");
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "重新载入最新版本" }));
-    await waitFor(() => expect((within(dialog).getByLabelText("标题") as HTMLInputElement).value).toBe("别人改的标题"));
-    expect(within(dialog).getByText(/已载入最新版本（revision 5）/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/当前 revision：/)).toHaveTextContent("当前 revision：5");
-
-    fireEvent.change(within(dialog).getByLabelText("标题"), { target: { value: "最终标题" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "保存修改" }));
-    await waitFor(() => expect(world.calls.filter((call) => call.name === "records.update")).toHaveLength(2));
-    const updates = world.calls.filter((call) => call.name === "records.update");
-    expect(updates[0]!.args).toMatchObject({ revision: 3, title: "我的修改" });
-    expect(updates[1]!.args).toMatchObject({ revision: 5, title: "最终标题" });
-    await waitDetail("最终标题");
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "编辑操作档案" })).toBeNull());
-    expect(world.records[0]!.revision).toBe(6);
+    const emptyState = container.querySelector<HTMLElement>('[data-lf-records-empty="all"]')!;
+    expect(emptyState.textContent).toContain("还没有操作档案。AI 完成任务时会自动保存一条");
+    expect(emptyState.querySelector("button")).toBeNull();
+    expect(container.querySelector('[data-lf-records-auto-note="true"]')?.textContent).toBe(
+      "操作档案由 AI 通过 MCP 自动保存；本页只用于查看与维护。"
+    );
+    for (const selector of MANUAL_WRITE_SELECTORS) expect(container.querySelector(selector)).toBeNull();
+    expect(world.calls.some((call) => call.name === "records.save" || call.name === "records.update")).toBe(false);
   });
 });
 
@@ -828,7 +717,11 @@ describe("DRecords delete, restore and permanent delete", () => {
     expect(world.calls.find((call) => call.name === "records.restore")!.args).toEqual({ id: "rec-del", revision: 4 });
     await waitRow(container, "rec-del");
     await waitDetail("回收站档案");
-    await waitFor(() => expect(screen.getByRole("button", { name: "编辑" })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "复制 Markdown" })).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "删除" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "编辑" })).toBeNull();
+    for (const selector of MANUAL_WRITE_SELECTORS) expect(container.querySelector(selector)).toBeNull();
+    expect(world.calls.some((call) => call.name === "records.save" || call.name === "records.update")).toBe(false);
     expect(container.querySelector('[data-lf-records-flash="ok"]')?.textContent).toContain("恢复到活跃档案");
   });
 });
@@ -970,21 +863,28 @@ describe("DRecords copy, locale, remote and route state", () => {
     const { container } = renderRecords(world);
     await waitRow(container, "rec-1");
     await screen.findByRole("heading", { level: 1, name: "Records" });
-    expect(screen.getByRole("button", { name: "+ New" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "+ New" })).toBeNull();
     expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument();
     expect(screen.getByLabelText("Search operation records")).toBeInTheDocument();
     expect(screen.getByLabelText("Filter by status")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Recently updated" })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Copy Markdown" })).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "Edit" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(await screen.findByRole("button", { name: "Delete" })).toBeInTheDocument();
+    expect(container.querySelector('[data-lf-records-auto-note="true"]')?.textContent).toBe(
+      "Operation records are saved automatically by the AI through MCP; this page is for viewing and maintaining them only."
+    );
     expect(screen.getByText(/Last loop: Reproduced/)).toBeInTheDocument();
     expect(screen.queryByText("操作档案")).toBeNull();
 
     act(() => setLocale("zh"));
     await screen.findByRole("heading", { level: 1, name: "操作档案" });
-    expect(screen.getByRole("button", { name: "+ 新建" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "+ 新建" })).toBeNull();
     expect(screen.getByRole("button", { name: "复制 Markdown" })).toBeInTheDocument();
+    expect(container.querySelector('[data-lf-records-auto-note="true"]')?.textContent).toBe(
+      "操作档案由 AI 通过 MCP 自动保存；本页只用于查看与维护。"
+    );
+    for (const selector of MANUAL_WRITE_SELECTORS) expect(container.querySelector(selector)).toBeNull();
 
     // No manual review/approval wording or controls anywhere on the page.
     for (const word of FORBIDDEN) expect(document.body.textContent).not.toContain(word);
@@ -1004,6 +904,10 @@ describe("DRecords copy, locale, remote and route state", () => {
     expect(container.textContent).toContain("各台机器本机");
     expect(container.textContent).toContain("远程机器");
     expect(container.textContent).toContain("在那台机器上打开本机页面");
+    expect(container.querySelector('[data-lf-records-auto-note="true"]')?.textContent).toBe(
+      "操作档案由 AI 通过 MCP 自动保存；本页只用于查看与维护。"
+    );
+    for (const selector of MANUAL_WRITE_SELECTORS) expect(container.querySelector(selector)).toBeNull();
     expect(screen.queryByRole("button", { name: /新建/ })).toBeNull();
     await act(async () => {
       await Promise.resolve();

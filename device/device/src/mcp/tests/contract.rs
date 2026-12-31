@@ -164,6 +164,21 @@ async fn identity_and_task_begin_end_round_trip_answers_the_work_badge() {
         badge["next"]["end"]["arguments"]["outcome"], "completed",
         "{badge}"
     );
+    let begin_hint = badge["next"]["hint"]
+        .as_str()
+        .unwrap_or_else(|| panic!("task.begin carries a next hint: {badge}"));
+    for fact in [
+        "related_records",
+        "records.get",
+        "automatically save",
+        "records.save",
+        "task.end's record",
+    ] {
+        assert!(
+            begin_hint.contains(fact),
+            "the task.begin hint names {fact:?}: {begin_hint}"
+        );
+    }
 
     // Work under the current task (no per-call task_id; explicit task also works).
     let written = client

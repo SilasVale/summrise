@@ -43,16 +43,19 @@ pub const DEFAULT_RESULTS: usize = 10;
 /// The most summaries one search or list returns.
 pub const MAX_RESULTS: usize = 50;
 
-/// The manual entry, rendered into the guide beside the tool list.
+/// The capability guide, rendered beside the tool list.
 pub const GUIDE: &str = "\
 Operation records are this machine's durable, structured memory of reusable procedures: a title, \
 the scenario (when to use it), ordered steps, how to verify success, pitfalls (notes), tags and an \
 optional `repro` action list that the `loops` capability can run. They are append-only in \
 <data>/records.jsonl and replayed on boot, so they survive restarts; they stay on this machine and \
-never sync to a group. Starting a task similar to earlier work? Search this machine's operation \
-records first with `records.search` or `records.list`; `task.begin` may list related records, and \
-`records.get` reads the full steps (and counts one use). After solving a non-trivial problem or finishing a repeatable procedure, save a \
-record with `records.save` before `task.end`, or pass it in `task.end`'s `record`. Do not paste \
+never sync to a group. The AI creates records through MCP: when a task solves a non-trivial \
+problem or finishes a repeatable procedure, automatically save a record with `records.save` \
+before `task.end`, or pass it in `task.end`'s `record`, without asking the operator. The local \
+page is a read-only/cleanup dashboard for browsing, deleting and restoring records; it does not \
+add or edit them. Starting a task similar to earlier work? Search this \
+machine's operation records first with `records.search` or `records.list`; `task.begin` may list \
+`related_records`, and `records.get` reads the full steps (and counts one use). Do not paste \
 secrets, raw outputs, screenshots or file bodies: the server redacts conservative credential \
 shapes and marks the record `redacted`. Change a record with `records.update`, `records.delete` \
 and `records.restore` using the current `revision` (read it with `records.get`; on \
@@ -70,7 +73,7 @@ pub const CAPABILITY: Capability = Capability {
         ToolDef {
             name: "records.save",
             destructive: true,
-            description: "Use when you finish a non-trivial problem or a repeatable procedure: save a structured operation record (scenario, ordered steps, verification, notes, tags) before task.end, or pass it in task.end's record. Do not paste secrets or raw outputs; the server redacts credential shapes and fills task_id, run_ids, machine, client, author and time. key is an idempotency key: the same key with identical content returns the record it already saved.",
+            description: "Use when you finish a non-trivial problem or a repeatable procedure: automatically save a structured operation record (scenario, ordered steps, verification, notes, tags) before task.end, without asking the operator, or pass it in task.end's record. The AI creates records through MCP with records.save or task.end's record; the local page is a read-only/cleanup dashboard. Do not paste secrets or raw outputs; the server redacts credential shapes, links the running task (task_id, run_ids, client) and fills machine, author and time. key is an idempotency key: the same key with identical content returns the record it already saved.",
             schema: Some(save_schema),
         },
         ToolDef {
@@ -191,17 +194,7 @@ fn repro_schema(allow_null: bool) -> Value {
 }
 
 fn save_schema() -> Value {
-    let mut schema = record_content_schema(true);
-    // Operator-page linkage: only the local operator page holder may name an existing task on
-    // this machine. `records.save` refuses it `operator_only` for AI holders (an AI save links
-    // the running task automatically). The record's task id, run ids and client come from it.
-    schema["properties"]["task_id"] = json!({
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128,
-        "description": "Operator page only: link this record to an existing task on this machine (task_id, run ids and client are filled from that task). AI clients omit it; records.save links the running task automatically."
-    });
-    schema
+    record_content_schema(true)
 }
 
 /// The record content fields shared by `records.save`, `records.update` and `task.end`'s `record`
@@ -496,9 +489,10 @@ mod tests {
         let save = save_schema();
         assert_eq!(save["required"], json!(["title", "scenario", "steps"]));
         assert_eq!(save["additionalProperties"], json!(false));
-        assert_eq!(save["properties"]["task_id"]["type"], json!("string"));
-        assert_eq!(save["properties"]["task_id"]["minLength"], json!(1));
-        assert_eq!(save["properties"]["task_id"]["maxLength"], json!(128));
+        assert!(
+            save["properties"].get("task_id").is_none(),
+            "records.save no longer accepts a task_id input: {save}"
+        );
         assert_eq!(
             save["properties"]["title"]["maxLength"],
             json!(TITLE_MAX_CHARS)
@@ -581,14 +575,46 @@ mod tests {
             "records.search",
             "task.begin",
             "task.end",
+            "related_records",
             "repro",
             "record_conflict",
             "records_full",
             "redacted",
             "recycle bin",
             "review, approval or confirmation",
+            "automatically save",
+            "without asking the operator",
+            "read-only/cleanup dashboard",
+            "does not add or edit",
         ] {
             assert!(GUIDE.contains(fact), "the guide names {fact:?}");
+        }
+    }
+
+    #[test]
+    fn the_guide_and_save_description_instruct_automatic_saving_before_task_end() {
+        let save = CAPABILITY
+            .tools
+            .iter()
+            .find(|tool| tool.name == "records.save")
+            .expect("records.save is declared");
+        for (label, text) in [
+            ("records guide", GUIDE),
+            ("records.save description", save.description),
+        ] {
+            let plain = text.replace('`', "");
+            assert!(
+                plain.contains("automatically save"),
+                "{label} says the save is automatic: {text}"
+            );
+            assert!(
+                plain.contains("before task.end"),
+                "{label} places the save before task.end: {text}"
+            );
+            assert!(
+                plain.contains("without asking the operator"),
+                "{label} says not to ask the operator: {text}"
+            );
         }
     }
 }

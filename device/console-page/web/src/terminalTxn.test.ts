@@ -157,7 +157,7 @@ describe("the page's Required-no-session policy is pinned to the device registry
     for (const match of source.matchAll(/name:\s*"([a-z0-9_]+\.[a-z0-9_]+)"/g)) declared.add(match[1]);
   }
 
-  it("names exactly the 37 page-used Required no-session tools", () => {
+  it("names exactly the 35 page-used Required no-session tools", () => {
     expect([...PAGE_REQUIRED_NO_SESSION_TOOLS].sort()).toEqual(
       [
         "browser.close",
@@ -190,9 +190,7 @@ describe("the page's Required-no-session policy is pinned to the device registry
         "records.list",
         "records.manage",
         "records.restore",
-        "records.save",
         "records.search",
-        "records.update",
         "runs.exec",
         "screen.capture",
         "system.net_test",
@@ -223,7 +221,10 @@ describe("the page's Required-no-session policy is pinned to the device registry
     expect(pageTxnNeeded("txn.commit", { txn: "t" })).toBe(false);
     expect(pageTxnNeeded("host.facts", {})).toBe(false);
     expect(pageTxnNeeded("runs.list", {})).toBe(false);
-    expect(pageTxnNeeded("records.save", { title: "t" })).toBe(true);
+    // The page no longer writes record content: the AI saves and updates records through MCP,
+    // so these two tools must not be tagged with the page's work transaction.
+    expect(pageTxnNeeded("records.save", { title: "t" })).toBe(false);
+    expect(pageTxnNeeded("records.update", { id: "rec-1", revision: 1 })).toBe(false);
     expect(pageTxnNeeded("records.search", { query: "q" })).toBe(true);
     expect(pageTxnNeeded("records.manage", { id: "r", op: "purge" })).toBe(true);
     expect(pageTxnNeeded("loops.stop", { loop_id: "l" })).toBe(true);

@@ -323,7 +323,7 @@ pub async fn call(
                 || task.duration_ms() >= 30_000;
             if !record_attempted && non_trivial && for_task == 0 {
                 receipt["record_hint"] = json!(
-                    "This task was non-trivial and has no operation record. If the procedure is repeatable, next time save one (records.save, or pass `record` to task.end) with title, scenario, steps, verification, notes and tags."
+                    "This task was non-trivial and has no operation record. For your next task: read any related_records from task.begin with records.get, and before task.end automatically save a repeatable procedure with records.save or task.end's `record` (title, scenario, steps, verification, notes, tags); do not ask the operator."
                 );
             }
             Ok(receipt.to_string())

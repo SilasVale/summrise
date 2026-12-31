@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   actorLabel,
   compareRecords,
-  emptyRecordForm,
   expectText,
   filterRecords,
   findRunningLoop,
@@ -22,11 +21,7 @@ import {
   mergeLoopDetails,
   mergeLoopSummary,
   normalizeRelatedRecordChips,
-  parseTagInput,
-  prefillRecordForm,
-  recordContentWire,
   recordMarkdown,
-  recordToForm,
   relatedChipLabel,
   relatedChipsFromSummaries,
   relatedGroupLabel,
@@ -35,7 +30,6 @@ import {
   summaryLoopLabel,
   tagOptions,
   usageDisplay,
-  validateRecordForm,
   visibleRecords,
   type LoopSummary,
   type OperationRecord,
@@ -274,158 +268,6 @@ describe("dRecordsModel usage and labels", () => {
     expect(expectText(null, trZh)).toContain("退出码 0");
     expect(expectText({ exit_code: 0, ok: true, output_matches: "passed" }, trEn)).toBe("exit_code = 0; ok = true; output matches /passed/");
     expect(expectText({ output_not_matches: "error" }, trZh)).toContain("输出不匹配");
-  });
-});
-
-describe("dRecordsModel form validation", () => {
-  const validForm = () => ({
-    ...emptyRecordForm(),
-    title: "发布前检查本机页面",
-    scenario: "准备发新版页面时使用。",
-    stepsText: "运行 check.sh\n运行 build-web.sh --check",
-    verification: "全部通过",
-    notes: "注意 CI 并发",
-    tagsText: "runbook, release，runbook"
-  });
-
-  it("names each empty required field without echoing values", () => {
-    const result = validateRecordForm(emptyRecordForm(), trZh);
-    expect(result.ok).toBe(false);
-    expect(result.fields).toBeNull();
-    expect(result.errors.title).toContain("标题必填");
-    expect(result.errors.scenario).toContain("场景必填");
-    expect(result.errors.steps).toContain("至少写 1 条步骤");
-    expect(result.errors.tags).toBeUndefined();
-  });
-
-  it("normalizes steps and tags into record content", () => {
-    const result = validateRecordForm(validForm(), trZh);
-    expect(result.ok).toBe(true);
-    expect(result.fields).toEqual({
-      title: "发布前检查本机页面",
-      scenario: "准备发新版页面时使用。",
-      steps: ["运行 check.sh", "运行 build-web.sh --check"],
-      verification: "全部通过",
-      notes: "注意 CI 并发",
-      tags: ["runbook", "release"],
-      repro: null
-    });
-    expect(parseTagInput("  a , A，b\n b ")).toEqual(["a", "b"]);
-  });
-
-  it("enforces lengths, step/tag counts and single-line title with the measured value", () => {
-    const longTitle = validateRecordForm({ ...validForm(), title: "x".repeat(121) }, trZh);
-    expect(longTitle.errors.title).toContain("121");
-    expect(longTitle.errors.title).toContain("120");
-    const multiline = validateRecordForm({ ...validForm(), title: "a\nb" }, trZh);
-    expect(multiline.errors.title).toContain("一行");
-    const manySteps = validateRecordForm({ ...validForm(), stepsText: Array.from({ length: 21 }, (_, i) => `step ${i + 1}`).join("\n") }, trZh);
-    expect(manySteps.errors.steps).toContain("21");
-    const longStep = validateRecordForm({ ...validForm(), stepsText: "first\n" + "y".repeat(501) }, trZh);
-    expect(longStep.errors.steps).toContain("第 2 条");
-    expect(longStep.errors.steps).toContain("501");
-    const manyTags = validateRecordForm({ ...validForm(), tagsText: Array.from({ length: 17 }, (_, i) => `tag${i}`).join(",") }, trZh);
-    expect(manyTags.errors.tags).toContain("17");
-    const longTag = validateRecordForm({ ...validForm(), tagsText: "z".repeat(65) }, trZh);
-    expect(longTag.errors.tags).toContain("64");
-    const longNotes = validateRecordForm({ ...validForm(), notes: "n".repeat(1001) }, trZh);
-    expect(longNotes.errors.notes).toContain("1000");
-  });
-
-  it("validates the optional repro JSON block", () => {
-    const validRepro: Repro = {
-      workspaceRoot: "C:\\work\\project",
-      actions: [{ tool: "runs.exec", arguments: { command: "npm test" }, expect: { exit_code: 0 } }]
-    };
-    const ok = validateRecordForm(
-      { ...validForm(), reproWorkspaceRoot: "C:\\work\\project", reproActionsText: JSON.stringify([{ tool: "runs.exec", arguments: { command: "npm test" }, expect: { exit_code: 0 } }]) },
-      trZh
-    );
-    expect(ok.ok).toBe(true);
-    expect(ok.fields?.repro).toEqual(validRepro);
-
-    const rootOnly = validateRecordForm({ ...validForm(), reproWorkspaceRoot: "C:\\work\\project" }, trZh);
-    expect(rootOnly.errors.repro).toContain("复现动作");
-    const actionsOnly = validateRecordForm({ ...validForm(), reproActionsText: "[]" }, trZh);
-    expect(actionsOnly.errors.repro).toContain("工作目录");
-    const badJson = validateRecordForm({ ...validForm(), reproWorkspaceRoot: "C:\\w", reproActionsText: "[{" }, trZh);
-    expect(badJson.errors.repro).toContain("JSON");
-    const notArray = validateRecordForm({ ...validForm(), reproWorkspaceRoot: "C:\\w", reproActionsText: "{}" }, trZh);
-    expect(notArray.errors.repro).toContain("数组");
-    const tooMany = validateRecordForm(
-      { ...validForm(), reproWorkspaceRoot: "C:\\w", reproActionsText: JSON.stringify(Array.from({ length: 21 }, () => ({ tool: "files.read", arguments: { path: "a" } }))) },
-      trZh
-    );
-    expect(tooMany.errors.repro).toContain("21");
-    const noTool = validateRecordForm({ ...validForm(), reproWorkspaceRoot: "C:\\w", reproActionsText: JSON.stringify([{ arguments: {} }]) }, trZh);
-    expect(noTool.errors.repro).toContain("tool");
-    const badExpect = validateRecordForm(
-      { ...validForm(), reproWorkspaceRoot: "C:\\w", reproActionsText: JSON.stringify([{ tool: "runs.exec", arguments: {}, expect: { unknown: 1 } }]) },
-      trZh
-    );
-    expect(badExpect.errors.repro).toContain("expect");
-    const badOk = validateRecordForm(
-      { ...validForm(), reproWorkspaceRoot: "C:\\w", reproActionsText: JSON.stringify([{ tool: "runs.exec", arguments: {}, expect: { ok: false } }]) },
-      trZh
-    );
-    expect(badOk.errors.repro).toContain("ok");
-    const pasted = validateRecordForm(
-      { ...validForm(), reproWorkspaceRoot: "C:\\w", reproActionsText: JSON.stringify({ workspace_root: "C:\\w", actions: [{ tool: "files.read", arguments: { path: "a" } }] }) },
-      trZh
-    );
-    expect(pasted.ok).toBe(true);
-    expect(pasted.fields?.repro?.actions).toHaveLength(1);
-  });
-
-  it("rejects a record over 16 KiB with measured size and reports the form field", () => {
-    const huge = {
-      ...validForm(),
-      scenario: "场".repeat(1_000),
-      verification: "验".repeat(1_000),
-      notes: "注".repeat(1_000),
-      stepsText: Array.from({ length: 20 }, () => "步".repeat(500)).join("\n")
-    };
-    const result = validateRecordForm(huge, trZh);
-    expect(result.ok).toBe(false);
-    expect(result.fields).toBeNull();
-    expect(result.errors.form).toContain("16 KiB");
-  });
-
-  it("converts validated fields to wire content (repro null clears on update)", () => {
-    const fields = {
-      title: "t",
-      scenario: "s",
-      steps: ["a"],
-      verification: "",
-      notes: "",
-      tags: [],
-      repro: { workspaceRoot: "C:\\w", actions: [{ tool: "files.read", arguments: { path: "a.txt" }, expect: null }] }
-    };
-    const wire = recordContentWire(fields);
-    expect(wire).toMatchObject({
-      title: "t",
-      scenario: "s",
-      steps: ["a"],
-      verification: "",
-      notes: "",
-      tags: [],
-      repro: { workspace_root: "C:\\w", actions: [{ tool: "files.read", arguments: { path: "a.txt" } }] }
-    });
-    expect(recordContentWire({ ...fields, repro: null }).repro).toBeNull();
-  });
-
-  it("round-trips a record into form values and prefills from a task", () => {
-    const repro: Repro = { workspaceRoot: "C:\\w", actions: [{ tool: "files.read", arguments: { path: "a" }, expect: null }] };
-    const values = recordToForm(record({ repro, hasRepro: true }));
-    expect(values.title).toBe("发布前检查本机页面");
-    expect(values.stepsText.split("\n")).toHaveLength(2);
-    expect(values.tagsText).toBe("runbook, release, page");
-    expect(values.reproWorkspaceRoot).toBe("C:\\w");
-    expect(JSON.parse(values.reproActionsText)).toEqual([{ tool: "files.read", arguments: { path: "a" } }]);
-    const prefill = prefillRecordForm({ title: "任务标题", steps: ["第一步", "第二步"] });
-    expect(prefill.title).toBe("任务标题");
-    expect(prefill.stepsText).toBe("第一步\n第二步");
-    expect(prefill.tagsText).toBe("");
   });
 });
 

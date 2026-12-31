@@ -49,6 +49,13 @@
   color: var(--muted);
   max-width: 76ch;
 }
+.d-records-auto-note {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--muted);
+  max-width: 76ch;
+}
 .d-records-usage {
   margin: 8px 0 0;
   font-size: 11.5px;
@@ -65,10 +72,9 @@
   flex: none;
 }
 
-/* ── buttons (page, modal and embeddable form) ────────────────────────────────────────────── */
+/* ── buttons (page and confirm dialog) ────────────────────────────────────────────────────── */
 .d-records-main .d-records-btn,
-.modal .d-records-btn,
-.d-records-preset .d-records-btn {
+.modal .d-records-btn {
   appearance: none;
   display: inline-flex;
   align-items: center;
@@ -88,40 +94,31 @@
   cursor: pointer;
 }
 .d-records-main .d-records-btn:hover:not(:disabled),
-.modal .d-records-btn:hover:not(:disabled),
-.d-records-preset .d-records-btn:hover:not(:disabled) {
+.modal .d-records-btn:hover:not(:disabled) {
   border-color: var(--ink);
 }
 .d-records-main .d-records-btn:focus-visible,
 .modal .d-records-btn:focus-visible,
-.d-records-preset .d-records-btn:focus-visible,
 .d-records-main .d-records-toolbar input:focus-visible,
 .d-records-main .d-records-toolbar select:focus-visible,
 .d-records-main .d-records-tag:focus-visible,
-.d-records-main .d-records-row:focus-visible,
-.modal .d-records-fields input:focus-visible,
-.modal .d-records-fields textarea:focus-visible,
-.d-records-preset .d-records-fields input:focus-visible,
-.d-records-preset .d-records-fields textarea:focus-visible {
+.d-records-main .d-records-row:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .d-records-main .d-records-btn:disabled,
-.modal .d-records-btn:disabled,
-.d-records-preset .d-records-btn:disabled {
+.modal .d-records-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 .d-records-main .d-records-btn-primary,
-.modal .d-records-btn-primary,
-.d-records-preset .d-records-btn-primary {
+.modal .d-records-btn-primary {
   background: var(--ink);
   border-color: var(--ink);
   color: var(--panel);
 }
 .d-records-main .d-records-btn-primary:hover:not(:disabled),
-.modal .d-records-btn-primary:hover:not(:disabled),
-.d-records-preset .d-records-btn-primary:hover:not(:disabled) {
+.modal .d-records-btn-primary:hover:not(:disabled) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
 }
@@ -864,16 +861,11 @@
   padding-top: 12px;
 }
 
-/* ── modal form + confirm dialogs ──────────────────────────────────────────────────────────── */
-.modal:has(.d-records-form),
-.modal:has(.d-records-confirm) {
-  width: min(44rem, 100%);
-  max-height: calc(100vh - 2rem);
-}
+/* ── confirm dialogs ──────────────────────────────────────────────────────────────────────── */
 .modal:has(.d-records-confirm) {
   width: min(30rem, 100%);
+  max-height: calc(100vh - 2rem);
 }
-.d-records-form,
 .d-records-confirm {
   display: flex;
   flex-direction: column;
@@ -887,114 +879,6 @@
   color: var(--ink);
   overflow-wrap: anywhere;
 }
-.d-records-form-meta {
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.6;
-  color: var(--muted);
-}
-.d-records-conflict {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 9px 11px;
-  border: 1px solid var(--danger);
-  border-radius: var(--radius-sm2);
-  background: var(--danger-soft);
-}
-.d-records-conflict .d-records-muted {
-  color: var(--ink);
-}
-.d-records-fields {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-}
-.d-records-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-.d-records-field-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-}
-.d-records-field label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink);
-}
-.d-records-count {
-  font-size: 10.5px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.d-records-main .d-records-fields input,
-.d-records-main .d-records-fields textarea,
-.modal .d-records-fields input,
-.modal .d-records-fields textarea,
-.d-records-preset .d-records-fields input,
-.d-records-preset .d-records-fields textarea {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 7px 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm2);
-  background: var(--panel);
-  color: var(--ink);
-  font: inherit;
-  font-size: 12.5px;
-  line-height: 1.55;
-  resize: vertical;
-}
-.d-records-main .d-records-fields input,
-.modal .d-records-fields input,
-.d-records-preset .d-records-fields input {
-  min-height: 34px;
-  resize: none;
-}
-.d-records-main .d-records-fields input[aria-invalid="true"],
-.modal .d-records-fields input[aria-invalid="true"],
-.modal .d-records-fields textarea[aria-invalid="true"],
-.d-records-main .d-records-fields textarea[aria-invalid="true"],
-.d-records-preset .d-records-fields input[aria-invalid="true"],
-.d-records-preset .d-records-fields textarea[aria-invalid="true"] {
-  border-color: var(--danger);
-}
-.d-records-json {
-  font-family: var(--mono) !important;
-  font-size: 11.5px !important;
-  white-space: pre;
-  overflow-x: auto;
-}
-.d-records-field-error {
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.55;
-  color: var(--danger);
-  font-weight: 600;
-}
-.d-records-repro-edit {
-  margin: 0;
-  padding: 10px 12px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm2);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-.d-records-repro-edit legend {
-  padding: 0 4px;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--ink);
-}
 .d-records-form-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1003,11 +887,8 @@
   gap: 8px;
   margin-top: 2px;
 }
-.d-records-conflict .d-records-form-actions {
-  margin-top: 0;
-}
 
-/* ── workbench bits (related chips + save form) ────────────────────────────────────────────── */
+/* ── workbench bits (related chips) ────────────────────────────────────────────────────────── */
 .d-records-related {
   display: flex;
   flex-wrap: wrap;
@@ -1062,23 +943,6 @@
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.d-records-preset {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--panel);
-  min-width: 0;
-}
-.d-records-preset h3 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--ink);
-}
-
 /* ── responsive ────────────────────────────────────────────────────────────────────────────── */
 @media (max-width: 1040px) {
   .d-records-workspace {

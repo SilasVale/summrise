@@ -1,38 +1,29 @@
 /**
- * Workbench records linkage (2.2.23): the selected local task's related operation records, the
- * task-row record counts, and the linked "save as record" write.
+ * Workbench records linkage (2.2.24): the selected local task's related operation records and
+ * the task-row record counts. Records are written only by the AI through MCP (`records.save` or
+ * `task.end({record})`); the page only reads them, so this hook has no write path.
  *
  * Local machine only. One `records.list({limit:50})` seeds the task-row counts by `task_id`; the
  * selected task's chips come from `records.search({taskId, limit:50})`, re-read once per
- * selection, after an operator save, or on Retry. There is no polling and no SSE for records.
- * When a remote machine is selected (or there is no grant/task) the hook clears its state and
- * issues no call. Sequence numbers discard stale list/search answers, and a failed read stays a
- * normalized `RecordsFailure` so the thread shows a bounded failure plus Retry instead of an
- * empty-state lie.
- *
- * `save(fields, key)` writes through `records.save` with the task id and the caller's per-opening
- * idempotency key. On success it refreshes the selected task's search; when that refresh fails
- * the saved record is inserted optimistically so a successful write is never hidden. A save
- * failure returns `{ok:false, error}` and leaves the records/counts untouched.
+ * selection or on Retry. There is no polling and no SSE for records. When a remote machine is
+ * selected (or there is no grant/task) the hook clears its state and issues no call. Sequence
+ * numbers discard stale list/search answers, and a failed read stays a normalized
+ * `RecordsFailure` so the thread shows a bounded failure plus Retry instead of an empty-state
+ * lie.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Grant } from "../terminal";
 import type { AiTask } from "./localAiModel";
 import { createRecordsApi, recordsFailureFrom, type RecordsFailure, type RecordsToolInvoker } from "./recordsApi";
-import { relatedChipsFromSummaries, type RecordFields, type RelatedRecordChip } from "./dRecordsModel";
+import { relatedChipsFromSummaries, type RelatedRecordChip } from "./dRecordsModel";
 
 export type WorkbenchRecordsState = "idle" | "loading" | "ok" | "failed";
-
-export type WorkbenchRecordSaveResult =
-  | { ok: true; id: string; title: string }
-  | { ok: false; error: RecordsFailure };
 
 export type WorkbenchRecords = {
   records: readonly RelatedRecordChip[];
   state: WorkbenchRecordsState;
   error: RecordsFailure | null;
   counts: Readonly<Record<string, number>>;
-  save(fields: RecordFields, key: string): Promise<WorkbenchRecordSaveResult>;
   retry(): void;
 };
 
@@ -91,8 +82,6 @@ export function useWorkbenchRecords(options: WorkbenchRecordsOptions): Workbench
   const [retryTick, setRetryTick] = useState(0);
   const listSeq = useRef(0);
   const searchSeq = useRef(0);
-  const apiRef = useRef(api);
-  apiRef.current = api;
   const activeRef = useRef(active);
   activeRef.current = active;
   const taskIdRef = useRef(taskId);
@@ -174,60 +163,7 @@ export function useWorkbenchRecords(options: WorkbenchRecordsOptions): Workbench
     return next;
   }, [active, taskId, seedCounts, current]);
 
-  const save = useCallback(async (fields: RecordFields, key: string): Promise<WorkbenchRecordSaveResult> => {
-    const activeTaskId = taskIdRef.current;
-    const currentApi = apiRef.current;
-    if (!activeRef.current || currentApi === null || activeTaskId === null) {
-      return { ok: false, error: recordsFailureFrom(new Error("no local task is selected for this record")) };
-    }
-    let savedId: string;
-    let savedTitle = fields.title;
-    try {
-      const result = await currentApi.save(fields, key, activeTaskId);
-      savedId = result.id;
-    } catch (cause) {
-      return { ok: false, error: recordsFailureFrom(cause) };
-    }
-    if (!activeRef.current || taskIdRef.current !== activeTaskId) {
-      return { ok: true, id: savedId, title: savedTitle };
-    }
-    const seq = ++searchSeq.current;
-    try {
-      const page = await currentApi.search({ taskId: activeTaskId, limit: 50 });
-      if (activeRef.current && taskIdRef.current === activeTaskId && seq === searchSeq.current) {
-        const chips = relatedChipsFromSummaries(page.records);
-        const match = page.records.find((row) => row.id === savedId);
-        if (match !== undefined) savedTitle = match.title;
-        setSelectedRead({ taskId: activeTaskId, state: "ok", error: null, chips });
-      }
-    } catch {
-      if (activeRef.current && taskIdRef.current === activeTaskId && seq === searchSeq.current) {
-        setSelectedRead((previous) => {
-          if (previous === null || previous.taskId !== activeTaskId) return previous;
-          if (previous.chips.some((chip) => chip.id === savedId)) return previous;
-          return {
-            ...previous,
-            state: "ok",
-            error: null,
-            chips: [
-              ...previous.chips,
-              {
-                id: savedId,
-                title: savedTitle,
-                tags: [...fields.tags],
-                useCount: 0,
-                lastLoopState: null,
-                updatedAtMs: null
-              }
-            ]
-          };
-        });
-      }
-    }
-    return { ok: true, id: savedId, title: savedTitle };
-  }, []);
-
   const retry = useCallback(() => setRetryTick((tick) => tick + 1), []);
 
-  return { records, state, error, counts, save, retry };
+  return { records, state, error, counts, retry };
 }

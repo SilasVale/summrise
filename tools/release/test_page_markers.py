@@ -32,6 +32,17 @@ class PageMarkersTest(unittest.TestCase):
             for key in keys:
                 self.assertIn(key, markers, f"{set_name}: {key} has no literal")
 
+    def test_manual_record_write_markers_stay_removed(self) -> None:
+        # 2.2.24 removed every operator record-write control: the AI saves records through MCP.
+        data = json.loads(TABLE.read_text(encoding="utf-8"))
+        markers = data["markers"]
+        for key in ("save_record", "record_preset", "record_saved", "record_saved_open"):
+            self.assertNotIn(key, markers, f"{key} was removed in 2.2.24")
+        self.assertEqual(markers.get("related_auto"), "data-lf-related-auto")
+        self.assertIn("related_auto", data["required"]["all"])
+        self.assertIn("task_record_count", data["required"]["all"])
+        self.assertIn("related_records", data["required"]["all"])
+
     def test_a_matching_page_passes_and_missing_markers_are_named(self) -> None:
         data = json.loads(TABLE.read_text(encoding="utf-8"))
         markers = data["markers"]

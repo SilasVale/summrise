@@ -3485,6 +3485,14 @@ async function runRecordsLeg(browser, html, evidenceDir) {
     for (const forbidden of ['待校对', '已校对', '人工批准', '人工确认', '启用挂机', '开始循环', '让 AI 重跑']) {
       assert(!recordsText.includes(forbidden), `records copy has no ${forbidden}`);
     }
+    // 2.2.24: the page only views and maintains records; the AI writes them through MCP.
+    for (const selector of ['[data-lf-records-new]', '[data-lf-records-edit]', '[data-lf-records-form]', '[data-lf-records-empty-new]', '[data-lf-records-submit]', '[data-lf-save-record-open]', '[data-lf-record-preset]', '[data-lf-record-saved]']) {
+      assertEqual(await page.locator(selector).count(), 0, `records page has no manual write control ${selector}`);
+    }
+    assertEqual(await page.locator('[data-lf-records-auto-note="true"]').count(), 1, 'records page explains AI auto-save');
+    const autoNote = await page.locator('[data-lf-records-auto-note="true"]').innerText();
+    assert(autoNote.includes('AI 通过 MCP 自动保存'), `auto-save note names MCP: ${autoNote}`);
+    assert(autoNote.includes('查看与维护'), `auto-save note says view and maintain: ${autoNote}`);
     await settle(page);
     await noHorizontalOverflow(page, 'records 1600', { allowHeight: true });
     await shot(page, evidenceDir, 'records-running.png');
@@ -3500,65 +3508,40 @@ async function runRecordsLeg(browser, html, evidenceDir) {
     await waitFor(async () => (await page.locator('[data-lf-records-loop-row="loop-gate-run"]').count()) === 1, { label: 'stopped loop in history' });
     assert((await page.locator('[data-lf-records-loop-row="loop-gate-run"]').innerText()).includes('已停止'), 'stopped loop is named');
 
-    // Create a record with a repro from the page.
-    await page.click('[data-lf-records-new="true"]');
-    await waitFor(async () => (await page.locator('#d-records-form-title').count()) === 1, { label: 'new record form' });
-    await page.fill('#d-records-form-title', '整理发布记录');
-    await page.fill('#d-records-form-scenario', '准备发布时整理版本号和资产清单。');
-    await page.fill('#d-records-form-steps', '确认 CI 全绿\n打 tag\n运行 verify-release');
-    await page.fill('#d-records-form-verification', 'verify-release 输出 PASS。');
-    await page.fill('#d-records-form-tags', 'release, checklist');
-    await page.fill('#d-records-form-repro-root', '/home/operator/project');
-    await page.fill('#d-records-form-repro-actions', '[{"tool":"runs.exec","arguments":{"command":"echo ok"},"expect":{"exit_code":0}}]');
-    await page.click('[data-lf-records-submit="true"]');
-    await waitFor(async () => (await page.locator('#d-records-form-title').count()) === 0, { label: 'new record form closed' });
-    await waitFor(async () => (await page.locator('[data-lf-records-row="rec-gate-4"]').count()) === 1, { label: 'created row' });
-    assert((await page.locator('[data-lf-records-row="rec-gate-4"]').innerText()).includes('整理发布记录'), 'created title');
-    assert(state.records.some((record) => record.id === 'rec-gate-4' && record.repro && record.steps.length === 3), 'created record saved on the machine with its repro');
-
     // Search ranks on the machine; the page shows only matching rows.
     await page.fill('[data-lf-records-search]', 'checkout');
     await waitFor(async () => (await page.locator('[data-lf-records-row]').count()) === 1 && (await page.locator('[data-lf-records-row="rec-gate-1"]').count()) === 1, { label: 'search result' });
     await waitFor(() => state.recordsCalls.some((call) => call.tool === 'records.search' && call.query === 'checkout'), { timeoutMs: 4000, label: 'records.search call' });
     await page.fill('[data-lf-records-search]', '');
-    await waitFor(async () => (await page.locator('[data-lf-records-row]').count()) === 3, { label: 'rows return after clearing search' });
-
-    // Edit the new record: the title and revision move forward.
-    await page.click('[data-lf-records-row="rec-gate-4"]');
-    await waitFor(async () => (await page.locator('[data-lf-records-edit="true"]').count()) === 1, { label: 'edit action' });
-    await page.click('[data-lf-records-edit="true"]');
-    await waitFor(async () => (await page.locator('#d-records-form-title').count()) === 1, { label: 'edit form' });
-    assertEqual(await page.inputValue('#d-records-form-title'), '整理发布记录', 'edit form prefill');
-    await page.fill('#d-records-form-title', '整理发布记录（已编辑）');
-    assertEqual(await page.locator('[data-lf-records-form]').getAttribute('data-lf-records-form'), 'edit', 'edit form mode');
-    await page.click('[data-lf-records-submit="true"]');
-    await waitFor(async () => (await page.locator('#d-records-form-title').count()) === 0, { label: 'edit form closed' });
-    await waitFor(async () => (await page.locator('[data-lf-records-row="rec-gate-4"]').innerText()).includes('整理发布记录（已编辑）'), { label: 'edited title' });
-    assertEqual(state.records.find((record) => record.id === 'rec-gate-4').revision, 2, 'edit bumped revision');
+    await waitFor(async () => (await page.locator('[data-lf-records-row]').count()) === 2, { label: 'rows return after clearing search' });
 
     // Delete asks first (default focus is Cancel), moves the record to the recycle bin, and restore
-    // brings it back. Then a permanent delete only from the recycle bin.
+    // brings it back. Then a permanent delete only from the recycle bin. Records are the seeded
+    // AI-written ones: the page never creates or edits record content.
+    await page.click('[data-lf-records-row="rec-gate-1"]');
+    await waitFor(async () => (await page.locator('[data-lf-records-delete="true"]').count()) === 1, { label: 'delete action' });
     await page.click('[data-lf-records-delete="true"]');
     await waitFor(async () => (await page.locator('[data-lf-records-confirm="true"]').count()) === 1, { label: 'delete confirmation' });
     assertEqual(await page.evaluate(() => document.activeElement?.getAttribute('data-lf-records-cancel')), 'true', 'delete default focus is Cancel');
     await page.click('[data-lf-records-cancel="true"]');
     await waitFor(async () => (await page.locator('[data-lf-records-confirm="true"]').count()) === 0, { label: 'delete cancelled' });
-    assertEqual(await page.locator('[data-lf-records-row="rec-gate-4"]').count(), 1, 'cancel keeps the record');
+    assertEqual(await page.locator('[data-lf-records-row="rec-gate-1"]').count(), 1, 'cancel keeps the record');
     await page.click('[data-lf-records-delete="true"]');
     await waitFor(async () => (await page.locator('[data-lf-records-confirm="true"]').count()) === 1, { label: 'delete confirmation again' });
     await page.click('[data-lf-records-dialog-confirm="true"]');
-    await waitFor(async () => (await page.locator('[data-lf-records-row="rec-gate-4"]').count()) === 0, { label: 'record removed from active list' });
+    await waitFor(async () => (await page.locator('[data-lf-records-row="rec-gate-1"]').count()) === 0, { label: 'record removed from active list' });
+    assertEqual(state.records.find((record) => record.id === 'rec-gate-1').deleted, true, 'delete marked the record deleted');
     await page.selectOption('[data-lf-records-status]', 'deleted');
-    await waitFor(async () => (await page.locator('[data-lf-records-trash-note="true"]').count()) === 1 && (await page.locator('[data-lf-records-row="rec-gate-4"]').count()) === 1, { label: 'deleted record in recycle bin' });
-    await page.click('[data-lf-records-row="rec-gate-4"]');
+    await waitFor(async () => (await page.locator('[data-lf-records-trash-note="true"]').count()) === 1 && (await page.locator('[data-lf-records-row="rec-gate-1"]').count()) === 1, { label: 'deleted record in recycle bin' });
+    await page.click('[data-lf-records-row="rec-gate-1"]');
     await waitFor(async () => (await page.locator('[data-lf-records-restore="true"]').count()) === 1, { label: 'restore action' });
     await settle(page);
     await shot(page, evidenceDir, 'records-trash.png');
     const listsAfterRestore = state.recordsCalls.filter((call) => call.tool === 'records.list' || call.tool === 'records.search').length;
     await page.click('[data-lf-records-restore="true"]');
     await waitFor(() => state.recordsCalls.filter((call) => call.tool === 'records.list' || call.tool === 'records.search').length > listsAfterRestore, { timeoutMs: 4000, label: 'active list reload after restore' });
-    await waitFor(async () => (await page.locator('[data-lf-records-row="rec-gate-4"]').count()) === 1, { label: 'restored to active records' });
-    assert(state.records.find((record) => record.id === 'rec-gate-4').deleted === false, 'restore cleared deleted');
+    await waitFor(async () => (await page.locator('[data-lf-records-row="rec-gate-1"]').count()) === 1, { label: 'restored to active records' });
+    assert(state.records.find((record) => record.id === 'rec-gate-1').deleted === false, 'restore cleared deleted');
     await settle(page);
 
     const listsBeforeDeleted = state.recordsCalls.filter((call) => call.tool === 'records.list' || call.tool === 'records.search').length;
@@ -3587,6 +3570,11 @@ async function runRecordsLeg(browser, html, evidenceDir) {
     await waitFor(() => state.recordsCalls.filter((call) => call.tool === 'records.list' || call.tool === 'records.search').length > listsBeforeFailed, { timeoutMs: 4000, label: 'failed list read' });
     await waitFor(async () => (await page.locator('[data-lf-records-row]').count()) === 1 && (await page.locator('[data-lf-records-row="rec-gate-2"]').count()) === 1, { label: 'failed filter' });
 
+    // No page path ever writes record content; maintenance left exactly the seeded records.
+    const writeCalls = state.recordsCalls.filter((call) => call.tool === 'records.save' || call.tool === 'records.update');
+    assertEqual(writeCalls.length, 0, `records page made no save/update calls: ${writeCalls.map((call) => call.tool).join(', ')}`);
+    assertEqual(state.records.length, 2, 'records page created no record');
+
     assertEqual(external.length, 0, `records page made no external requests: ${external.join(', ')}`);
     assertEqual(consoleErrors.length, 0, `records page had no console errors: ${consoleErrors.join(' | ')}`);
     evidence.shots = ['records-running.png', 'records-trash.png'];
@@ -3599,15 +3587,17 @@ async function runRecordsLeg(browser, html, evidenceDir) {
 
 
 async function runWorkbenchLeg(browser, html, evidenceDir) {
-  // 2.2.23 web workbench linkage: a local selected task shows its record count and related chips,
-  // a chip opens the record, and the save form writes a record linked to the task from a fresh
-  // page. A remote machine shows the static local-only note and makes no records/loops call.
+  // 2.2.24 web workbench linkage: a local selected task shows the AI-saved record count and
+  // related chips, a chip opens the record, a task without records explains that the AI saves
+  // them automatically, and a remote machine shows the static local-only note and makes no
+  // records/loops call. There is no manual save surface.
   const state = createState({ joined: true, scenario: 'multi' });
   const fixture = await startFixture(state, html);
   const { context, page, external, consoleErrors } = await newPage(browser, fixture.base, { onboarded: true, clock: state.at });
   const evidence = {};
   const shell = '[data-lf-shell]';
   const threadMain = `[data-lf-thread-task="${MAIN_ID}"]`;
+  const manualWriteSelectors = ['[data-lf-save-record-open]', '[data-lf-record-preset]', '[data-lf-record-saved]', '[data-lf-record-saved-open]', '[data-lf-records-new]', '[data-lf-records-edit]', '[data-lf-records-form]'];
   try {
     await goto(page, fixture.base);
     await waitFor(async () => (await page.locator(threadMain).count()) === 1, { label: 'local main thread' });
@@ -3624,10 +3614,13 @@ async function runWorkbenchLeg(browser, html, evidenceDir) {
     assert((await chip.innerText()).includes('修复 checkout 布局并验证跳转'), 'related chip shows the record title');
     assert(state.recordsCalls.some((call) => call.tool === 'records.list'), 'workbench seeded counts from records.list');
     assert(state.recordsCalls.some((call) => call.tool === 'records.search' && call.task_id === MAIN_ID), 'workbench searched the selected task');
+    // AI-linked only: no save button, prefilled modal or saved line anywhere in the workbench.
+    for (const selector of manualWriteSelectors) assertEqual(await page.locator(selector).count(), 0, `workbench has no manual write control ${selector}`);
+    assertEqual(await page.locator('[data-lf-related-auto="true"]').count(), 0, 'no auto-save note while related chips exist');
     await noHorizontalOverflow(page, 'workbench home 1600', { allowHeight: true });
     await settle(page);
     await shot(page, evidenceDir, 'workbench-records.png');
-    // Narrow phone: the count pill, related chips and save button never overflow the thread.
+    // Narrow phone: the count pill and related chips never overflow the thread.
     await page.setViewportSize({ width: 390, height: 844 });
     await settle(page);
     await noHorizontalOverflow(page, 'workbench home 390', { allowHeight: true });
@@ -3635,14 +3628,37 @@ async function runWorkbenchLeg(browser, html, evidenceDir) {
     await page.setViewportSize({ width: 1600, height: 896 });
     await settle(page);
 
-    // Clicking a chip opens that record on the records page.
+    // The second linked task gets its own AI-linked chip when selected.
+    await page.click(`[data-lf-recent-task="${AUTO_ID}"]`);
+    await waitFor(async () => (await page.locator(`[data-lf-thread-task="${AUTO_ID}"]`).count()) === 1, { label: 'auto task thread' });
+    await waitFor(async () => (await page.locator('[data-lf-related-record="rec-gate-2"]').count()) === 1, { label: 'related chip for AUTO task' });
+    assert((await page.locator('[data-lf-related-record="rec-gate-2"]').innerText()).includes('整理发布清单'), 'AUTO chip shows its AI-saved record');
+    for (const selector of manualWriteSelectors) assertEqual(await page.locator(selector).count(), 0, `AUTO thread has no manual write control ${selector}`);
+
+    // A local task with no linked records says the AI saves them automatically; no save button.
+    await page.click(`[data-lf-recent-task="${VERIFY_ID}"]`);
+    await waitFor(async () => (await page.locator(`[data-lf-thread-task="${VERIFY_ID}"]`).count()) === 1, { label: 'verify task thread' });
+    await waitFor(async () => (await page.locator('[data-lf-related-auto="true"]').count()) === 1, { label: 'auto-save note on a task without records' });
+    const autoText = await page.locator('[data-lf-related-auto="true"]').innerText();
+    assert(autoText.includes('操作档案由 AI 通过 MCP 自动保存'), `auto-save note names automatic AI save: ${autoText}`);
+    assertEqual(await page.locator('[data-lf-related-records]').count(), 0, 'no related chips without linked records');
+    assertEqual(await page.locator(`[data-lf-recent-task="${VERIFY_ID}"] [data-lf-task-record-count]`).count(), 0, 'no record count for an unlinked task');
+    for (const selector of manualWriteSelectors) assertEqual(await page.locator(selector).count(), 0, `empty-related thread has no manual write control ${selector}`);
+    await settle(page);
+    await shot(page, evidenceDir, 'workbench-records-auto.png');
+
+    // Back to the main task; clicking a chip opens that record on the records page.
+    await page.click(`[data-lf-recent-task="${MAIN_ID}"]`);
+    await waitFor(async () => (await page.locator(threadMain).count()) === 1 && (await page.locator('[data-lf-related-record="rec-gate-1"]').count()) === 1, { label: 'main thread before chip open' });
     await page.click('[data-lf-related-record="rec-gate-1"]');
     await waitFor(async () => new URL(page.url()).hash === '#records/rec-gate-1', { label: 'chip opens the record route' });
     await waitFor(async () => (await page.locator('[data-lf-page="records"]').count()) === 1 && (await page.locator('[data-lf-records-row="rec-gate-1"]').count()) === 1, { label: 'records page opens rec-gate-1' });
     await waitFor(async () => (await page.locator('[data-lf-records-detail]').innerText()).includes('修复 checkout 布局并验证跳转'), { label: 'record detail open' });
+    for (const selector of manualWriteSelectors) assertEqual(await page.locator(selector).count(), 0, `records page has no manual write control ${selector}`);
+    assertEqual(await page.locator('[data-lf-records-auto-note="true"]').count(), 1, 'records page explains AI auto-save');
 
-    // Return home, then reload the page to prove the workbench reads records with a fresh page
-    // transaction (the 2.2.22 page-txn gap: a fresh page must open its own records txn).
+    // Return home, then reload the page to prove the workbench reads AI-linked records with a
+    // fresh page transaction (the 2.2.22 page-txn gap: a fresh page opens its own records txn).
     await page.click('[data-lf-rail-btn="home"]');
     await waitFor(async () => new URL(page.url()).hash === '#home' && (await page.locator(threadMain).count()) === 1, { label: 'home after chip' });
     const txnsBeforeReload = state.mcpBodies.filter((body) => body?.params?.name === 'txn.begin').length;
@@ -3654,48 +3670,9 @@ async function runWorkbenchLeg(browser, html, evidenceDir) {
     await waitFor(() => state.recordsCalls.filter((call) => call.tool === 'records.list').length > listsBeforeReload, { timeoutMs: 4000, label: 'fresh page records.list seed' });
     assert(state.mcpBodies.filter((body) => body?.params?.name === 'txn.begin').length > txnsBeforeReload, 'fresh page opened its own work-transaction');
     assert(state.recordsCalls.filter((call) => call.tool === 'records.search' && call.task_id === MAIN_ID).length >= 2, 'fresh page searched the task again');
-
-    // Save the task as a new linked record from the fresh page.
-    await page.click('[data-lf-save-record-open]');
-    await waitFor(async () => (await page.locator('[data-lf-record-preset]').count()) === 1, { label: 'save record form open' });
-    assertEqual(await page.inputValue('#d-records-preset-title'), MAIN_TITLE, 'save form prefilled with the task title');
-    assert((await page.inputValue('#d-records-preset-scenario')).includes(MAIN_TITLE), 'save form scenario names the task');
-    assert((await page.inputValue('#d-records-preset-steps')).includes(MAIN_PLAN[0]), 'save form steps come from the task plan');
-    await page.setViewportSize({ width: 390, height: 844 });
-    await settle(page);
-    await noHorizontalOverflow(page, 'save record modal 390', { allowHeight: true });
-    await shot(page, evidenceDir, 'workbench-save-390.png');
-    await page.setViewportSize({ width: 1600, height: 896 });
-    await settle(page);
-    const savedTitle = '复盘：修复 checkout 布局';
-    await page.fill('#d-records-preset-title', savedTitle);
-    await page.fill('#d-records-preset-scenario', '任务完成后复盘 checkout 布局修复过程。');
-    await page.fill('#d-records-preset-steps', '复现错位并定位原因\n修复栅格与订单摘要布局\n验证结算流程');
-    await page.click('[data-lf-record-preset-submit="true"]');
-    await waitFor(async () => (await page.locator('[data-lf-record-saved="true"]').count()) === 1, { label: 'save success line' });
-    assert((await page.locator('[data-lf-record-saved="true"]').innerText()).includes(savedTitle), 'success line names the saved record');
-    await waitFor(async () => (await page.locator('[data-lf-related-record="rec-gate-4"]').count()) === 1, { label: 'new chip after save' });
-    assertEqual(await page.locator('[data-lf-record-preset]').count(), 0, 'save modal closed after success');
-    const savedRecord = state.records.find((record) => record.id === 'rec-gate-4');
-    assert(savedRecord?.title === savedTitle, 'saved record has the operator title');
-    assertEqual(savedRecord?.task_id, MAIN_ID, 'saved record is linked to the task');
-    const saveCall = state.recordsCalls.find((call) => call.tool === 'records.save');
-    assertEqual(saveCall?.task_id, MAIN_ID, 'records.save call carried task_id');
-    const saveBody = state.mcpBodies.filter((body) => body?.params?.name === 'records.save').at(-1);
-    assert(String(saveBody?.params?.arguments?.key ?? '').startsWith(`operator-task:${MAIN_ID}:`), `save used the per-opening link key: ${JSON.stringify(saveBody?.params?.arguments?.key)}`);
-    assertEqual(savedRecord?.source, 'operator', 'saved record is operator-authored');
-    await settle(page);
-    await shot(page, evidenceDir, 'workbench-record-saved.png');
-
-    // The saved line's link opens the new record.
-    await page.click('[data-lf-record-saved-open]');
-    await waitFor(async () => new URL(page.url()).hash === '#records/rec-gate-4', { label: 'saved-open opens the new record route' });
-    await waitFor(async () => (await page.locator('[data-lf-page="records"]').count()) === 1 && (await page.locator('[data-lf-records-row="rec-gate-4"]').count()) === 1, { label: 'records page shows the new record' });
-    await waitFor(async () => (await page.locator('[data-lf-records-detail]').innerText()).includes(savedTitle), { label: 'new record detail open' });
+    for (const selector of manualWriteSelectors) assertEqual(await page.locator(selector).count(), 0, `fresh page has no manual write control ${selector}`);
 
     // Remote machine: static local-only note, no save control, no marker/chips and no record call.
-    await page.click('[data-lf-rail-btn="home"]');
-    await waitFor(async () => (await page.locator(threadMain).count()) === 1 && (await page.locator('[data-lf-related-record="rec-gate-4"]').count()) === 1, { label: 'home before remote selection' });
     const recordsBeforeRemote = state.recordsCalls.length;
     const mcpBeforeRemote = state.mcpBodies.length;
     await page.selectOption('[data-lf-machine-selector]', OTHER_ID.slice(0, 12));
@@ -3703,7 +3680,8 @@ async function runWorkbenchLeg(browser, html, evidenceDir) {
     await waitFor(async () => (await page.locator('[data-lf-related-remote="true"]').count()) === 1, { label: 'remote records note' });
     const remoteNote = await page.locator('[data-lf-related-remote="true"]').innerText();
     assert(remoteNote.includes('操作档案只保存在执行这台任务的电脑上'), `remote note explains local-only records: ${remoteNote}`);
-    assertEqual(await page.locator('[data-lf-save-record-open]').count(), 0, 'no save button on a remote machine');
+    for (const selector of manualWriteSelectors) assertEqual(await page.locator(selector).count(), 0, `no manual write control on a remote machine ${selector}`);
+    assertEqual(await page.locator('[data-lf-related-auto="true"]').count(), 0, 'no auto-save note on a remote machine');
     assertEqual(await page.locator('[data-lf-related-records]').count(), 0, 'no related chips on a remote machine');
     assertEqual(await page.locator('[data-lf-task-record-count]').count(), 0, 'no task-record markers on a remote machine');
     assertEqual(await page.locator('[data-lf-related-retry]').count(), 0, 'no records retry on a remote machine');
@@ -3715,9 +3693,13 @@ async function runWorkbenchLeg(browser, html, evidenceDir) {
     await noHorizontalOverflow(page, 'remote workbench 1600', { allowHeight: true });
     await shot(page, evidenceDir, 'workbench-records-remote.png');
 
+    // Across the whole leg the page never writes record content.
+    const writeCalls = state.recordsCalls.filter((call) => call.tool === 'records.save' || call.tool === 'records.update');
+    assertEqual(writeCalls.length, 0, `workbench page made no save/update calls: ${writeCalls.map((call) => call.tool).join(', ')}`);
+
     assertEqual(external.length, 0, `workbench made no external requests: ${external.join(', ')}`);
     assertEqual(consoleErrors.length, 0, `workbench had no console errors: ${consoleErrors.join(' | ')}`);
-    evidence.shots = ['workbench-records.png', 'workbench-records-390.png', 'workbench-save-390.png', 'workbench-record-saved.png', 'workbench-records-remote.png'];
+    evidence.shots = ['workbench-records.png', 'workbench-records-390.png', 'workbench-records-auto.png', 'workbench-records-remote.png'];
     return evidence;
   } finally {
     await context.close();

@@ -4,21 +4,10 @@ import type { Grant } from "../terminal";
 import type { AiTask } from "./localAiModel";
 import type { RecordsToolInvoker } from "./recordsApi";
 import { useWorkbenchRecords } from "./useWorkbenchRecords";
-import type { RecordFields } from "./dRecordsModel";
 
 const GRANT: Grant = { deviceId: "dev-1", envelope: null };
 
 const TASK = (id: string): AiTask => ({ id }) as AiTask;
-
-const FIELDS: RecordFields = {
-  title: "修复 checkout 布局并验证跳转",
-  scenario: "结算页栅格错位时使用。",
-  steps: ["复现错位", "修复栅格"],
-  verification: "",
-  notes: "",
-  tags: ["checkout"],
-  repro: null
-};
 
 const summary = (id: string, taskId: string | null, title = id) => ({
   id,
@@ -40,8 +29,6 @@ const page = (records: unknown[]) => ({
   deleted: false,
   usage: { active: records.length, active_max: 5_000, deleted: 0, deleted_max: 200 }
 });
-
-const SAVE_OK = { saved: true, id: "rec-new", revision: 1, redacted: false };
 
 type Handler = (name: string, args: Record<string, unknown>) => unknown | Promise<unknown>;
 
@@ -99,6 +86,10 @@ describe("useWorkbenchRecords", () => {
     // The selected task's search count replaces the list seed instead of adding to it.
     expect(result.current.counts).toEqual({ "task-1": 2, "task-2": 1 });
     expect(result.current.error).toBeNull();
+    // Records are AI-written: the page-side hook exposes no save/write method.
+    expect(Object.keys(result.current)).not.toContain("save");
+    expect(calls.map((entry) => entry.name)).not.toContain("records.save");
+    expect(calls.map((entry) => entry.name)).not.toContain("records.update");
   });
 
   it("re-searches when the selected task changes and ignores a stale answer from the previous task", async () => {
@@ -235,87 +226,4 @@ describe("useWorkbenchRecords", () => {
     expect(calls.filter((entry) => entry.name === "records.list")).toHaveLength(2);
   });
 
-  it("saves with the opening key and task id, then refreshes the selected task", async () => {
-    const stored: unknown[] = [];
-    const { call, calls } = caller((name, args) => {
-      if (name === "records.list") return page(stored);
-      if (name === "records.search") return page(stored.filter((row) => (row as { task_id: string }).task_id === args.task_id));
-      if (name === "records.save") {
-        stored.push(summary(String((args as { title: string }).title === FIELDS.title ? "rec-new" : "rec-x"), String(args.task_id), FIELDS.title));
-        return SAVE_OK;
-      }
-      throw new Error(`unexpected ${name}`);
-    });
-    const { result } = renderHook(() =>
-      useWorkbenchRecords({ grant: GRANT, remote: false, task: TASK("task-1"), call })
-    );
-    await waitFor(() => expect(result.current.state).toBe("ok"));
-    let saved: unknown;
-    await act(async () => {
-      saved = await result.current.save(FIELDS, "operator-task:task-1:123-1");
-    });
-    expect(saved).toEqual({ ok: true, id: "rec-new", title: FIELDS.title });
-    const saveCall = calls.find((entry) => entry.name === "records.save");
-    expect(saveCall?.args).toMatchObject({
-      key: "operator-task:task-1:123-1",
-      task_id: "task-1",
-      title: FIELDS.title,
-      scenario: FIELDS.scenario,
-      steps: FIELDS.steps
-    });
-    expect(saveCall?.args).not.toHaveProperty("repro");
-    expect(calls.filter((entry) => entry.name === "records.search").at(-1)?.args).toEqual({ limit: 50, task_id: "task-1" });
-    await waitFor(() => expect(result.current.records.map((chip) => chip.id)).toEqual(["rec-new"]));
-    expect(result.current.counts).toEqual({ "task-1": 1 });
-    expect(result.current.state).toBe("ok");
-  });
-
-  it("keeps a successful save visible by inserting the chip when the refresh read fails", async () => {
-    let searches = 0;
-    const { call } = caller((name) => {
-      if (name === "records.list") return page([]);
-      if (name === "records.search") {
-        searches += 1;
-        if (searches > 1) throw new Error("refresh unavailable");
-        return page([]);
-      }
-      if (name === "records.save") return SAVE_OK;
-      throw new Error(`unexpected ${name}`);
-    });
-    const { result } = renderHook(() =>
-      useWorkbenchRecords({ grant: GRANT, remote: false, task: TASK("task-1"), call })
-    );
-    await waitFor(() => expect(result.current.state).toBe("ok"));
-    await act(async () => {
-      await result.current.save(FIELDS, "operator-task:task-1:123-1");
-    });
-    expect(result.current.state).toBe("ok");
-    expect(result.current.records.map((chip) => chip.id)).toEqual(["rec-new"]);
-    expect(result.current.records[0]?.title).toBe(FIELDS.title);
-    expect(result.current.counts).toEqual({ "task-1": 1 });
-  });
-
-  it("returns the normalized save failure and leaves records/counts untouched", async () => {
-    const { call } = caller((name) => {
-      if (name === "records.list") return page([summary("rec-1", "task-1")]);
-      if (name === "records.search") return page([summary("rec-1", "task-1")]);
-      if (name === "records.save") return { ok: false, error: { code: "records_full", message: "active records are full", next: "delete old records" } };
-      throw new Error(`unexpected ${name}`);
-    });
-    const { result } = renderHook(() =>
-      useWorkbenchRecords({ grant: GRANT, remote: false, task: TASK("task-1"), call })
-    );
-    await waitFor(() => expect(result.current.state).toBe("ok"));
-    let saved: unknown;
-    await act(async () => {
-      saved = await result.current.save(FIELDS, "operator-task:task-1:123-1");
-    });
-    expect(saved).toMatchObject({
-      ok: false,
-      error: { kind: "refused", code: "records_full", message: "active records are full", next: "delete old records" }
-    });
-    expect(result.current.records.map((chip) => chip.id)).toEqual(["rec-1"]);
-    expect(result.current.counts).toEqual({ "task-1": 1 });
-    expect(result.current.state).toBe("ok");
-  });
 });

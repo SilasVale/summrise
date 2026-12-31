@@ -1,12 +1,11 @@
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DHome } from "./DHome";
 import { resetLocaleForTest } from "./locale";
 import { aiTaskView, type AiCall, type AiTask } from "./localAiModel";
 import { emptyObserveState, observeApplyFrame, observeApplyReady, type ObserveState } from "./observeState";
-import type { RecordFields, RelatedRecordChip } from "./dRecordsModel";
+import type { RelatedRecordChip } from "./dRecordsModel";
 import type { RecordsFailure } from "./recordsApi";
-import type { WorkbenchRecordSaveResult } from "./useWorkbenchRecords";
 
 function call(patch: Partial<AiCall> & { trace: string; tool: string }): AiCall {
   return {
@@ -105,7 +104,6 @@ function renderHome(options: {
   onRetryRelated?: () => void;
   recordCounts?: Readonly<Record<string, number>>;
   onOpenRecord?: (id: string) => void;
-  onSaveRecord?: (fields: RecordFields, key: string) => Promise<WorkbenchRecordSaveResult>;
 } = {}) {
   const tasks = options.tasks ?? [task()];
   const selected = options.selected === undefined ? tasks[0] ?? null : options.selected;
@@ -115,7 +113,6 @@ function renderHome(options: {
   const onOpenTools = vi.fn();
   const onRetryRelated = options.onRetryRelated ?? vi.fn();
   const onOpenRecord = options.onOpenRecord ?? vi.fn();
-  const onSaveRecord = options.onSaveRecord ?? vi.fn(async (): Promise<WorkbenchRecordSaveResult> => ({ ok: true, id: "rec-saved", title: "saved" }));
   const utils = render(
     <DHome
       machineName="workshop"
@@ -149,10 +146,9 @@ function renderHome(options: {
       onRetryRelated={onRetryRelated}
       recordCounts={options.recordCounts}
       onOpenRecord={onOpenRecord}
-      onSaveRecord={options.onSaveRecord}
     />
   );
-  return { ...utils, onSelectTask, onClearTestTasks, onRetryRelated, onOpenRecord, onSaveRecord };
+  return { ...utils, onSelectTask, onClearTestTasks, onRetryRelated, onOpenRecord };
 }
 
 describe("DHome: clear test tasks action", () => {
@@ -801,6 +797,16 @@ const READONLY_CONTROL_HOOKS = [
   "[data-lf-cancel-call]"
 ];
 
+const MANUAL_RECORD_WRITE_SELECTORS = [
+  "[data-lf-save-record-open]",
+  "[data-lf-record-preset]",
+  "[data-lf-record-saved]",
+  "[data-lf-record-saved-open]",
+  "[data-lf-records-new]",
+  "[data-lf-records-edit]",
+  "[data-lf-records-form]"
+];
+
 describe("DHome: workbench records linkage", () => {
   beforeEach(() => {
     resetLocaleForTest("zh");
@@ -811,7 +817,7 @@ describe("DHome: workbench records linkage", () => {
     resetLocaleForTest("zh");
   });
 
-  it("shows local task-row record counts and related chips, and opens a chip", () => {
+  it("shows local task-row record counts and AI-linked related chips, and opens a chip", () => {
     const first = task({ id: "task-a", title: "核对 checkout 页面", plan: ["打开页面", "核对摘要"] });
     const second = task({ id: "task-b", title: "修复布局", plan: null });
     const onOpenRecord = vi.fn();
@@ -821,8 +827,7 @@ describe("DHome: workbench records linkage", () => {
       relatedRecords: [recordChip("rec-1", "修复 checkout 布局")],
       relatedState: "ok",
       recordCounts: { "task-a": 2, "task-b": 1 },
-      onOpenRecord,
-      onSaveRecord: vi.fn(async () => ({ ok: true as const, id: "rec-new", title: "saved" }))
+      onOpenRecord
     });
     const rowA = document.querySelector('[data-lf-recent-task="task-a"]')!;
     const markerA = rowA.querySelector("[data-lf-task-record-count]")!;
@@ -835,28 +840,54 @@ describe("DHome: workbench records linkage", () => {
     expect(document.querySelector("[data-lf-related-records]")).toBeTruthy();
     const chip = document.querySelector('[data-lf-related-record="rec-1"]')!;
     expect(chip.textContent).toContain("修复 checkout 布局");
-    expect(document.querySelector("[data-lf-save-record-open]")?.textContent).toBe("再存一条");
+    // The auto-save note only appears when there is nothing linked yet.
+    expect(document.querySelector("[data-lf-related-auto]")).toBeNull();
     fireEvent.click(chip);
     expect(onOpenRecord).toHaveBeenCalledWith("rec-1");
     expect(skills.onOpenRecord).toBe(onOpenRecord);
+    // Manual record writing is gone from the workbench: no save button, modal or success line.
+    for (const selector of MANUAL_RECORD_WRITE_SELECTORS) expect(document.querySelector(selector)).toBeNull();
+    expect(document.querySelector("[data-lf-thread]")?.textContent).not.toContain("保存为操作档案");
+    expect(document.querySelector("[data-lf-thread]")?.textContent).not.toContain("再存一条");
   });
 
-  it("shows 保存为操作档案 when the task has no related records and no marker for uncounted tasks", () => {
+  it("says the AI saves records automatically when a local task has no related records, without a save button", () => {
     const selected = task({ id: "task-zero" });
     renderHome({
       tasks: [selected],
       selected,
       relatedRecords: [],
       relatedState: "ok",
-      recordCounts: { "task-zero": 0 },
-      onSaveRecord: vi.fn(async () => ({ ok: true as const, id: "rec-new", title: "saved" }))
+      recordCounts: { "task-zero": 0 }
     });
     expect(document.querySelector("[data-lf-task-record-count]")).toBeNull();
     expect(document.querySelector("[data-lf-related-records]")).toBeNull();
-    expect(document.querySelector("[data-lf-save-record-open]")?.textContent).toBe("保存为操作档案");
+    const note = document.querySelector('[data-lf-related-auto="true"]');
+    expect(note).toBeTruthy();
+    expect(note?.textContent).toBe("操作档案由 AI 通过 MCP 自动保存；保存后，相关档案会显示在这里。");
+    expect(note?.closest("button")).toBeNull();
+    for (const selector of MANUAL_RECORD_WRITE_SELECTORS) expect(document.querySelector(selector)).toBeNull();
+    // The thread stays read-only: no task controls and no record write control.
+    for (const selector of READONLY_CONTROL_HOOKS) expect(document.querySelector(selector)).toBeNull();
+    const threadText = document.querySelector("[data-lf-thread]")?.textContent ?? "";
+    expect(threadText).not.toContain("保存为操作档案");
+    expect(threadText).not.toContain("再存一条");
+    expect(threadText).not.toContain("停止 AI");
+    expect(threadText).not.toContain("结束任务");
   });
 
-  it("explains remote records statically, never shows local chips/counts and offers no save control", () => {
+  it("uses natural English copy for the AI auto-save note", () => {
+    resetLocaleForTest("en");
+    const selected = task({ id: "task-zero", title: "Check the page" });
+    renderHome({ tasks: [selected], selected, relatedRecords: [], relatedState: "ok" });
+    const note = document.querySelector('[data-lf-related-auto="true"]');
+    expect(note?.textContent).toBe(
+      "Operation records are saved automatically by the AI through MCP; related records appear here once the AI saves them."
+    );
+    for (const selector of MANUAL_RECORD_WRITE_SELECTORS) expect(document.querySelector(selector)).toBeNull();
+  });
+
+  it("explains remote records statically, never shows local chips/counts or the auto note, and offers no save control", () => {
     const remoteTask = task({ id: "task-remote", title: "远端发布检查", state: "running", endedAtMs: null });
     renderHome({
       tasks: [remoteTask],
@@ -864,14 +895,14 @@ describe("DHome: workbench records linkage", () => {
       remote: true,
       relatedRecords: [recordChip("rec-1", "本机档案")],
       relatedState: "ok",
-      recordCounts: { "task-remote": 3 },
-      onSaveRecord: vi.fn(async () => ({ ok: true as const, id: "rec-new", title: "saved" }))
+      recordCounts: { "task-remote": 3 }
     });
     expect(document.querySelector("[data-lf-task-record-count]")).toBeNull();
-    expect(document.querySelector("[data-lf-save-record-open]")).toBeNull();
+    expect(document.querySelector("[data-lf-related-auto]")).toBeNull();
     expect(document.querySelector("[data-lf-related-records]")).toBeNull();
     expect(document.querySelector("[data-lf-related-record]")).toBeNull();
     expect(document.querySelector("[data-lf-related-retry]")).toBeNull();
+    for (const selector of MANUAL_RECORD_WRITE_SELECTORS) expect(document.querySelector(selector)).toBeNull();
     const note = document.querySelector('[data-lf-related-remote="true"]');
     expect(note?.textContent).toContain("操作档案只保存在执行这台任务的电脑上");
     expect(note?.textContent).not.toContain("保存为操作档案");
@@ -882,6 +913,7 @@ describe("DHome: workbench records linkage", () => {
     renderHome({ tasks: [selected], selected, relatedRecords: [], relatedState: "loading" });
     expect(document.querySelector("[data-lf-related-loading]")?.textContent).toBe("正在读取相关操作档案…");
     expect(document.querySelector("[data-lf-related-record]")).toBeNull();
+    expect(document.querySelector("[data-lf-related-auto]")).toBeNull();
     cleanup();
 
     const onRetryRelated = vi.fn();
@@ -898,148 +930,12 @@ describe("DHome: workbench records linkage", () => {
     expect(failureText).toContain("下一步：");
     expect(failureText).toContain("检查数据目录（data/records.jsonl）的权限与磁盘空间，然后重试。");
     expect(document.querySelector("[data-lf-related-loading]")).toBeNull();
+    expect(document.querySelector("[data-lf-related-auto]")).toBeNull();
     const retry = document.querySelector('[data-lf-related-retry="true"]') as HTMLButtonElement;
     expect(retry).toBeTruthy();
     fireEvent.click(retry);
     expect(onRetryRelated).toHaveBeenCalledTimes(1);
     expect(retrySpy).toBe(onRetryRelated);
-  });
-
-  it("opens the save modal prefilled from the task, validates required fields and saves with a linked key", async () => {
-    const selected = task({ id: "task-real", title: "核对 checkout 页面", plan: ["打开页面", "核对摘要"], state: "completed" });
-    const onOpenRecord = vi.fn();
-    const onSaveRecord = vi.fn(async (fields: RecordFields, _key: string): Promise<WorkbenchRecordSaveResult> => ({ ok: true, id: "rec-new", title: fields.title }));
-    renderHome({ tasks: [selected], selected, relatedState: "ok", relatedRecords: [], onOpenRecord, onSaveRecord });
-    const open = document.querySelector("[data-lf-save-record-open]") as HTMLButtonElement;
-    expect(open.textContent).toBe("保存为操作档案");
-    fireEvent.click(open);
-
-    const dialog = document.querySelector('[role="dialog"]')!;
-    expect(dialog).toBeTruthy();
-    expect(dialog.querySelector("[data-lf-record-preset]")).toBeTruthy();
-    const title = document.querySelector("#d-records-preset-title") as HTMLInputElement;
-    const scenario = document.querySelector("#d-records-preset-scenario") as HTMLTextAreaElement;
-    const steps = document.querySelector("#d-records-preset-steps") as HTMLTextAreaElement;
-    expect(title.value).toBe("核对 checkout 页面");
-    expect(scenario.value).toContain("核对 checkout 页面");
-    expect(scenario.value).toContain("已完成");
-    expect(scenario.value).toContain("任务");
-    expect(steps.value).toBe("打开页面\n核对摘要");
-
-    // Required fields: an empty title fails validation locally and does not call the parent.
-    fireEvent.change(title, { target: { value: "" } });
-    fireEvent.click(document.querySelector('[data-lf-record-preset-submit="true"]')!);
-    expect(document.querySelector('[data-lf-records-field-error="title"]')).toBeTruthy();
-    expect(onSaveRecord).not.toHaveBeenCalled();
-
-    fireEvent.change(title, { target: { value: "核对 checkout 页面复盘" } });
-    fireEvent.click(document.querySelector('[data-lf-record-preset-submit="true"]')!);
-    await waitFor(() => expect(onSaveRecord).toHaveBeenCalledTimes(1));
-    const [fields, key] = onSaveRecord.mock.calls[0]!;
-    expect(fields.title).toBe("核对 checkout 页面复盘");
-    expect(fields.scenario).toContain("核对 checkout 页面");
-    expect(fields.steps).toEqual(["打开页面", "核对摘要"]);
-    expect(key).toMatch(/^operator-task:task-real:/);
-
-    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
-    const saved = document.querySelector('[data-lf-record-saved="true"]');
-    expect(saved?.textContent).toContain("已保存为操作档案");
-    expect(saved?.textContent).toContain("核对 checkout 页面复盘");
-    const openSaved = document.querySelector('[data-lf-record-saved-open="true"]') as HTMLButtonElement;
-    expect(openSaved).toBeTruthy();
-    fireEvent.click(openSaved);
-    expect(onOpenRecord).toHaveBeenCalledWith("rec-new");
-    // Saving never adds a task-control surface; the thread stays read-only.
-    for (const selector of READONLY_CONTROL_HOOKS) expect(document.querySelector(selector)).toBeNull();
-    const threadText = document.querySelector("[data-lf-thread]")?.textContent ?? "";
-    expect(threadText).not.toContain("停止 AI");
-    expect(threadText).not.toContain("结束任务");
-  });
-
-  it("keeps the modal open on a save failure with cause and next step, reusing the key on retry", async () => {
-    const selected = task({ id: "task-real", plan: ["核对布局"] });
-    const onSaveRecord = vi.fn(
-      async (_fields: RecordFields, _key: string): Promise<WorkbenchRecordSaveResult> => ({
-        ok: false,
-        error: recordFailure({ code: "records_full", message: "active records are full" })
-      })
-    );
-    renderHome({ tasks: [selected], selected, relatedState: "ok", relatedRecords: [], onSaveRecord });
-    fireEvent.click(document.querySelector("[data-lf-save-record-open]")!);
-    fireEvent.click(document.querySelector('[data-lf-record-preset-submit="true"]')!);
-    await waitFor(() => expect(document.querySelector("[data-lf-save-record-error]")).toBeTruthy());
-    const errorLine = document.querySelector("[data-lf-save-record-error]")!;
-    expect(errorLine.textContent).toContain("活跃档案已满（5,000 条或 64 MiB）。");
-    expect(errorLine.textContent).toContain("下一步：");
-    expect(errorLine.textContent).toContain("先删除旧的/低价值档案");
-    expect(document.querySelector('[role="dialog"]')).toBeTruthy();
-    expect(document.querySelector("[data-lf-record-saved]")).toBeNull();
-
-    fireEvent.click(document.querySelector('[data-lf-record-preset-submit="true"]')!);
-    await waitFor(() => expect(onSaveRecord).toHaveBeenCalledTimes(2));
-    expect(onSaveRecord.mock.calls[0]![1]).toBe(onSaveRecord.mock.calls[1]![1]);
-    expect(String(onSaveRecord.mock.calls[1]![1])).toMatch(/^operator-task:task-real:/);
-  });
-
-  it("uses a different idempotency key for each modal opening and resets the form to the task prefill", async () => {
-    const selected = task({ id: "task-real", plan: ["核对布局"] });
-    let next = 0;
-    const onOpenRecord = vi.fn();
-    const onSaveRecord = vi.fn(async (fields: RecordFields, _key: string): Promise<WorkbenchRecordSaveResult> => ({ ok: true, id: `rec-${++next}`, title: fields.title }));
-    renderHome({ tasks: [selected], selected, relatedState: "ok", relatedRecords: [], onOpenRecord, onSaveRecord });
-    fireEvent.click(document.querySelector("[data-lf-save-record-open]")!);
-    fireEvent.click(document.querySelector('[data-lf-record-preset-submit="true"]')!);
-    await waitFor(() => expect(onSaveRecord).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
-    expect(document.querySelector('[data-lf-record-saved-open="true"]')).toBeTruthy();
-
-    fireEvent.click(document.querySelector("[data-lf-save-record-open]")!);
-    await waitFor(() => expect(document.querySelector("#d-records-preset-title")).toBeTruthy());
-    expect((document.querySelector("#d-records-preset-title") as HTMLInputElement).value).toBe(selected.title);
-    // The second opening starts a fresh form; the first saved line is replaced on the new save.
-    expect(document.querySelector("[data-lf-save-record-error]")).toBeNull();
-    fireEvent.click(document.querySelector('[data-lf-record-preset-submit="true"]')!);
-    await waitFor(() => expect(onSaveRecord).toHaveBeenCalledTimes(2));
-    const firstKey = String(onSaveRecord.mock.calls[0]![1]);
-    const secondKey = String(onSaveRecord.mock.calls[1]![1]);
-    expect(firstKey).toMatch(/^operator-task:task-real:/);
-    expect(secondKey).toMatch(/^operator-task:task-real:/);
-    expect(secondKey).not.toBe(firstKey);
-    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
-    fireEvent.click(document.querySelector('[data-lf-record-saved-open="true"]')!);
-    expect(onOpenRecord).toHaveBeenCalledWith("rec-2");
-  });
-
-  it("resets the saved line and any save error when the selected task changes", async () => {
-    const first = task({ id: "task-a", title: "第一个任务", plan: ["核对布局"] });
-    const second = task({ id: "task-b", title: "第二个任务", plan: ["核对布局"] });
-    const onSaveRecord = vi.fn(async (fields: RecordFields, _key: string): Promise<WorkbenchRecordSaveResult> => ({ ok: true, id: "rec-1", title: fields.title }));
-    const view = (selected: AiTask) => (
-      <DHome
-        machineName="workshop"
-        tasks={[first, second]}
-        selectedTask={selected}
-        selectedView={aiTaskView(selected, { nowMs: NOW })}
-        onSelectTask={vi.fn()}
-        observation={emptyObserveState()}
-        feedLive
-        operatorPaused={false}
-        remote={false}
-        nowMs={NOW}
-        onOpenAccess={vi.fn()}
-        onOpenTools={vi.fn()}
-        relatedRecords={[]}
-        relatedState="ok"
-        onSaveRecord={onSaveRecord}
-      />
-    );
-    const { rerender } = render(view(first));
-    fireEvent.click(document.querySelector("[data-lf-save-record-open]")!);
-    fireEvent.click(document.querySelector('[data-lf-record-preset-submit="true"]')!);
-    await waitFor(() => expect(document.querySelector('[data-lf-record-saved="true"]')).toBeTruthy());
-    rerender(view(second));
-    await waitFor(() => expect(document.querySelector("[data-lf-thread]")?.getAttribute("data-lf-thread-task")).toBe("task-b"));
-    expect(document.querySelector("[data-lf-record-saved]")).toBeNull();
-    expect(document.querySelector("[data-lf-save-record-error]")).toBeNull();
+    for (const selector of MANUAL_RECORD_WRITE_SELECTORS) expect(document.querySelector(selector)).toBeNull();
   });
 });

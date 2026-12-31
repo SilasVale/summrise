@@ -1,5 +1,5 @@
 {
-  "version": "2.2.23",
+  "version": "2.2.24",
   "note": "Literal substrings from the committed page bundle. Reconcile with dist/index.html; the live page check asserts these markers.",
   "markers": {
     "shell": "data-lf-shell\":\"true\"",
@@ -54,10 +54,7 @@
     "related_records": "data-lf-related-records",
     "related_record": "data-lf-related-record",
     "related_remote": "data-lf-related-remote",
-    "save_record": "data-lf-save-record-open",
-    "record_preset": "data-lf-record-preset",
-    "record_saved": "data-lf-record-saved",
-    "record_saved_open": "data-lf-record-saved-open"
+    "related_auto": "data-lf-related-auto"
   },
   "required": {
     "all": [
@@ -110,10 +107,7 @@
       "related_records",
       "related_record",
       "related_remote",
-      "save_record",
-      "record_preset",
-      "record_saved",
-      "record_saved_open"
+      "related_auto"
     ],
     "home": [
       "shell",

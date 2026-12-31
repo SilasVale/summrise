@@ -8,6 +8,9 @@
  * model shapes and one `RecordsToolFailure`, and maps the design's closed error codes to a real
  * cause plus a concrete next step (unknown codes keep the machine's own words).
  *
+ * The page only reads, maintains (delete / restore / purge) and observes records; the AI writes
+ * record content through MCP, so there is no page-side save or update method here.
+ *
  * Wire shapes were taken from the records capability's declarations and implementation:
  * list/search answer `{records:[…], total, usage:{active, active_max, active_bytes,
  * active_max_bytes, deleted, deleted_max, deleted_bytes, deleted_max_bytes, skipped_lines, …}}`;
@@ -18,7 +21,6 @@ import {
   EMPTY_USAGE,
   isLoopLive,
   RECORDS_LIMITS,
-  recordContentWire,
   type ActiveLoop,
   type LastLoop,
   type LoopActionOutcome,
@@ -28,7 +30,6 @@ import {
   type OperationRecord,
   type RecordActor,
   type RecordClient,
-  type RecordFields,
   type RecordSummary,
   type RecordsUsage,
   type Repro,
@@ -48,7 +49,6 @@ export type {
   OperationRecord,
   RecordActor,
   RecordClient,
-  RecordFields,
   RecordSummary,
   RecordsUsage,
   Repro,
@@ -654,27 +654,12 @@ function mutationFrom(parsed: unknown, tool: string): MutationResult {
   return { id, revision: num(pick(inner, ["revision"])) ?? num(pick(holder, ["revision"])) };
 }
 
-/** Record content as `records.update` arguments (repro is always present so `null` clears it). */
-export function updateContentArguments(fields: RecordFields): Record<string, unknown> {
-  return recordContentWire(fields);
-}
-
-/** Record content as `records.save` arguments (an absent repro is omitted, matching its schema). */
-export function saveContentArguments(fields: RecordFields): Record<string, unknown> {
-  const content = recordContentWire(fields);
-  if (content.repro === null) delete content.repro;
-  return content;
-}
-
 // ── the client ───────────────────────────────────────────────────────────────────────────────
 
 export type RecordsApi = {
   list(args?: { limit?: number; deleted?: boolean; tag?: string }): Promise<RecordsPage>;
   search(args: { query?: string; tags?: string[]; deleted?: boolean; limit?: number; taskId?: string }): Promise<RecordsPage>;
   get(id: string): Promise<OperationRecord>;
-  /** `taskId` links the record to a task; an empty or absent value sends no `task_id`. */
-  save(fields: RecordFields, key?: string, taskId?: string): Promise<MutationResult & { saved: boolean }>;
-  update(id: string, revision: number, fields: RecordFields): Promise<MutationResult>;
   remove(id: string, revision: number): Promise<MutationResult>;
   restore(id: string, revision: number): Promise<MutationResult>;
   purge(id: string): Promise<{ id: string }>;
@@ -734,20 +719,6 @@ export function createRecordsApi(grant: Grant, call: RecordsToolInvoker = callTo
         throw new RecordsToolFailure(protocolFailure("records.get", "the machine answered without a record", JSON.stringify(parsed).slice(0, 4000)));
       }
       return record;
-    },
-    async save(fields, key, taskId) {
-      const wire = saveContentArguments(fields);
-      if (key !== undefined && key !== "") wire.key = key;
-      if (taskId !== undefined && taskId !== "") wire.task_id = taskId;
-      const parsed = await toolText(grant, call, "records.save", wire);
-      const holder = isObject(parsed) ? parsed : {};
-      const result = mutationFrom(parsed, "records.save");
-      return { ...result, saved: holder.saved !== false };
-    },
-    async update(id, revision, fields) {
-      const wire: Record<string, unknown> = { id, revision, ...updateContentArguments(fields) };
-      const parsed = await toolText(grant, call, "records.update", wire);
-      return mutationFrom(parsed, "records.update");
     },
     async remove(id, revision) {
       const parsed = await toolText(grant, call, "records.delete", { id, revision });

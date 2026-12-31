@@ -184,7 +184,7 @@ impl Task {
             "idle_timeout_ms": self.idle_timeout_ms,
             "idle_expires_at_ms": self.idle_expires_at_ms(),
             "next": {
-                "hint": "Calls you make now run under this task; no task_id is needed per call. Call task.end when done; task.list or task.status recovers a task after reconnect.",
+                "hint": "Calls you make now run under this task; no task_id is needed per call. Read any related_records with records.get before starting; when done, automatically save any repeatable procedure with records.save or task.end's record, then call task.end. task.list or task.status recovers a task after reconnect.",
                 "end": {
                     "tool": "task.end",
                     "arguments": {

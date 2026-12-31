@@ -18,8 +18,8 @@ use crate::task::{
     TASK_TITLE_MAX_CHARS,
 };
 
-/// The manual entry, rendered into the guide beside the tool list.
-pub const GUIDE: &str = "The task capability is the AI client's unit of work. task.begin {title, plan?, key?} opens one with a one-line title (1..=200 characters), an optional ordered plan of 1..=12 steps (each a {title} object of 1..=80 characters; bare strings are accepted on input) and an optional idempotency key scoped to this holder: repeating begin with the same key and the same title/plan returns the same task (even after task.update changed it, and without re-binding a finished task). A begun task becomes this connection's current task, so following calls may omit the task id; task.begin takes no _meta.summrise.task. The begin badge may carry `related_records` (at most 3 summaries {id, title, tags, use_count, last_loop_state, updated_at_ms} of operation records that lexically match the task title and plan; omitted when none match). task.update {task_id, title?, plan?} changes a running task you hold (at least one field; plan: [] clears the plan); task.end {task_id, outcome, reason?, record?} closes it as completed or aborted and answers the receipt; when the task has a repeatable procedure, pass `record` (the records.save content fields: title, scenario, steps, verification?, notes?, tags?, repro?) so it is validated first, saved under the reserved key task-end:<task_id> and linked to this task, then the task ends. An invalid record answers record_invalid and leaves the task running; a storage refusal (records_full, records_unwritable) never blocks ending and the receipt's `record` carries {saved:false, error:{code, message, next}}. The receipt adds `record` when a record was passed, `records: {for_task}` (active records linked to this task) and `record_hint` when a non-trivial task (a plan, or >= 3 calls/sessions, or duration >= 30 s) ends with no record. task.status {task_id} reads state, plan, current step, sessions and counters; task.list {limit?} lists your own tasks newest first. On the AI doors (`/mcp`, `/mcp/all`) any non-ambient call with no running task is refused `task_required` before any side effect: call task.begin first; those doors create no ad-hoc auto task. Ambient session-free reads need no task but still need the client identity headers, and every tools/call on an AI door must send X-Summrise-Client-Id and X-Summrise-Client-Name (missing identity is `client_identity_required`). Only the effective holder may act on a task (a paused task refuses AI changes with task_paused; a handed-over task refuses its former owner with task_handed_over); ended tasks stay readable by their holder while retained, then answer task_unknown.";
+/// The capability guide, rendered beside the tool list.
+pub const GUIDE: &str = "The task capability is the AI client's unit of work. task.begin {title, plan?, key?} opens one with a one-line title (1..=200 characters), an optional ordered plan of 1..=12 steps (each a {title} object of 1..=80 characters; bare strings are accepted on input) and an optional idempotency key scoped to this holder: repeating begin with the same key and the same title/plan returns the same task (even after task.update changed it, and without re-binding a finished task). A begun task becomes this connection's current task, so following calls may omit the task id; task.begin takes no _meta.summrise.task. The begin badge may carry `related_records` (at most 3 summaries {id, title, tags, use_count, last_loop_state, updated_at_ms} of operation records that lexically match the task title and plan; omitted when none match); read them with records.get before starting. When the task finishes a non-trivial or repeatable procedure, automatically save an operation record before task.end with records.save or task.end's `record`, without asking the operator. task.update {task_id, title?, plan?} changes a running task you hold (at least one field; plan: [] clears the plan); task.end {task_id, outcome, reason?, record?} closes it as completed or aborted and answers the receipt; pass `record` (the records.save content fields: title, scenario, steps, verification?, notes?, tags?, repro?) to save the procedure in one call: it is validated first, saved under the reserved key task-end:<task_id> and linked to this task, then the task ends. An invalid record answers record_invalid and leaves the task running; a storage refusal (records_full, records_unwritable) never blocks ending and the receipt's `record` carries {saved:false, error:{code, message, next}}. The receipt adds `record` when a record was passed, `records: {for_task}` (active records linked to this task) and `record_hint` when a non-trivial task (a plan, or >= 3 calls/sessions, or duration >= 30 s) ends with no record. task.status {task_id} reads state, plan, current step, sessions and counters; task.list {limit?} lists your own tasks newest first. On the AI doors (`/mcp`, `/mcp/all`) any non-ambient call with no running task is refused `task_required` before any side effect: call task.begin first; those doors create no ad-hoc auto task. Ambient session-free reads need no task but still need the client identity headers, and every tools/call on an AI door must send X-Summrise-Client-Id and X-Summrise-Client-Name (missing identity is `client_identity_required`). Only the effective holder may act on a task (a paused task refuses AI changes with task_paused; a handed-over task refuses its former owner with task_handed_over); ended tasks stay readable by their holder while retained, then answer task_unknown.";
 
 /// This capability's declaration: the one place its tools and their schemas are written down.
 pub const CAPABILITY: Capability = Capability {
@@ -41,7 +41,7 @@ pub const CAPABILITY: Capability = Capability {
         ToolDef {
             name: "task.end",
             destructive: false,
-            description: "Use when the work is done or abandoned: end the task with the required outcome completed or aborted.\n\nAn optional reason (1..=200 characters). If the task has a repeatable process, include `record` (the records.save content fields: title, scenario, steps, verification?, notes?, tags?, repro?) to save it before ending; otherwise omit it. An invalid record answers record_invalid and the task is not ended; a storage refusal does not block ending and the receipt says saved:false with the error. Keeps its terminal sessions and runs, and refuses later calls with task_ended. Answers the receipt {task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms, reason?, record?, records:{for_task}, record_hint?}.",
+            description: "Use when the work is done or abandoned: end the task with the required outcome completed or aborted.\n\nAn optional reason (1..=200 characters). When the task finished a non-trivial or repeatable procedure, automatically include `record` (the records.save content fields: title, scenario, steps, verification?, notes?, tags?, repro?) to save it before ending, or call records.save first; do not ask the operator. Otherwise omit it. An invalid record answers record_invalid and the task is not ended; a storage refusal does not block ending and the receipt says saved:false with the error. Keeps its terminal sessions and runs, and refuses later calls with task_ended. Answers the receipt {task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms, reason?, record?, records:{for_task}, record_hint?}.",
             schema: Some(end_schema),
         },
         ToolDef {
@@ -333,8 +333,38 @@ mod tests {
             "task_required",
             "client_identity_required",
             "task_unknown",
+            "related_records",
+            "automatically save",
+            "without asking the operator",
         ] {
             assert!(GUIDE.contains(fact), "the guide names {fact:?}: {GUIDE}");
+        }
+    }
+
+    #[test]
+    fn the_guide_and_end_description_instruct_automatic_saving_before_ending() {
+        let end = CAPABILITY
+            .tools
+            .iter()
+            .find(|tool| tool.name == "task.end")
+            .expect("task.end is declared");
+        for (label, text) in [
+            ("task guide", GUIDE),
+            ("task.end description", end.description),
+        ] {
+            assert!(
+                text.contains("automatically"),
+                "{label} says the save is automatic: {text}"
+            );
+            assert!(
+                text.contains("records.save"),
+                "{label} names records.save: {text}"
+            );
+            assert!(
+                text.contains("without asking the operator")
+                    || text.contains("do not ask the operator"),
+                "{label} says not to ask the operator: {text}"
+            );
         }
     }
 

@@ -110,7 +110,6 @@ function reply(status: number, body: unknown, statusText = ""): Response {
 type FakeRecords = {
   store: Record<string, unknown>[];
   calls: { name: string; args: Record<string, unknown> }[];
-  seq: number;
 };
 
 function recordsPageWire(records: Record<string, unknown>[]) {
@@ -151,40 +150,13 @@ function localMcpReply(
   if (name === "system.process_list") text = "[]";
   if (name === "memory.list") text = JSON.stringify({ ok: true, results: [] });
   if (name === "plugins.list") text = "[]";
-  if (name === "records.list" || name === "records.search" || name === "records.save") {
+  if (name === "records.list" || name === "records.search") {
     records.calls.push({ name, args });
-    if (name === "records.save") {
-      const id = `rec-local-${++records.seq}`;
-      const record = {
-        id,
-        revision: 1,
-        title: String(args.title ?? ""),
-        scenario: String(args.scenario ?? ""),
-        steps: Array.isArray(args.steps) ? args.steps : [],
-        verification: String(args.verification ?? ""),
-        notes: String(args.notes ?? ""),
-        tags: Array.isArray(args.tags) ? args.tags : [],
-        task_id: typeof args.task_id === "string" && args.task_id !== "" ? args.task_id : null,
-        use_count: 0,
-        last_used_at_ms: null,
-        updated_at_ms: Date.now(),
-        machine_id: "dev-this-0001",
-        deleted: false,
-        redacted: false,
-        source: "operator",
-        author: { kind: "operator", name: "operator" },
-        has_repro: false,
-        last_loop_state: null
-      };
-      records.store.push(record);
-      text = JSON.stringify({ saved: true, id, revision: 1, redacted: false, task_id: record.task_id });
-    } else {
-      const taskId = typeof args.task_id === "string" && args.task_id !== "" ? args.task_id : null;
-      const rows = records.store.filter(
-        (record) => record.deleted !== true && (taskId === null || record.task_id === taskId)
-      );
-      text = JSON.stringify(recordsPageWire(rows));
-    }
+    const taskId = typeof args.task_id === "string" && args.task_id !== "" ? args.task_id : null;
+    const rows = records.store.filter(
+      (record) => record.deleted !== true && (taskId === null || record.task_id === taskId)
+    );
+    text = JSON.stringify(recordsPageWire(rows));
   }
   if (name === "records.get") {
     records.calls.push({ name, args });
@@ -207,7 +179,7 @@ function makeServer(initial: Mode = "local", initialRole: "admin" | "member" = "
   let fleetMode: "healthy" | "error" = "healthy";
   let clientsConnected = false;
   let statusHold: Promise<void> | null = null;
-  const records: FakeRecords = { store: [], calls: [], seq: 0 };
+  const records: FakeRecords = { store: [], calls: [] };
   let tasksFixture: Record<string, unknown>[] = [];
   const urls: string[] = [];
   const bodies: { url: string; body: unknown }[] = [];
@@ -737,6 +709,18 @@ describe("the one-task workbench shell", () => {
     expect(
       document.querySelector('[data-lf-recent-task="task-local-1"] [data-lf-task-record-count]')?.getAttribute("data-lf-task-record-count")
     ).toBe("1");
+    // Records are AI-written: the workbench shows linked chips/count but no manual save surface.
+    expect(server.recordsCalls().some((call) => call.name === "records.save" || call.name === "records.update")).toBe(false);
+    for (const selector of [
+      "[data-lf-save-record-open]",
+      "[data-lf-record-preset]",
+      "[data-lf-record-saved]",
+      "[data-lf-records-new]",
+      "[data-lf-records-edit]",
+      "[data-lf-records-form]"
+    ]) {
+      expect(document.querySelector(selector)).toBeNull();
+    }
     fireEvent.click(document.querySelector('[data-lf-related-record="rec-local-seed"]')!);
     await waitFor(() => expect(window.location.hash).toBe("#records/rec-local-seed"));
     expect(document.title).toContain("操作档案");

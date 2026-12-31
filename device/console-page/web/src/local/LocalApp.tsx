@@ -957,7 +957,8 @@ export function LocalApp({
   // ── AI task + observation wiring ───────────────────────────────────────────────────────────
   const taskForPage = selected.remote ? remoteTask : selectedTask;
   // Local-only workbench records linkage: one list seed + the selected task's search, refreshed on
-  // save/Retry; a remote selection passes a null grant and the hook calls nothing.
+  // Retry; a remote selection passes a null grant and the hook calls nothing. Records are written
+  // only by the AI through MCP, so the workbench has no save path.
   const workbenchRecords = useWorkbenchRecords({
     grant: workbenchGrant,
     remote: selected.remote,
@@ -2213,7 +2214,6 @@ export function LocalApp({
       onRetryRelated={workbenchRecords.retry}
       recordCounts={workbenchRecords.counts}
       onOpenRecord={(id) => go({ kind: "records", id })}
-      onSaveRecord={workbenchRecords.save}
     />
   );
   const homeStat = homeStatus({

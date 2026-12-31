@@ -65,9 +65,12 @@ export const PAGE_TXN_IDLE_MS = 15 * 60_000;
  * their session with `id` and inherit its working transaction (B2), while `txn.*` is the protocol's
  * control plane. A tool that names no session but is not listed here (the page does not call
  * `browser.cast`, `forward.*` or `memory.export`) would be passed through untouched; adding a
- * call site means adding it here and to the registry-comparison test. The memory writers, all
- * eight records tools and the two loop controls are listed because the records page, its
- * recycle bin and the workbench's record save call them directly.
+ * call site means adding it here and to the registry-comparison test. The memory writers, the six
+ * records tools the page calls directly (list, search, get, delete, restore, manage) and the two
+ * loop controls are listed because the records page, its recycle bin, its running-loop card and
+ * the workbench's JSON-RPC reads call them. `records.save` and `records.update` are AI-only (the
+ * AI saves and updates operation records through MCP; the page never writes record content), so
+ * they are deliberately absent.
  */
 export const PAGE_REQUIRED_NO_SESSION_TOOLS = [
   "browser.close",
@@ -100,9 +103,7 @@ export const PAGE_REQUIRED_NO_SESSION_TOOLS = [
   "records.list",
   "records.manage",
   "records.restore",
-  "records.save",
   "records.search",
-  "records.update",
   "runs.exec",
   "screen.capture",
   "system.net_test",

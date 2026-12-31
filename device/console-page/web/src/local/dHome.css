@@ -2126,42 +2126,6 @@
   color: #5f6066;
   overflow-wrap: anywhere;
 }
-.dh-related-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  min-width: 0;
-}
 .dh-related .d-records-related {
   min-width: 0;
-}
-.dh-record-saved {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 8px;
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.55;
-  color: #166c45;
-  overflow-wrap: anywhere;
-  min-width: 0;
-}
-.dh-record-saved .dh-link {
-  color: #121318;
-}
-.dh-save-error {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-@media (max-width: 560px) {
-  .dh-related-actions {
-    align-items: flex-start;
-  }
-  .dh-related-actions .dh-btn {
-    max-width: 100%;
-  }
 }
