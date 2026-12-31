@@ -7,17 +7,17 @@ long forms are [`CONNECT-MCP.md`](CONNECT-MCP.md) (client contract, Task API, to
 [`MASTER-DESIGN.md`](MASTER-DESIGN.md); the product statement is [`PRODUCT.md`](PRODUCT.md);
 commands and release truth are in [`OPERATIONS.md`](OPERATIONS.md) and [`RELEASE.md`](RELEASE.md).
 
-> **Current: v2.2.23 (2026-12-31).** Workbench operation-record linkage (related-record chips and
-> save-as-record linked to the task through `records.save`'s optional operator-only `task_id`),
-> page work-transaction coverage (24 → 37) and tool-count copy truth, and release-cleanup
-> `--task-name` with a stale `LeadCleanup*` sweep. The AI surface stays 49 core + 19 full = 68
-> advertised + 8 operator-only/internal (76 registry); page markers are 56 keys / 53 required
-> (the 2.2.22 rollback table is 48/45), with no new AI tool and no protocol, mesh-topology,
-> group-state or token-format change. Hub and both devices (9VH, 84T) are on 2.2.23, group
-> `Local` 3/3, rollback target `2.2.22`. E2a signing is **internal trust only** (E2b public trust
-> is OWNER/open; SmartScreen may still warn). Acceptance remains the signed 2026-12-20
-> **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN then; the 2.2.23 rerun is evidence, not a
-> new sign-off).
+> **Current: v2.2.24 (2026-12-31).** Operation records are AI-only: the local page has no
+> create/edit/save control, the AI writes through `records.save` or `task.end({record})`, and the
+> MCP contract asks for the save automatically before `task.end`; the workbench keeps
+> related-record chips and a quiet auto-save note. Page work-transaction coverage is 35 tools
+> (37 → 35), and page markers are 53 keys / 50 required (the 2.2.23 rollback table is 56/53), with
+> no new AI tool and no protocol, mesh-topology, group-state or token-format change. The AI
+> surface stays 49 core + 19 full = 68 advertised + 8 operator-only/internal (76 registry). Hub
+> and both devices (9VH, 84T) are on 2.2.24, group `Local` 3/3, rollback target `2.2.23`. E2a
+> signing is **internal trust only** (E2b public trust is OWNER/open; SmartScreen may still
+> warn). Acceptance remains the signed 2026-12-20 **accepted canary, PARTIAL / WAIVED** (`R-3`
+> NOT RUN then; the 2.2.24 rerun is evidence, not a new sign-off).
 
 ## 1. Install
 
@@ -29,13 +29,13 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 ```
 
 Install the version the release pointer reports; release truth is [`RELEASE.md`](RELEASE.md). The
-published release is the **v2.2.23** canary (workbench operation-record linkage, page transaction
-coverage and cleanup self-unregister; rollback target 2.2.22). The old 2.1.0 draft/tag is
+published release is the **v2.2.24** canary (operation records are AI-only; rollback target
+2.2.23). The old 2.1.0 draft/tag is
 obsolete and must never be installed or published.
 
 The device's own page is loopback only and has no login — if you can read it, you are on the box.
 The authoritative port is the value in `<data>\device.port` (`%ProgramData%\Summrise\device.port`
-for the helper copy). The 2.2.23 devices listen on `127.0.0.1:18080`; the hub node uses `7737`;
+for the helper copy). The 2.2.24 devices listen on `127.0.0.1:18080`; the hub node uses `7737`;
 the compiled fallback is 7737. The service is up when `curl http://127.0.0.1:<port>/api/health`
 answers. From another machine the page is not reachable; a joined group extends the same page to
 the group's machines over the operator's private network (LAN, VPN, Tailscale, ZeroTier), with
@@ -126,21 +126,23 @@ first-visit language follows the browser (`zh` → 中文, else English; a manua
 persists), and Tasks offers `清除发布测试任务 (N)` / `Clear release test tasks (N)` when ended
 release/acceptance test records exist.
 
-**Saving a task as an operation record (workbench linkage, since 2.2.23).** A recent task row
-shows `档案 N` / `N record(s)` when records are known for that task. With a local task selected,
-the thread shows its related records as chips (one `records.list({limit:50})` seed plus one
-`records.search({task_id, limit:50})` per selection; no polling or records SSE — a read error is
-an inline failure with Retry). Clicking a chip opens `#records/<id>`. **保存为操作档案** (or
-**再存一条** when records already exist) opens a prefilled modal — title from the task, a
-localized scenario template, steps from the plan — and saving links the record to the task, shows
-`已保存为操作档案` / `Saved as operation record` with a **查看档案** / **View record** link, and
-refreshes the chips. The task thread stays read-only: no pause, approval, end, cancel or retry
-control is added, and saving does not change task state. A remote machine shows a static note
-that records live only on the machine that ran the task; the page fetches no records or loops for
-it and offers no save. **Freshness limit:** after a records-page delete/purge the cached
-chip/count on the workbench remains until a selection change, a save, Retry or reload.
+**Operation records are saved by the AI (since 2.2.24).** A recent task row shows `档案 N` /
+`N record(s)` when records are known for that task. With a local task selected, the thread shows
+its related records as chips (one `records.list({limit:50})` seed plus one
+`records.search({task_id, limit:50})` per selection or Retry; no polling or records SSE — a read
+error is an inline failure with Retry). Clicking a chip opens `#records/<id>`. When no record is
+linked yet, the thread shows a quiet note: `操作档案由 AI 通过 MCP 自动保存；保存后，相关档案会显示在这里。`
+/ `Operation records are saved automatically by the AI through MCP; related records appear here once the AI saves them.`
+The thread has no **保存为操作档案** / **再存一条**, no new/edit control and no page save path: the
+AI writes records through MCP (`records.save` or `task.end({record})`), and the MCP instructions,
+guides and tool descriptions tell it to do so automatically before `task.end` without asking the
+operator. The task thread stays read-only: no pause, approval, end, cancel or retry control. A
+remote machine shows a static note that records live only on the machine that ran the task; the
+page fetches no records or loops for it. **Freshness limit:** after a records-page delete/purge
+the cached chip/count on the workbench remains until a selection change, Retry or reload (there
+is no save step to refresh it, and the page never polls).
 
-**本机工具 → 文件 (Files paging, since 2.2.21; carried on 2.2.23).** The Files tab pages a large
+**本机工具 → 文件 (Files paging, since 2.2.21; carried on 2.2.24).** The Files tab pages a large
 folder through `files.list` `offset` up to a **5000-entry display bound**, and keeps the folder
 total in the summary (`N entries: F
 folders, M files`). Over 5000 entries it shows the real count and points to the terminal or a
@@ -148,14 +150,19 @@ subfolder instead of truncating or calling the folder unreadable. A typed device
 machine could not read the folder; only a transport failure says to check that the machine is
 online. The device itself can page any folder.
 
-**操作档案.** The third rail destination is this machine's operation-record dashboard
-(`#records`, `#records/<record-id>`): search, last-loop status and tag filters, a record's steps,
-verification, notes, tags, optional repro actions and provenance, loop history, and create/edit
-with conflict reload. Delete moves a record to the recycle bin (restore or permanently delete
-from there). A running repro loop shows a progress card with **停止**; the page never starts a
-loop, adds no review/approval control and sends no records request when a remote machine is
-selected (records stay on each machine). The task thread can save a linked record and open its
-chip; the records page remains the full dashboard.
+**操作档案.** The third rail destination is this machine's read-only/cleanup operation-record
+dashboard (`#records`, `#records/<record-id>`): search, last-loop status and tag filters, a
+record's steps, verification, notes, tags, optional repro actions and provenance, loop history,
+and copy Markdown. A top note and the empty state say the AI saves records automatically through
+MCP and the page is for viewing and maintaining them. There is no create/edit form and no save
+path. Delete moves a record to the recycle bin (restore or permanently delete from there); a
+running repro loop shows a progress card with **停止**. The page never starts a loop, adds no
+review/approval control and sends no records request when a remote machine is selected (records
+stay on each machine). The task thread shows the task's related-record chips and opens each
+chip's record; the records page remains the full dashboard. Designed page renders (English
+locale, synthetic data, not real-device captures): [Records](assets/operation-records-page.png)
+and [Workbench](assets/operation-records-workbench.png), embedded in
+[MASTER-DESIGN.md §3.13](MASTER-DESIGN.md#313-operation-records-and-repro-loops).
 
 Break-glass stop/resume is outside the page: the desktop tray/menu **Stop AI Work** / **Resume AI
 Work** and `scripts/operator-stop` (§4 and [`OPERATIONS.md`](OPERATIONS.md)). The page declares
@@ -243,12 +250,16 @@ facts and the approval/emergency-stop reference. The full client contract is
    tray/menu **Stop AI Work**. Schemas, caps and errors are in
    [`CONNECT-MCP.md`](CONNECT-MCP.md#operation-records) and
    [`CONNECT-MCP.md`](CONNECT-MCP.md#repro-loops).
-   `records.save` also accepts an optional `task_id` (1–128) **only from an operator page holder**
-   (the workbench save-as-record path): it links an existing task, fills `run_ids`/`client` from
-   it and keeps `author` as operator; an AI caller supplying `task_id` is refused `operator_only`,
-   an unknown task is `record_invalid` (field `task_id`), and `task.end` with `task_id` is
-   rejected. The workbench is not required for the flywheel: AI saves, `task.begin`
-   `related_records`, `task.end({record})` and `loops.*` work without it.
+   **Records are AI-only.** The MCP contract tells the AI to save a non-trivial or repeatable
+   procedure automatically before `task.end` (initialize SOP, `task.begin` `next.hint`, the
+   `records`/`task` guides and the `records.save`/`task.end` descriptions), without asking the
+   operator. `records.save` takes no `task_id` input: it auto-links the running task and the
+   device fills `task_id`/`run_ids`/`client`; an explicit `task_id` argument is rejected as an
+   unknown argument. `task.end({record})` rejects `record.task_id` and saves under the reserved
+   `task-end:<task_id>` key. The local page has no create/edit form and no save path; it only
+   views the records and maintains them (delete to the recycle bin, restore, permanent delete via
+   the operator-only `records.manage`). The workbench is not required for the flywheel: AI saves,
+   `task.begin` `related_records`, `task.end({record})` and `loops.*` work without it.
 
 ## 5. Make the first call
 
@@ -405,7 +416,7 @@ trailing newline.
 | `AI 已断开` in the topbar | The stateful AI session disconnected; in-flight calls and pending approvals cancelled without side effects; the task stays resumable for the same holder. Reconnect the client or use `task.list` / `_meta.summrise.task`. `/mcp/all` is stateless between calls and does not report between-call disconnects. |
 | The machine says **offline** right after joining | Presence is this machine's mesh observation, not a global view: a peer may be offline here while online elsewhere, and a machine that just (re)joined can take a refresh cycle to be observed. A machine in a partition keeps its last merged state and shows out of sync. |
 | Files says the folder has more than 5000 entries | That is the page's display bound, not a device limit. Use the terminal to browse the folder or open a subfolder; `files.list` can page any folder. |
-| `http://<machine>:<port>` does not open | The device binds `127.0.0.1` only. Open this machine's local page; it is only for someone on the box. Read the port from `<data>\device.port` (18080 on the 2.2.23 devices, 7737 on the hub); the compiled fallback is 7737. If the tray also points at the wrong port, check that `%ProgramData%\SummriseHelper\device.port` exists and is readable by the user. |
+| `http://<machine>:<port>` does not open | The device binds `127.0.0.1` only. Open this machine's local page; it is only for someone on the box. Read the port from `<data>\device.port` (18080 on the 2.2.24 devices, 7737 on the hub); the compiled fallback is 7737. If the tray also points at the wrong port, check that `%ProgramData%\SummriseHelper\device.port` exists and is readable by the user. |
 | No tray icon after an upgrade | The installer stops a stale shell process from an older release, replaces `desktop\`, and refreshes the Run value and shortcuts. In a signed-in session where the tray is still missing, run `summrise-launch.exe --start-shell --install <install>` or start `<install>\desktop\SummriseDesktop.exe` there. |
 | `PLUGIN_TIMEOUT` from a plugin tool | The plugin did not answer inside 120 s. The call may still be running; read the plugin's log in **设置 → 高级 → 已安装插件 → 日志**, then retry. |
 | Plugins says the machine needs a newer Summrise | The device build has no plugin host. The endpoint and the built-ins still work; update the device to add plugins. |

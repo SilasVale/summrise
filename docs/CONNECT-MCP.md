@@ -1,22 +1,20 @@
 # Connecting an AI client
 
-> **Current: v2.2.23 (2026-12-31, workbench operation-record linkage, page transaction coverage
-> and cleanup self-unregister).** The AI doors and the client contract below keep their shape:
-> `POST /mcp` (install token) and `POST /mcp/all` (fleet token, explicit non-empty machine list,
-> one direct hop to the target) require the identity headers and a running task for non-ambient
-> work. 2.2.23 adds workbench operation-record linkage (related-record chips and a
-> save-as-record modal linked to the task through `records.save`'s optional operator-only
-> `task_id`), page work-transaction coverage (`PAGE_REQUIRED_NO_SESSION_TOOLS` 24 → 37) and
-> tool-count copy truth; `summrise-ops release-cleanup` is a separate change (`--task-name` plus
-> a stale `LeadCleanup*` sweep, not an MCP tool). The AI surface is 49 core + 19 full = 68
-> advertised + 8 operator-only/internal (76 registry) — unchanged, no new AI tool. Page markers
-> are 56 keys / 53 required (table version 2.2.23; the 2.2.22 rollback table is 48/45). No
-> protocol, mesh-topology, group-state or token-format change. Hub (vm2, `role: node`) and
-> 9VH/84T run 2.2.23, rollback target 2.2.22; E2a signing is **internal trust only** (E2b public
-> trust is OWNER/open). Acceptance remains the signed 2026-12-20 **accepted canary, PARTIAL /
-> WAIVED** (`R-3` NOT RUN then; the 2.2.23 rerun is evidence, not a new sign-off). See
-> [RELEASE.md](RELEASE.md), [MASTER-DESIGN.md](MASTER-DESIGN.md) and
-> `/home/zss/lf-evidence/2.2.23-release/EVIDENCE.md`.
+> **Current: v2.2.24 (2026-12-31, operation records are AI-only).** The AI doors and the client
+> contract below keep their shape: `POST /mcp` (install token) and `POST /mcp/all` (fleet token,
+> explicit non-empty machine list, one direct hop to the target) require the identity headers and
+> a running task for non-ambient work. 2.2.24 makes operation records AI-only: the local page has
+> no create/edit/save control, the AI writes through `records.save` (auto-links the running task;
+> no `task_id` input) or `task.end({record})`, and the contract asks for that save automatically
+> before `task.end`; the workbench keeps related-record chips and a quiet auto-save note. The
+> page work-transaction list is 35 tools (37 → 35) and page markers are 53 keys / 50 required (the
+> 2.2.23 rollback table is 56/53). The AI surface is 49 core + 19 full = 68 advertised + 8
+> operator-only/internal (76 registry) — unchanged, no new AI tool. No protocol, mesh-topology,
+> group-state or token-format change. Hub (vm2, `role: node`) and 9VH/84T run 2.2.24, rollback
+> target 2.2.23; E2a signing is **internal trust only** (E2b public trust is OWNER/open).
+> Acceptance remains the signed 2026-12-20 **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN
+> then; the 2.2.24 rerun is evidence, not a new sign-off). See [RELEASE.md](RELEASE.md),
+> [MASTER-DESIGN.md](MASTER-DESIGN.md) and `/home/zss/lf-evidence/2.2.24-release/EVIDENCE.md`.
 
 The current local page declares `approval_ui=0` and renders no pause, approval, takeover,
 handback, end, cancel or retry control; approval and stop/resume are operator actions on the
@@ -27,7 +25,7 @@ machine with an AI-client token. The page and the AI share one language: **Task 
 Call / Client / Holder**. `txn` is never shown to the AI or the page.
 
 This is the client contract for the two AI doors, shipped in the operator-directed `v2.2.1`
-canary and carried through 2.2.23. The design rationale is
+canary and carried through 2.2.24. The design rationale is
 [MASTER-DESIGN.md](MASTER-DESIGN.md); release facts and the acceptance boundary are
 [RELEASE.md](RELEASE.md); build/operations commands are [OPERATIONS.md](OPERATIONS.md); the
 quickstart is [QUICKSTART.md](QUICKSTART.md); the wire shapes are
@@ -63,7 +61,7 @@ Content-Type: application/json
 Accept: application/json, text/event-stream
 ```
 
-- **Port and token.** `<port>` is the value in `<data>\device.port` (e.g. `18080` on the 2.2.23
+- **Port and token.** `<port>` is the value in `<data>\device.port` (e.g. `18080` on the 2.2.24
   devices, `7737` on the hub; compiled fallback `7737`). `<data>/token` (on a Windows install
   `<install>\data\token`; earlier releases used
   `C:\ProgramData\Summrise\token`) is the install token: 64 hex characters, protected to the service account and administrators,
@@ -81,10 +79,13 @@ Accept: application/json, text/event-stream
   `client_identity_required` before side effects; `initialize` / `tools/list` work without them.
   `initialize.clientInfo` remains display attribution for connections without headers and never
   proof. All of it is display attribution, never identity proof and never a policy key.
-- **Short instructions.** `initialize.instructions` carries the task/identity/no-approval SOP
-  (DSH injects it into the model's system prompt; other clients see the same rules in tool
-  descriptions and executable errors). Reconnect with `task.list` / `task.status` to recover a
-  running task.
+- **Short instructions.** `initialize.instructions` carries the task / automatic-operation-record /
+  identity / no-approval SOP (DSH injects it into the model's system prompt; other clients see the
+  same rules in tool descriptions and executable errors): when a task finishes a non-trivial or
+  repeatable procedure, automatically save an operation record before `task.end` with
+  `records.save` or `task.end`'s `record`, without asking the operator, and read any
+  `related_records` from `task.begin` with `records.get` first. Reconnect with `task.list` /
+  `task.status` to recover a running task.
 - **`tools/list` is the advertised AI profile.** The core profile (49 tools) is advertised by
   default; a credential assigned the **full** profile (the per-credential profile switch; the
   one-button **连接 AI** path uses the core default) also sees 19 management
@@ -111,7 +112,7 @@ stay exempt.
 |---|---|---|
 | Identity headers | `X-Summrise-Client-Id` required on every `tools/call`; `X-Summrise-Client-Name` required; `X-Summrise-Client-Version` optional. The gateway stamps the accepted hint; the target reads only the stamped value. | `client_identity_required`, with the missing header named and the next step in `structuredContent.next`; no side effect, no task |
 | Task | Any non-ambient call must belong to a running task owned by this holder (current or explicit `_meta.summrise.task`). `task.begin` starts one; `task.list` / `task.status` recover one after reconnect. | `task_required` before side effects, with `next: task.begin({title:"..."})`; no ad-hoc auto task is created |
-| Operation records and repro loops | `records.*` and `loops.*` are non-ambient: they need a running task on the AI doors, and the task gate applies before any record or loop state changes. `records.manage` is operator-only and not part of any AI profile; the AI doors refuse it `-32602` before dispatch. | `task_required` / `-32602` (internal tool) |
+| Operation records and repro loops | `records.*` and `loops.*` are non-ambient: they need a running task on the AI doors, and the task gate applies before any record or loop state changes. Operation records are AI-only: the AI writes them through `records.save` or `task.end({record})`; the local page only reads and maintains them. `records.manage` is operator-only and not part of any AI profile; the AI doors refuse it `-32602` before dispatch. | `task_required` / `-32602` (internal tool) |
 | Ambient reads | Session-free read-only tools (`state.get`, `host.facts`, `runs.list/get/status`, `plugins.list/inspect`, `task.list/status`, `terminal.list`, `browser.list`, `monitor.list/status`, `forward.list`, `system.process_list`, `journal.get/read/day`) need no task, but still need identity. `records.get/search/list` and `loops.status/list` are read-only for approval-policy purposes but are **not** ambient: on the AI doors they still need a running task. | identity refusal only |
 | Title / plan | `task.begin.title` is required and valid (1..=200 single line, no control characters); `plan` is optional (≤12 steps; invisible when absent). | `-32602` with `task_title_invalid`; no task |
 | End | `task.end` requires `outcome: "completed"|"aborted"`; `reason` is optional. | `-32602` / task state refusal; no state change |
@@ -132,8 +133,11 @@ other refusals prefix theirs with `<tool>: <code>: ` and also carry `structuredC
 - `task_ended`: `... the task is <completed|aborted>; begin a new task with \`task.begin\`` (a call that raced an end while waiting says `the task ended (<state>) while the approval waited`).
 
 `task.begin` answers a **work badge**: `{task_id, title, state, started_at_ms, plan, origin,
-client?, idle_timeout_ms, idle_expires_at_ms, next, related_records?}`. `next` says how to continue
-under the task and how to end it; no per-call `task_id` is needed while it is the current task.
+client?, idle_timeout_ms, idle_expires_at_ms, next, related_records?}`. `next` is
+`{hint, end}`: the hint says how to continue under the task, to read `related_records` with
+`records.get` first, to automatically save any repeatable procedure with `records.save` or
+`task.end`'s `record` before ending, and how to end it; no per-call `task_id` is needed while it
+is the current task.
 `related_records` is an optional array of at most 3 summaries `{id, title, tags, use_count,
 last_loop_state, updated_at_ms}` of this machine's operation records that lexically match the task
 title and plan steps (scenario/steps/tags too; relevance, then a successful recent repro, then
@@ -147,9 +151,9 @@ old-client compatibility goal.
 
 | Tool | Arguments | Answer / behavior |
 |---|---|---|
-| `task.begin` | `title` (required, one line 1..=200), `plan?` (≤12 steps, each `{title}` 1..=80; bare strings accepted, objects always returned), `key?` (idempotency key scoped to the holder), `idle_timeout_ms?` (5 min..2 h, default 30 min); on `/mcp/all` also `device?` | Work badge `{task_id, title, state:"running", started_at_ms, plan, origin, client?, idle_timeout_ms, idle_expires_at_ms, next, related_records?}`. The task lands on the target machine; holder = calling AI client (token + caller). Repeating `begin` with the same `key` and same title/plan returns the same task. Becomes the connection's/holder's current task. An invalid/missing title is `-32602` `task_title_invalid`. `related_records` suggests up to 3 locally matched operation records (see "Operation records"); it is omitted when none match. |
+| `task.begin` | `title` (required, one line 1..=200), `plan?` (≤12 steps, each `{title}` 1..=80; bare strings accepted, objects always returned), `key?` (idempotency key scoped to the holder), `idle_timeout_ms?` (5 min..2 h, default 30 min); on `/mcp/all` also `device?` | Work badge `{task_id, title, state:"running", started_at_ms, plan, origin, client?, idle_timeout_ms, idle_expires_at_ms, next, related_records?}`. The task lands on the target machine; holder = calling AI client (token + caller). Repeating `begin` with the same `key` and same title/plan returns the same task. Becomes the connection's/holder's current task. An invalid/missing title is `-32602` `task_title_invalid`. `related_records` suggests up to 3 locally matched operation records (see "Operation records"); it is omitted when none match. Every `next.hint` repeats the automatic-save instruction: read `related_records` with `records.get`, automatically save a repeatable procedure with `records.save` or `task.end`'s `record` before ending, without asking the operator. |
 | `task.update` | `task_id`, `title?`, `plan?` (at least one; `plan: []` clears) | `{task_id, state, title, plan, current_step}`; holder only, while running; audited. |
-| `task.end` | `task_id`, `outcome: "completed"\|"aborted"`, `reason?` (≤200), `record?` (the `records.save` content fields: `title`, `scenario`, `steps`, `verification?`, `notes?`, `tags?`, `repro?`; `key` accepted and ignored) | Receipt `{task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms, records: {for_task}}` plus `browser_pages: {closed, kept, failed}` when the task-end browser sweep ran, `record` when a `record` was passed, and `record_hint` when a non-trivial task (a plan, or ≥3 calls/sessions, or ≥30 s) ends with no record for it. `record` is validated first: an invalid record answers `record_invalid` and the task is **not** ended (fix it or omit it and retry). A valid record is saved under the reserved key `task-end:<task_id>` (task_id, client, run ids, machine and author filled by the device) and then the task ends; a storage refusal (`records_full`, `records_unwritable`) never blocks ending and the receipt carries `record: {saved:false, error:{code, message, next}}`. Success is `record: {saved:true, id, revision}`. Ends the task and its call permission; closes the task's browser pages (each page that really closed is announced as a closed `task.session`; kept/failed pages stay open and are reported honestly in `browser_pages`), keeps terminal Sessions and Runs for the operator. Ended task → `task_ended`. |
+| `task.end` | `task_id`, `outcome: "completed"\|"aborted"`, `reason?` (≤200), `record?` (the `records.save` content fields: `title`, `scenario`, `steps`, `verification?`, `notes?`, `tags?`, `repro?`; `key` accepted and ignored; `task_id` is rejected) | Receipt `{task_id, state, started_at_ms, ended_at_ms, calls, failures, refusals, approvals, sessions, duration_ms, records: {for_task}}` plus `browser_pages: {closed, kept, failed}` when the task-end browser sweep ran, `record` when a `record` was passed, and `record_hint` when a non-trivial task (a plan, or ≥3 calls/sessions, or ≥30 s) ends with no record for it. `record_hint` repeats the next-task action: read `related_records` with `records.get`, and before the next `task.end` automatically save a repeatable procedure with `records.save` or `task.end`'s `record`; do not ask the operator. `record` is validated first: an invalid record (including `record.task_id`, which is rejected) answers `record_invalid` and the task is **not** ended (fix it or omit it and retry). A valid record is saved under the reserved key `task-end:<task_id>` (task_id, client, run ids, machine and author filled by the device) and then the task ends; a storage refusal (`records_full`, `records_unwritable`) never blocks ending and the receipt carries `record: {saved:false, error:{code, message, next}}`. Success is `record: {saved:true, id, revision}`. Ends the task and its call permission; closes the task's browser pages (each page that really closed is announced as a closed `task.session`; kept/failed pages stay open and are reported honestly in `browser_pages`), keeps terminal Sessions and Runs for the operator. Ended task → `task_ended`. |
 | `task.status` | `task_id` | State, title, plan, current step, sessions (each `{id, kind, tool, state, started_at_ms, holder, target?}`; `kind` is `terminal`, `browser` or `run`, and `target` is the page target or run id), `session_limit` (the per-task attribution cap, 128), counters, `last_activity_ms`, `idle_expires_at_ms`, `ai_detached`/`detached_at_ms`, `paused`. Read-only for the holder. `task.list` summaries and task events carry the same additive `session_limit`. |
 | `task.list` | `limit?` | The caller's own tasks, newest first; recovery after disconnect or context loss. |
 
@@ -248,21 +252,37 @@ in `<data>/records.jsonl` and never sync to a group; `/mcp/all` writes a record 
 device where the call runs. A record is operation guidance, not a log of tool output: raw outputs,
 screenshots, file bodies and secrets do not belong in it.
 
-- **Linking a record to a task (operator page only).** `records.save` accepts an optional
-  `task_id` (1..=128 characters) that only an operator page holder may supply. The device
-  validates that the task exists on this machine (live or retained), stores `task_id`, fills
-  `run_ids` and `client` from the task, and keeps `author` as the operator (`source: operator`).
-  An AI caller that supplies `task_id` is refused `operator_only` (omit it; an AI save links the
-  running task automatically); an unknown or malformed task is `record_invalid` with
-  `field: "task_id"`. `records.update` and `task.end({record})` are unchanged, and `task.end`
-  with `task_id` is rejected. The local page's workbench uses this path to save a task as a
-  linked record (its chips come from `records.search({task_id})`), but the workbench is **not
-  required** for the record/loop flywheel: AI `records.save`, `task.begin` `related_records`,
-  `task.end({record})`, `records.search({task_id})` and `loops.*` work without any page
-  interaction. The page's required no-session work-transaction list covers 37 tools (records.*,
-  `records.manage`, `loops.start/stop`, memory writes, and the pre-existing page tools), so a
-  fresh page can read/write records and save the workbench record without first calling an
-  unrelated listed tool; this is a page-bridge detail and does not change the AI Task gate.
+Designed page renders (English locale, synthetic data; HTML→PNG renders, not real-device
+captures): [Records dashboard](assets/operation-records-page.png) shows the read-only list/detail
+with the AI auto-save note and no New/Edit control; [Workbench](assets/operation-records-workbench.png)
+shows the task-row record count, related-record chips and the quiet auto-save note, with no save
+control. Both are embedded in [MASTER-DESIGN.md §3.13](MASTER-DESIGN.md#313-operation-records-and-repro-loops).
+
+- **AI-only authoring and automatic save.** The AI is the only author of operation records. It
+  writes them through `records.save` or `task.end({record})`; the local page is a read-only/
+  cleanup dashboard (list, search, detail, copy Markdown, delete to the recycle bin, restore,
+  permanent delete via `records.manage`) with no create/edit form and no save path. The MCP
+  contract makes the save automatic and explicit: `initialize.instructions`, `task.begin`'s
+  `next.hint`, the `records` and `task` guides, and the `records.save` / `task.end` descriptions
+  all tell the AI to save a non-trivial or repeatable procedure before `task.end` with
+  `records.save` or `task.end`'s `record`, without asking the operator, and to read any
+  `related_records` from `task.begin` with `records.get` first. A non-trivial task that ends with
+  no record still gets `record_hint` in the receipt.
+- **Linking.** `records.save` takes no `task_id` input. The device auto-links the running task:
+  it fills `task_id`, `run_ids` and `client` from the call's task, and the author stays the
+  calling holder. An explicit `task_id` argument is rejected as an unknown argument (`-32602`)
+  at schema validation, so no caller can attach a record to another task. `task.end({record})`
+  rejects `record.task_id` (`record_invalid`) and saves under the reserved
+  `task-end:<task_id>` key; a valid record is linked to the ending task. `task_id` remains on
+  the record's provenance and is a `records.search` filter; the workbench's chips come from
+  `records.search({task_id})`. The workbench is **not required** for the record/loop flywheel:
+  AI `records.save`, `task.begin` `related_records`, `task.end({record})`,
+  `records.search({task_id})` and `loops.*` work without any page interaction. The page's
+  required no-session work-transaction list covers 35 tools (it dropped `records.save` and
+  `records.update` from the 37-tool 2.2.23 list and keeps `records.get/search/list/delete/
+  restore/manage`, `loops.start/stop`, memory writes and the pre-existing page tools), so a
+  fresh page reads and maintains records without first calling an unrelated listed tool; this
+  is a page-bridge detail and does not change the AI Task gate.
 - **Durability and limits.** The journal is append-only (one JSON line per `save`/`update`/
   `delete`/`restore`/`use`/`purge`) and replayed on boot; a corrupt line is skipped and counted
   (`usage.skipped_lines`) rather than failing the boot. When the journal exceeds
@@ -274,7 +294,8 @@ screenshots, file bodies and secrets do not belong in it.
   verification/notes 0..=1000, tags up to 16 of 1..=64 (case-insensitively deduplicated).
 - **Provenance and evidence.** The device fills `id` (`rec-<device16>-<boot>-<seq>`), `revision`
   (starts at 1; content edits, delete and restore increment it), `created_at_ms`, `updated_at_ms`,
-  `machine_id`, `task_id`, `client`, `run_ids`, `author`, `source` (`ai` or `operator`),
+  `machine_id`, `task_id`, `client`, `run_ids`, `author`, `source` (`ai` for AI saves; `operator`
+  remains for existing/legacy operator-authored records),
   `use_count`, `last_used_at_ms`, `deleted` and `redacted`. The summary/evidence fields also
   include `last_loop_state` / `last_loop_at_ms` derived from `loops.jsonl`; `records.get` adds
   `last_loop` and `active_loop`. Nothing here is a human quality score: a failed loop is shown,
@@ -296,8 +317,8 @@ screenshots, file bodies and secrets do not belong in it.
 
 | Tool | Arguments | Answer / behavior |
 |---|---|---|
-| `records.save` | `title`, `scenario`, `steps` (required); `verification?`, `notes?`, `tags?`, `repro?`, `key?`, `task_id?` (1..=128, operator page only) | Creates a record; server fills provenance; answers `{saved:true, id, revision, title, redacted, created_at_ms, updated_at_ms, task_id, next}`. `key` (1..=200 characters) is an idempotency key: the same key with identical content returns the record it already saved (even after later updates); different content answers `record_key_conflict`. Keys beginning with `task-end:` are reserved for `task.end` and refused as `record_invalid`. `task_id` links an existing task on this machine (`run_ids`/`client` filled from it, `author` operator); AI supplying `task_id` → `operator_only`; unknown task → `record_invalid` (`field: "task_id"`); an AI save without it links the running task as before. |
-| `records.update` | `id`, `revision`, at least one of `title`,`scenario`,`steps`,`verification`,`notes`,`tags`,`repro` | Replaces the fields passed (omit a field to keep it; `repro: null` clears it); `revision` must be current. Answers `{updated:true, id, revision, redacted, updated_at_ms, use_count}`; a stale revision answers `record_conflict` with `current_revision`. |
+| `records.save` | `title`, `scenario`, `steps` (required); `verification?`, `notes?`, `tags?`, `repro?`, `key?` (no `task_id` input) | Creates a record under the running task; server fills provenance and links the running task (`task_id`, `run_ids`, `client`; `author` stays the calling holder); answers `{saved:true, id, revision, title, redacted, created_at_ms, updated_at_ms, task_id, next}`. `key` (1..=200 characters) is an idempotency key: the same key with identical content returns the record it already saved (even after later updates); different content answers `record_key_conflict`. Keys beginning with `task-end:` are reserved for `task.end` and refused as `record_invalid`. An explicit `task_id` argument is not accepted (`-32602`, unknown argument). |
+| `records.update` | `id`, `revision`, at least one of `title`,`scenario`,`steps`,`verification`,`notes`,`tags`,`repro` | AI tool; replaces the fields passed (omit a field to keep it; `repro: null` clears it); `revision` must be current. Answers `{updated:true, id, revision, redacted, updated_at_ms, use_count}`; a stale revision answers `record_conflict` with `current_revision`. The local page has no edit form and never calls it. |
 | `records.delete` | `id`, `revision` | Moves an active record to the recycle bin (`deleted:true`, revision +1); a repeated delete naming the current revision is idempotent; stale revision → `record_conflict`. |
 | `records.restore` | `id`, `revision` | Restores a deleted record (`deleted:false`, revision +1); restoring an active record at its current revision is idempotent; the active caps apply. |
 | `records.get` | `id` | Full record plus `last_loop` and `active_loop` (null when none). An AI call counts one use (`use_count` +1, `last_used_at_ms`) and persists it; operator reads do not. Deleted records stay readable by id. |
@@ -316,7 +337,7 @@ next step):
 | code | Cause | Next |
 |---|---|---|
 | `record_invalid` | a field is missing, too long, malformed, the full record exceeds 16 KiB, or an `expect` regex does not compile; `structuredContent.field` names it and `value`/`max` carry the measured number, never the content | fix the named field and retry; nothing was written |
-| `operator_only` | a non-operator holder supplied an operator-page-only argument such as `task_id` to `records.save` (or attempted another operator-only action) | omit `task_id` (an AI save links the running task automatically) or perform the action on the local page |
+| `operator_only` | a non-operator holder attempted an operator-page-only action such as `records.manage` purge (or another operator-only action) | use the AI-side `records.delete` / `records.restore`, or perform the action on the local page |
 | `record_not_found` | no record with that id (or a malformed id); `well_formed` says which | use `records.search` / `records.list` to find the id |
 | `record_conflict` | `update`/`delete`/`restore` used a stale revision or the wrong bucket (updating a deleted record) | `records.get` for the current revision and retry |
 | `record_key_conflict` | the same idempotency key was used with different content (or different loop start parameters) | use a new key or resend the original content |
@@ -507,7 +528,7 @@ authoritative schema of every tool the machine advertises):
 | `plugins` | `plugins.list`, `plugins.inspect`, `plugins.add`, `plugins.remove`, `plugins.restart`, `plugins.logs` | `plugins.list`/`inspect`/`logs` full; `plugins.add`/`remove`/`restart` operator/page-only (never AI; `-32602` on AI doors) | plugin host management; install only trusted (unsandboxed) code from the page |
 | `txn` | `txn.begin`, `txn.commit`, `txn.abort` | **never advertised; refused on AI doors (`-32602`)** | internal legacy machinery only; page bridge/page/old tests; no aliases into Tasks; not shown on the page |
 
-### Files listing and paging (shipped in 2.2.21; carried on 2.2.23)
+### Files listing and paging (shipped in 2.2.21; carried on 2.2.24)
 
 `files.list` lists a directory under a declared root, name-sorted. Without `offset` it keeps the
 old contract: an array of at most **1000** entries, and a directory over 1000 is refused with the
@@ -527,11 +548,11 @@ could not be read) says the machine could not read the folder/root, while only a
 failure** keeps the "check that the machine is online" sentence. The device itself can page any
 folder; 5000 is only the page's display bound.
 
-Live 2.2.23 evidence: 9VH `total=247`, 1 page, Files tab rows 247, summary `247 entries: 11
-folders, 236 files.`; 84T `total=1171`, 2 pages, Files tab rows 1171, summary `1171 entries: 39
-folders, 1132 files.`, no alert; the shared root is not configured on both and shows the typed
-missing refusal. See `files-live-223.log` / `files_verify_223.py` and the 2.2.23 evidence root
-`/home/zss/lf-evidence/2.2.23-release/`.
+Live 2.2.24 evidence: 9VH `total=248`, 1 page, Files tab rows 248, summary `248 entries: 11
+folders, 237 files.`; 84T `total=1172`, 2 pages, Files tab rows 1172, summary `1172 entries: 39
+folders, 1133 files.`, no alert; the shared root is not configured on both and shows the typed
+missing refusal. See `files-live-224.log` / `files_verify_224.py` and the 2.2.24 evidence root
+`/home/zss/lf-evidence/2.2.24-release/`. (2.2.23: 9VH 247 and 84T 1,171.)
 
 **Images and caps.** `browser.screenshot` and `screen.capture` return MCP **image content blocks**
 (base64 inside the protocol; no base64 JSON in model text) plus a small JSON metadata block
@@ -731,7 +752,7 @@ remote Tasks read-only and cannot act on them.
   Sessions to the AI holder and resumes the task (`task.handback`); `POST
   /api/local/operator/tasks/:task_id/end {outcome, reason?}` ends it
   (`task.ended_by_operator`). Page-only, audited.
-- **Clear test tasks (probe-only, since 2.2.19; carried on 2.2.23).** `POST /api/local/operator/tasks/clear-tests {}` removes only
+- **Clear test tasks (probe-only, since 2.2.19; carried on 2.2.24).** `POST /api/local/operator/tasks/clear-tests {}` removes only
   *ended* release/acceptance probe tasks (explicit `api` tasks with the `Summrise Release Probe…`
   client or an `R-3 … probe` title; a bare `Release…` title is not a marker, so a real task that
   starts with that word stays) from this boot's retained task list and recent call cards;
@@ -902,15 +923,17 @@ hostless store is `<data>/group-audit.jsonl` with one rotated generation (`group
 
 The fanout has a **1.5 s per-peer / 5 s overall budget**, so a slow peer's target rows can be
 missing from the merged answer (it is labelled partial/unreachable); that is a product limit,
-not a defect. In the 2.2.23 R-3 run attempt 1 was `partial=true` with 84T `timeout` and
-`target_rows_missing`; the R-3 evidence tooling reads `partial`/`unreachable`/`members` and
-retries a partial window up to 2 times (2 s apart), so attempt 2 was complete
-(`partial=false`, `unreachable=[]`) and the standard window passed **15/15 checks**
-(`rows=23 r3=22 task_rows=21 target=21 probe=0 gaps=0`; the 14 attribution checks plus
-`group_window_complete`), with no explicit `--extra-raw` target-authoritative merge needed. A
-partial window is never a PASS without an explicit merge; if rows remain missing after retries,
-read the target's local audit (`GET /api/group/audit?limit=500` on the target) and merge
-target-authoritatively. Treat Activity as advisory. See [RELEASE.md](RELEASE.md) and
+not a defect. In the 2.2.24 R-3 run attempt 1 was `partial=true` (84T `timeout`); the R-3
+evidence tooling reads `partial`/`unreachable`/`members` and retries a partial window up to 2
+times (2 s apart), so attempt 2 was complete (`partial=false`, `unreachable=[]`,
+`rows=21 r3=20 task_rows=19 target=19 probe=0 gaps=0`) and the standard window passed **15/15
+checks** (the 14 attribution checks plus `group_window_complete`), with no explicit
+`--extra-raw` target-authoritative merge needed. (2.2.23 history: attempt 2 complete with
+`rows=23 r3=22 task_rows=21 target=21 probe=0 gaps=0`, 15/15.) A partial window is never a PASS
+without an explicit merge; if rows remain missing after retries, read the target's local audit
+(`GET /api/group/audit?limit=500` on the target) and merge target-authoritatively. Treat
+Activity as advisory. See [RELEASE.md](RELEASE.md),
+`/home/zss/lf-evidence/2.2.24-release/R-3-20261231/` and (2.2.23 history)
 `/home/zss/lf-evidence/2.2.23-release/R-3-20261231/`.
 
 ## A fixed DeepSeek Harness configuration
@@ -952,7 +975,7 @@ token, epoch and scope directly. The same two identity headers apply to `/mcp/al
 (`allow_destructive: true`, no expiry); **高级选项 → 临时只读连接** mints one this-machine,
 core-tools, `allow_destructive: false` token with a 30-minute TTL. The page lists and
 revokes/rotates both the fleet connections and the local install credential in **AI 连接**.
-The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.23;
+The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.24;
 the hostless cutover was executed on 2026-12-20 and the 2026-12-20 acceptance is signed **accepted
 canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
 
@@ -978,8 +1001,8 @@ canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
   terminal/run ≤16 KiB; task slots 20 (8 per holder), ended retention 64; internal
   `txn.*`/`browser.cast`/`plugins.add`/`remove`/`restart` hidden and refused at call time on AI doors.
 - **Implementation and acceptance.** The final Task API, profiles, approvals, observation and page
-  shipped in the 2.2.1 canary and are carried through 2.2.23. The signed 2026-12-20 acceptance is
-  **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN then; 2.2.23 reruns are evidence, not a new
+  shipped in the 2.2.1 canary and are carried through 2.2.24. The signed 2026-12-20 acceptance is
+  **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN then; 2.2.24 reruns are evidence, not a new
   sign-off). The signed report records **`R-6` SIGNED** (dated, with waivers/known issues);
   `R-1` visual/serial and the independent visual/a11y audit remain limited/waived, and no full
   visual/a11y PASS is claimed. E2a is internal trust only; E2b public trust is OWNER/open.

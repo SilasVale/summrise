@@ -21,42 +21,67 @@ rest.
 The repository is written in **English** — commits, comments, docs, tests. Talk to the operator
 in **Chinese**. Never print or commit tokens, credentials or private keys.
 
-## Current state (2026-12-31, v2.2.23)
+## Current state (2026-12-31, v2.2.24)
 
-- **Published canary:** `v2.2.23`, source `main` `2e1361aa`, tag `v2.2.23`, release `504828509`,
-  22 assets, E2a internal-trust signed. Source CI `52882379915` (5/5 jobs) and installer CI
-  `52885822125` (both jobs) succeeded; `verify-release` 67 PASS / 0 FAIL. Pointer
-  `d99eb5d0f61e1cd731349eb94d6878d4b33f01bf8ceb30f5f281192b0847a1e1` (previous `0bef945a…`);
-  rollback target `2.2.22`.
-- **What 2.2.23 changes:** workbench operation-record linkage (task-row **档案 N** / **N record(s)**
-  markers, related-record chips, and a prefilled **保存为操作档案** / **再存一条** modal linked to
-  the task through `records.save`'s optional operator-only `task_id`; remote selected machines
-  show a static local-only note and fetch nothing; no records polling), page work-transaction
-  coverage (`PAGE_REQUIRED_NO_SESSION_TOOLS` 24 → 37), Advanced tool-count copy truth
-  (49 core + 19 full = 68 advertised), and `summrise-ops release-cleanup --task-name NAME` with
-  self-unregister plus a stale `LeadCleanup*` sweep. AI surface 49 core + 19 full = 68 advertised
-  + 8 operator-only/internal (76 registry) unchanged; no new AI tool. Page markers 56 keys / 53
-  required (table version 2.2.23; the 2.2.22 rollback table is 48/45); `gate:local` 10 legs (new
-  `workbench`). No protocol, mesh-topology, group-state or token-format change. Records and loops
-  stay device-local (`<data>/records.jsonl`, `<data>/loops.jsonl`), never group-synced and never
-  a review queue.
-- **Deployed:** hub (vm2) `role: node` on 2.2.23, group `Local` 3/3, oracle target
-  `100.85.163.159:49684`; 9VH and 84T on 2.2.23, `previous=2.2.22`. Rollout, Files live
-  (247 / 1171), D2 browser check (fresh-page write path), live verify, the real-machine
-  records/loops probe (save/verify/cleanup PASS, `task_id` linked), device rollback drills
-  (`2.2.23 → 2.2.22 → 2.2.23`; 9VH first try, 84T after retry), R-3 rerun (15/15; attempt 1
-  partial, attempt 2 complete) and cleanup (cycle 1: 9VH 10, 84T 11, hub 6, stale
-  `LeadCleanup217..222` swept; cycle 2: 6/6, hub 0) with both probe tokens revoked passed;
-  evidence is in `/home/zss/lf-evidence/2.2.23-release/EVIDENCE.md`. Known limits: the workbench
-  keeps a cached chip/count after a records-page delete/purge until selection change, save, Retry
-  or reload; on 84T an on-start update check can re-apply the pointer release during a rollback
-  and `record.db-shm` locking can make a rollback attempt return `502 rollback_failed` (retry
-  needed; reliability follow-up, not a 2.2.23 regression); each device keeps 5 bounded probe loop
-  reports in `loops.jsonl`; `handed_over` legacy records need a legacy/debug path to appear; the
-  R-3 fanout budget stays 1.5 s per peer / 5 s overall; the docs closeout commit/CI is recorded in
-  the 2.2.23 evidence root (this file makes no hash claim).
+- **Published canary:** `v2.2.24`, source `main` `20893882`, tag `v2.2.24`, release `505128897`
+  (published `2026-12-31T09:04:42Z` = 17:04:42 +08), 22 assets, E2a internal-trust signed.
+  Source CI `52928628350` (5/5 jobs) and installer CI `52931947532` (both jobs) succeeded;
+  `verify-release` 67 PASS / 0 FAIL. Pointer
+  `579230772c8b0f2ef932d5e586e0945052a7c7f6148dca231ed96b5e0e104393` (605 B; previous
+  `d99eb5d0…`); rollback target `2.2.23`.
+- **What 2.2.24 changes:** operation records are **AI-only**. The local page has no
+  **保存为操作档案** / **再存一条**, no **新建** / **编辑** form and no page save/edit path; the AI
+  writes through `records.save` (auto-links the running task; no `task_id` input; explicit
+  `task_id` is an unknown-argument `-32602`) or `task.end({record})` (reserved
+  `task-end:<task_id>` key; `record.task_id` rejected `record_invalid`). Automatic save is
+  explicit in the MCP contract: the `initialize` SOP, every `task.begin` `next.hint`, the
+  `records`/`task` guides and the `records.save`/`task.end` descriptions tell the AI to read
+  `related_records` first and save a non-trivial or repeatable procedure before `task.end`
+  without asking the operator. Workbench keeps task-row **档案 N** / **N record(s)**, chips that
+  open `#records/<id>`, one `records.list({limit:50})` seed plus one
+  `records.search({task_id, limit:50})` per selection/Retry, a quiet `data-lf-related-auto` note
+  when a local task has no linked record, a remote static local-only note with zero records/loops
+  fetch, and no polling/SSE; the thread stays read-only. 操作档案 is a read-only/cleanup
+  dashboard: list/search/status+tag filters/sort, detail, Copy Markdown, repro/loop history,
+  running-loop Stop, delete → recycle bin → restore → permanent delete (`records.manage`), with a
+  top auto note and an AI-saves empty state; no manual write controls. `records.manage` stays
+  operator-only; `records.update` stays an AI tool. AI surface unchanged: 49 core + 19 full =
+  68 advertised + 8 operator-only/internal (76 registry); no new AI tool. Page work-transaction
+  list **37 → 35** (drops `records.save`/`records.update`); page markers 2.2.24 = **53 keys / 50
+  required** (removed `save_record`/`record_preset`/`record_saved`/`record_saved_open`; added
+  `related_auto`; rollback table 2.2.23 is 56/53); `gate:local` 10 legs. No protocol,
+  mesh-topology, group-state or token-format change. Records and loops stay device-local
+  (`<data>/records.jsonl`, `<data>/loops.jsonl`), never group-synced and never a review queue.
+  Two designed page renders are embedded in `docs/MASTER-DESIGN.md` §3.13 (English locale,
+  synthetic data; design renders, not real-device captures).
+- **Deployed:** hub (vm2) `role: node` on 2.2.24, group `Local` 3/3; oracle target
+  `100.85.163.159:49684` → `45162`; 9VH and 84T on 2.2.24, `previous=2.2.23`. Rollout, Files
+  live (248 / 1,172), the auto-record DSH proof (`AUTO_RECORD_RUN PASS`), D2 browser check
+  (AI-saved record → chip → delete → purge, zero residue), live verify, the real-machine
+  records/loops probe (save/verify/cleanup PASS; 6 bounded loop reports per device), device
+  rollback drills (`2.2.24 → 2.2.23 → 2.2.24`; first attempt on both), R-3 rerun (15/15; attempt
+  1 partial, attempt 2 complete) and cleanup (9VH 11, 84T 12, hub 6 probe-marked;
+  `LeadCleanup224` self-unregistered; no real task cleared) with the probe token revoked passed;
+  evidence is in `/home/zss/lf-evidence/2.2.24-release/EVIDENCE.md`. Known limits: the workbench
+  keeps a cached chip/count after a records-page delete/purge until selection change, Retry or
+  reload; on 84T the Setup restart interrupted a real non-probe operator task
+  `task-fe209fc2c119e368-d1eda1-39` (present in the rollout preflight, not the earlier 17:03
+  capture; disclosed, not claimed preserved; cleanup did not clear it); the pointer advance let
+  the devices' scheduled update check apply 2.2.24 overlapping the rollout's Setup attempt 1
+  (panel `update.lastCheck.trigger="schedule"`; the `update.applied` event carries no trigger);
+  the A1 pause-refusal loop hit the refused-call rate limiter on **both** 9VH and 84T and both
+  recovered; rollback POST returns a transport error on both devices (`0x80072EFE` /
+  `0x80072EE2`), confirmed by observed health/install/page transitions (84T's read-back result
+  carried a stale timestamp; the drill JSON `wait_2_2_22`/`wait_2_2_23` keys are misleadingly
+  named); the 9VH roll-forward Setup cleanup returned `ok=false` (`task_removed=true`,
+  `setup_removed=null`, `runs.exec` exit 4) while the drill passed and 84T cleanup was `ok=true`;
+  R-3 audit attempt 1 timed out on 84T; cleanup's retained list held only probe-marked tasks (real tasks
+  had aged out; `preexisting=[]`); each device keeps 6 bounded loop reports in `loops.jsonl`;
+  `handed_over` legacy records need a legacy/debug path to appear; the R-3 fanout budget stays
+  1.5 s per peer / 5 s overall; the docs closeout commit/CI is recorded in the 2.2.24 evidence
+  root (this file makes no hash claim).
 - **Acceptance is unchanged:** signed 2026-12-20, **accepted canary, PARTIAL / WAIVED** (`R-3`
-  NOT RUN then; later reruns do not convert that row). `R-1`, `R-5`, `S5.2`, `B4` remain
+  NOT RUN then; the 2.2.24 rerun and later reruns do not convert that row). `R-1`, `R-5`, `S5.2`, `B4` remain
   waived/pending; E2b public trust, E1 landing deploy, E3 macOS and E4 cadence remain OWNER/open.
   The signed 2026-12-20 report records **R-6 SIGNED** (dated, with waivers/known issues); R-1
   visual/serial and the independent visual/a11y audit remain limited/waived, and no full
@@ -79,13 +104,13 @@ in **Chinese**. Never print or commit tokens, credentials or private keys.
   **设备与群组**, **高级**. The task thread is the read-only record, with the read-only **操作显示**
   card (newest real frame, one **放大** dialog), the **本机工具** drawer (终端 / 文件 / 运行 / 屏幕),
   and the 2.2.14 desktop workbench only under **高级 → 旧版桌面视图（调试）**. **操作档案** (`#records`,
-  `#records/<id>`) is this machine's operation-record dashboard: list/search/status/tag filters,
-  create/edit with revision conflict reload, delete to the recycle bin and restore/purge
-  confirmations, copy Markdown, repro actions and loop history, and a running-loop card whose only
-  control is **停止**. The local task thread shows the task's related records as chips and offers
-  **保存为操作档案** / **再存一条** (a prefilled modal that saves a linked record); a remote
-  machine shows a static local-only note and no save. It shows no review/approval control and
-  calls nothing when a remote machine is selected. The page declares `approval_ui=0` and
+  `#records/<id>`) is this machine's read-only/cleanup operation-record dashboard: list/search/
+  status/tag filters, copy Markdown, delete to the recycle bin and restore/purge confirmations,
+  repro actions and loop history, and a running-loop card whose only control is **停止**. It has
+  no create/edit form and no save path; the AI writes records through MCP. The local task thread
+  shows the task's related records as chips and, when none are linked, a quiet auto-save note; a
+  remote machine shows a static local-only note and fetches nothing. It shows no review/approval
+  control and calls nothing when a remote machine is selected. The page declares `approval_ui=0` and
   renders no pause, approval, takeover/handback, end, cancel or retry control; break-glass lives
   in the tray/menu **Stop AI Work** / **Resume AI Work** and `scripts/operator-stop`. See
   `docs/PRODUCT.md` for the 18 design rules.
@@ -120,12 +145,22 @@ in **Chinese**. Never print or commit tokens, credentials or private keys.
   A loop never prompts for approval (a policy `ask_tools` entry makes the tool unloopable,
   `loop_tool_denied`), runs only the credential's already-allowed tools inside
   `repro.workspace_root`, is never resumed after a restart (`interrupted`), and outlives the task
-  that started it. `records.save` takes an optional `task_id` (1–128) from an operator page holder
-  only: it links an existing task, fills `run_ids`/`client` from it and keeps `author` as operator;
-  an AI caller supplying `task_id` is refused `operator_only`, an unknown task is `record_invalid`
-  (field `task_id`), and AI `records.save` / `task.end({record})` are unchanged (`task.end` with
-  `task_id` is rejected). The page's work-transaction list covers all 37 required no-session
-  tools, so records and the workbench save work on a fresh page. The contract is
+  that started it. Operation records are **AI-only**: the AI writes them through `records.save` or
+  `task.end({record})`; the local page has no create/edit/save control. The MCP contract asks for
+  the save explicitly — the `initialize` SOP, `task.begin` `next.hint`, the `records`/`task`
+  guides and the `records.save`/`task.end` descriptions tell the AI to save a non-trivial or
+  repeatable procedure before `task.end` without asking the operator, and to read
+  `related_records` first. `records.save` takes no `task_id` input: it auto-links the running task
+  (server fills `task_id`/`run_ids`/`client`; `author` stays the calling holder), and an explicit
+  `task_id` argument is rejected as an unknown argument. `task.end({record})` rejects
+  `record.task_id` (`record_invalid`) and otherwise saves under the reserved
+  `task-end:<task_id>` key. `records.manage` stays operator/page-only; `records.update` stays an
+  AI tool. The page's work-transaction list covers all 35 required no-session tools (it no longer
+  lists `records.save`/`records.update`), so a fresh page reads and maintains records without an
+  earlier listed tool. Workbench reads are one `records.list({limit:50})` seed plus one
+  `records.search({task_id, limit:50})` per selection or Retry — no polling and no records SSE;
+  after a records-page delete/purge the workbench may keep a cached count/chip until the selection
+  changes, Retry is used or the page reloads. The contract is
   [CONNECT-MCP.md](docs/CONNECT-MCP.md) "Operation records" and "Repro loops"; the design is
   [MASTER-DESIGN.md](docs/MASTER-DESIGN.md).
 - **Approvals and operator control are page-only.** Approval, pause, resume, takeover, handback

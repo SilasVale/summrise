@@ -32,11 +32,12 @@ renders no pause, approval, takeover or end controls.
   **AI 接入**, **更新**, **设备与群组** and **高级**. Running work shows a read-only **操作显示**
   card with the newest real frame and one **放大** dialog, and this machine's **本机工具**
   drawer (终端 / 文件 / 运行 / 屏幕). **操作档案** is this machine's dashboard for the structured
-  procedures the AI records and the repro loops that replay them: no review or approval queue, just
-  evidence (recent loop results, use count, source and time), with optional edit, recycle-bin
-  restore and Stop for a running loop. The task thread shows a task's related records and can save
-  the task as a linked operation record without leaving the thread. The 2.2.14 desktop workbench is
-  only under **高级 → 旧版桌面视图（调试）**. First-visit language follows the browser and a manual
+  procedures the AI records and the repro loops that replay them: no review or approval queue and
+  no manual write form — the AI is the author, and the page only views, copies as Markdown and
+  maintains records (delete to the recycle bin, restore, permanent delete) with one Stop control
+  for a running loop. The task thread shows a task's related records as chips and a quiet auto-save
+  note when none are linked yet; the AI saves records through MCP, not the page. The 2.2.14
+  desktop workbench is only under **高级 → 旧版桌面视图（调试）**. First-visit language follows the browser and a manual
   中/EN switch persists.
   The page has no pause, approve/reject, takeover/handback, end, cancel or retry control, and
   nothing drives the screen, mouse or keyboard.
@@ -47,10 +48,15 @@ renders no pause, approval, takeover or end controls.
   the Files tab follows `next_offset` up to 5000 displayed entries before naming the total and
   pointing to the terminal or a subfolder. A typed device refusal says so; only a transport
   failure suggests checking whether the machine is online.
-- **Procedure memory, no review queue.** The AI can save operation records and replay a record's
-  repro actions as a background loop on this machine. Both stay device-local and are never
-  synced to a group or queued for approval; the page's running-loop card has one control, **停止**.
-  A task's thread shows its related records as chips and can save the task as a linked record.
+- **Procedure memory, no review queue.** The AI automatically saves a non-trivial or repeatable
+  procedure as an operation record before `task.end` (the MCP contract says so in its
+  instructions, guides and tool descriptions), and can replay a record's repro actions as a
+  background loop on this machine. Both stay device-local and are never synced to a group or
+  queued for approval; the page's running-loop card has one control, **停止**. A task's thread
+  shows its related records as chips and a quiet auto-save note; the page never writes record
+  content. Designed page renders (English locale, synthetic data, not real-device captures):
+  [Records](docs/assets/operation-records-page.png) and
+  [Workbench](docs/assets/operation-records-workbench.png).
 - **It maintains itself.** The launcher verifies, repairs and swaps the app only against a
   signed release document, so a bad network or a bad build is a recoverable state.
 
@@ -99,20 +105,24 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 See [docs/QUICKSTART.md](docs/QUICKSTART.md) for the step-by-step path and
 [docs/CONNECT-MCP.md](docs/CONNECT-MCP.md) for the full client contract.
 
-**Where it stands (2026-12-31).** **v2.2.23 is the published canary** (`v2.2.23`, source
-`main` `2e1361aa`, release `504828509`): workbench operation-record linkage (related-record chips
-and save-as-record linked to the task), page work-transaction coverage (24 → 37) and tool-count
-copy truth, and release-cleanup self-unregister with a stale `LeadCleanup*` sweep. The AI surface
-stays 49 core + 19 full = 68 advertised + 8 operator-only/internal (76 registry); page markers are
-56 keys / 53 required. No protocol, mesh-topology, group-state or token-format change and no new
-AI tool. Hub and both devices (9VH, 84T) are on 2.2.23, group `Local` 3/3, rollback target
-`2.2.22`; the release checks (rollout, Files live, D2 browser check including the fresh-page
-write path, live verify, real-machine records/loops probe, device rollback drills, R-3 rerun with
-the partial-window retry and cleanup with stale sweep) passed and are recorded in
-`/home/zss/lf-evidence/2.2.23-release/EVIDENCE.md`. E2a is **internal trust only** (E2b public
-trust is OWNER/open; SmartScreen may still warn). Acceptance remains the signed 2026-12-20
-record: **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20; later reruns do not
-convert that row).
+**Where it stands (2026-12-31).** **v2.2.24 is the published canary** (`v2.2.24`, source
+`main` `20893882`, release `505128897`): operation records are AI-only — the page has no
+save/new/edit control, the AI saves through `records.save` (auto-links the running task, no
+`task_id` input) or `task.end({record})`, and the MCP contract asks for that save automatically
+before `task.end`; the workbench shows related-record chips or a quiet auto-save note. Page
+work-transaction coverage is 35 tools (37 → 35); page markers are 53 keys / 50 required (2.2.23
+rollback 56/53). The AI surface stays 49 core + 19 full = 68 advertised + 8 operator-only/internal
+(76 registry); no new AI tool and no protocol, mesh-topology, group-state or token-format change;
+records and loops remain device-local. Hub (vm2), 9VH and 84T are on 2.2.24, group `Local` 3/3,
+rollback target `2.2.23`. The release checks (rollout, Files live 248 / 1,172, the auto-record DSH
+proof, D2 browser check, live verify, real-machine records/loops probe, device rollback drills,
+R-3 rerun with attempt 2 complete and 15/15 checks, and cleanup) passed and are recorded in
+`/home/zss/lf-evidence/2.2.24-release/EVIDENCE.md`. Known limits: the workbench may keep a cached
+count/chip after a records-page delete/purge until selection change, Retry or reload; on 84T the
+Setup restart interrupted a real non-probe operator task (not cleared by cleanup). E2a is
+**internal trust only** (E2b public trust is OWNER/open; SmartScreen may still warn). Acceptance
+remains the signed 2026-12-20 record: **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on
+2026-12-20; later reruns do not convert that row).
 
 ## Docs
 
