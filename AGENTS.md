@@ -21,33 +21,40 @@ rest.
 The repository is written in **English** — commits, comments, docs, tests. Talk to the operator
 in **Chinese**. Never print or commit tokens, credentials or private keys.
 
-## Current state (2026-12-31, v2.2.22)
+## Current state (2026-12-31, v2.2.23)
 
-- **Published canary:** `v2.2.22`, source `main` `dce2eb11`, tag `v2.2.22`, release `504328424`,
-  22 assets, E2a internal-trust signed. Source CI `52801133410` (attempt 1, 5/5 jobs) and
-  installer CI `52805413873` succeeded; `verify-release` 67 PASS / 0 FAIL. Pointer
-  `0bef945a2055a602afd8191ddaf2b4ac5c8a97046e064b7cce5707e8e3727297` (previous `668fbe3a…`);
-  rollback target `2.2.21`.
-- **What 2.2.22 changes:** operation records (`records.*`, 7 AI core tools plus operator-only
-  `records.manage(purge)`), repro loops (`loops.*`, 4 AI core tools), the third rail **操作档案**
-  (`#records`, `#records/<id>`), and 24 page-audit truthfulness/Files/legacy fixes carried on
-  2.2.21. AI surface 49 core + 19 full = 68 advertised + 8 operator-only/internal (76 registry);
-  page markers 48 keys / 45 required (table version 2.2.22; the 2.2.21 rollback table is 44/41).
-  Records and loops are device-local (`<data>/records.jsonl`, `<data>/loops.jsonl`), never
-  group-synced and never a review queue. No protocol, mesh-topology, group-state or token-format
-  change. Optional workbench linkage (`RelatedRecordsChips` / `SaveAsRecordForm`) is
-  implemented/tested but not mounted in `DHome`.
-- **Deployed:** hub (vm2) `role: node` on 2.2.22, group `Local` 3/3, oracle target
-  `100.85.163.159:34558`; 9VH and 84T on 2.2.22, `previous=2.2.21`. Rollout, Files live (247 /
-  1170), D2 browser check, live verify, the real-machine records/loops probe (save/verify/cleanup
-  PASS), device rollback drills (`2.2.22 → 2.2.21 → 2.2.22`), R-3 target-authoritative rerun
-  (14/14; the standard fanout was FAIL/partial) and cleanup (9VH 12, 84T 64, hub 6) with
-  probe-token revocation passed; evidence is in
-  `/home/zss/lf-evidence/2.2.22-release/EVIDENCE.md`. Known limits: `LeadCleanup222` registration
-  may remain because the cleanup unregister constant is `LeadCleanup216`; each device keeps 4
-  bounded probe loop reports in `loops.jsonl`; the optional workbench linkage is not mounted;
-  `handed_over` legacy records need a legacy/debug path to appear; the docs closeout commit/CI is
-  recorded in the 2.2.22 evidence root (this file makes no hash claim).
+- **Published canary:** `v2.2.23`, source `main` `2e1361aa`, tag `v2.2.23`, release `504828509`,
+  22 assets, E2a internal-trust signed. Source CI `52882379915` (5/5 jobs) and installer CI
+  `52885822125` (both jobs) succeeded; `verify-release` 67 PASS / 0 FAIL. Pointer
+  `d99eb5d0f61e1cd731349eb94d6878d4b33f01bf8ceb30f5f281192b0847a1e1` (previous `0bef945a…`);
+  rollback target `2.2.22`.
+- **What 2.2.23 changes:** workbench operation-record linkage (task-row **档案 N** / **N record(s)**
+  markers, related-record chips, and a prefilled **保存为操作档案** / **再存一条** modal linked to
+  the task through `records.save`'s optional operator-only `task_id`; remote selected machines
+  show a static local-only note and fetch nothing; no records polling), page work-transaction
+  coverage (`PAGE_REQUIRED_NO_SESSION_TOOLS` 24 → 37), Advanced tool-count copy truth
+  (49 core + 19 full = 68 advertised), and `summrise-ops release-cleanup --task-name NAME` with
+  self-unregister plus a stale `LeadCleanup*` sweep. AI surface 49 core + 19 full = 68 advertised
+  + 8 operator-only/internal (76 registry) unchanged; no new AI tool. Page markers 56 keys / 53
+  required (table version 2.2.23; the 2.2.22 rollback table is 48/45); `gate:local` 10 legs (new
+  `workbench`). No protocol, mesh-topology, group-state or token-format change. Records and loops
+  stay device-local (`<data>/records.jsonl`, `<data>/loops.jsonl`), never group-synced and never
+  a review queue.
+- **Deployed:** hub (vm2) `role: node` on 2.2.23, group `Local` 3/3, oracle target
+  `100.85.163.159:49684`; 9VH and 84T on 2.2.23, `previous=2.2.22`. Rollout, Files live
+  (247 / 1171), D2 browser check (fresh-page write path), live verify, the real-machine
+  records/loops probe (save/verify/cleanup PASS, `task_id` linked), device rollback drills
+  (`2.2.23 → 2.2.22 → 2.2.23`; 9VH first try, 84T after retry), R-3 rerun (15/15; attempt 1
+  partial, attempt 2 complete) and cleanup (cycle 1: 9VH 10, 84T 11, hub 6, stale
+  `LeadCleanup217..222` swept; cycle 2: 6/6, hub 0) with both probe tokens revoked passed;
+  evidence is in `/home/zss/lf-evidence/2.2.23-release/EVIDENCE.md`. Known limits: the workbench
+  keeps a cached chip/count after a records-page delete/purge until selection change, save, Retry
+  or reload; on 84T an on-start update check can re-apply the pointer release during a rollback
+  and `record.db-shm` locking can make a rollback attempt return `502 rollback_failed` (retry
+  needed; reliability follow-up, not a 2.2.23 regression); each device keeps 5 bounded probe loop
+  reports in `loops.jsonl`; `handed_over` legacy records need a legacy/debug path to appear; the
+  R-3 fanout budget stays 1.5 s per peer / 5 s overall; the docs closeout commit/CI is recorded in
+  the 2.2.23 evidence root (this file makes no hash claim).
 - **Acceptance is unchanged:** signed 2026-12-20, **accepted canary, PARTIAL / WAIVED** (`R-3`
   NOT RUN then; later reruns do not convert that row). `R-1`, `R-5`, `S5.2`, `B4` remain
   waived/pending; E2b public trust, E1 landing deploy, E3 macOS and E4 cadence remain OWNER/open.
@@ -75,8 +82,10 @@ in **Chinese**. Never print or commit tokens, credentials or private keys.
   `#records/<id>`) is this machine's operation-record dashboard: list/search/status/tag filters,
   create/edit with revision conflict reload, delete to the recycle bin and restore/purge
   confirmations, copy Markdown, repro actions and loop history, and a running-loop card whose only
-  control is **停止**. It shows no review/approval control and calls nothing when a remote machine is
-  selected. The page declares `approval_ui=0` and
+  control is **停止**. The local task thread shows the task's related records as chips and offers
+  **保存为操作档案** / **再存一条** (a prefilled modal that saves a linked record); a remote
+  machine shows a static local-only note and no save. It shows no review/approval control and
+  calls nothing when a remote machine is selected. The page declares `approval_ui=0` and
   renders no pause, approval, takeover/handback, end, cancel or retry control; break-glass lives
   in the tray/menu **Stop AI Work** / **Resume AI Work** and `scripts/operator-stop`. See
   `docs/PRODUCT.md` for the 18 design rules.
@@ -111,8 +120,14 @@ in **Chinese**. Never print or commit tokens, credentials or private keys.
   A loop never prompts for approval (a policy `ask_tools` entry makes the tool unloopable,
   `loop_tool_denied`), runs only the credential's already-allowed tools inside
   `repro.workspace_root`, is never resumed after a restart (`interrupted`), and outlives the task
-  that started it. The contract is [CONNECT-MCP.md](docs/CONNECT-MCP.md) "Operation records" and
-  "Repro loops"; the design is [MASTER-DESIGN.md](docs/MASTER-DESIGN.md).
+  that started it. `records.save` takes an optional `task_id` (1–128) from an operator page holder
+  only: it links an existing task, fills `run_ids`/`client` from it and keeps `author` as operator;
+  an AI caller supplying `task_id` is refused `operator_only`, an unknown task is `record_invalid`
+  (field `task_id`), and AI `records.save` / `task.end({record})` are unchanged (`task.end` with
+  `task_id` is rejected). The page's work-transaction list covers all 37 required no-session
+  tools, so records and the workbench save work on a fresh page. The contract is
+  [CONNECT-MCP.md](docs/CONNECT-MCP.md) "Operation records" and "Repro loops"; the design is
+  [MASTER-DESIGN.md](docs/MASTER-DESIGN.md).
 - **Approvals and operator control are page-only.** Approval, pause, resume, takeover, handback
   and end are decided on the executing machine's local page; the AI cannot self-approve,
   self-resume, edit policy or reclaim a session. With `approval_ui=0`, an Ask fails fast

@@ -34,8 +34,10 @@ renders no pause, approval, takeover or end controls.
   drawer (终端 / 文件 / 运行 / 屏幕). **操作档案** is this machine's dashboard for the structured
   procedures the AI records and the repro loops that replay them: no review or approval queue, just
   evidence (recent loop results, use count, source and time), with optional edit, recycle-bin
-  restore and Stop for a running loop. The 2.2.14 desktop workbench is only under **高级 → 旧版桌面
-  视图（调试）**. First-visit language follows the browser and a manual 中/EN switch persists.
+  restore and Stop for a running loop. The task thread shows a task's related records and can save
+  the task as a linked operation record without leaving the thread. The 2.2.14 desktop workbench is
+  only under **高级 → 旧版桌面视图（调试）**. First-visit language follows the browser and a manual
+  中/EN switch persists.
   The page has no pause, approve/reject, takeover/handback, end, cancel or retry control, and
   nothing drives the screen, mouse or keyboard.
 - **Local tools stay yours.** Terminal, Files, Runs and read-only Screen are operator-driven
@@ -48,6 +50,7 @@ renders no pause, approval, takeover or end controls.
 - **Procedure memory, no review queue.** The AI can save operation records and replay a record's
   repro actions as a background loop on this machine. Both stay device-local and are never
   synced to a group or queued for approval; the page's running-loop card has one control, **停止**.
+  A task's thread shows its related records as chips and can save the task as a linked record.
 - **It maintains itself.** The launcher verifies, repairs and swaps the app only against a
   signed release document, so a bad network or a bad build is a recoverable state.
 
@@ -96,18 +99,20 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 See [docs/QUICKSTART.md](docs/QUICKSTART.md) for the step-by-step path and
 [docs/CONNECT-MCP.md](docs/CONNECT-MCP.md) for the full client contract.
 
-**Where it stands (2026-12-31).** **v2.2.22 is the published canary** (`v2.2.22`, source
-`main` `dce2eb11`, release `504328424`): operation records and repro loops on the machine, the
-third rail **操作档案**, and 24 page-audit truthfulness/Files/legacy fixes carried on 2.2.21.
-The AI surface is 49 core + 19 full = 68 advertised + 8 operator-only/internal (76 registry);
-page markers are 48 keys / 45 required. No protocol, mesh-topology, group-state or token-format
-change. Hub and both devices (9VH, 84T) are on 2.2.22, group `Local` 3/3, rollback target
-`2.2.21`; the release checks (rollout, Files live, D2 browser check, live verify, real-machine
-records/loops probe, device rollback drills, R-3 target-authoritative rerun and cleanup) passed
-and are recorded in `/home/zss/lf-evidence/2.2.22-release/EVIDENCE.md`. E2a is **internal trust
-only** (E2b public trust is OWNER/open; SmartScreen may still warn). Acceptance remains the
-signed 2026-12-20 record: **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20;
-later reruns do not convert that row).
+**Where it stands (2026-12-31).** **v2.2.23 is the published canary** (`v2.2.23`, source
+`main` `2e1361aa`, release `504828509`): workbench operation-record linkage (related-record chips
+and save-as-record linked to the task), page work-transaction coverage (24 → 37) and tool-count
+copy truth, and release-cleanup self-unregister with a stale `LeadCleanup*` sweep. The AI surface
+stays 49 core + 19 full = 68 advertised + 8 operator-only/internal (76 registry); page markers are
+56 keys / 53 required. No protocol, mesh-topology, group-state or token-format change and no new
+AI tool. Hub and both devices (9VH, 84T) are on 2.2.23, group `Local` 3/3, rollback target
+`2.2.22`; the release checks (rollout, Files live, D2 browser check including the fresh-page
+write path, live verify, real-machine records/loops probe, device rollback drills, R-3 rerun with
+the partial-window retry and cleanup with stale sweep) passed and are recorded in
+`/home/zss/lf-evidence/2.2.23-release/EVIDENCE.md`. E2a is **internal trust only** (E2b public
+trust is OWNER/open; SmartScreen may still warn). Acceptance remains the signed 2026-12-20
+record: **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20; later reruns do not
+convert that row).
 
 ## Docs
 

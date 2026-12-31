@@ -1,20 +1,22 @@
 # Connecting an AI client
 
-> **Current: v2.2.22 (2026-12-31, operation records, repro loops and page truthfulness).** The AI
-> doors and the client contract below keep their shape: `POST /mcp` (install token) and
-> `POST /mcp/all` (fleet token, explicit non-empty machine list, one direct hop to the target)
-> require the identity headers and a running task for non-ambient work. 2.2.22 adds operation
-> records (`records.*`, 7 AI core tools) and repro loops (`loops.*`, 4 AI core tools) —
-> device-local evidence, never a group sync or a review queue — plus operator/page-only
-> `records.manage(purge)`; the AI surface is 49 core + 19 full = 68 advertised + 8
-> operator-only/internal (76 registry). It also carries 24 page-audit truthfulness/Files/legacy
-> fixes on 2.2.21 and adds the third rail **操作档案**; page markers are 48 keys / 45 required
-> (table version 2.2.22; the 2.2.21 rollback table is 44/41). No protocol, mesh-topology,
-> group-state or token-format change. Hub (vm2, `role: node`) and 9VH/84T run 2.2.22, rollback
-> target 2.2.21; E2a signing is **internal trust only** (E2b public trust is OWNER/open).
-> Acceptance remains the signed 2026-12-20 **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN
-> then; the 2.2.22 rerun is evidence, not a new sign-off). See [RELEASE.md](RELEASE.md),
-> [MASTER-DESIGN.md](MASTER-DESIGN.md) and `/home/zss/lf-evidence/2.2.22-release/EVIDENCE.md`.
+> **Current: v2.2.23 (2026-12-31, workbench operation-record linkage, page transaction coverage
+> and cleanup self-unregister).** The AI doors and the client contract below keep their shape:
+> `POST /mcp` (install token) and `POST /mcp/all` (fleet token, explicit non-empty machine list,
+> one direct hop to the target) require the identity headers and a running task for non-ambient
+> work. 2.2.23 adds workbench operation-record linkage (related-record chips and a
+> save-as-record modal linked to the task through `records.save`'s optional operator-only
+> `task_id`), page work-transaction coverage (`PAGE_REQUIRED_NO_SESSION_TOOLS` 24 → 37) and
+> tool-count copy truth; `summrise-ops release-cleanup` is a separate change (`--task-name` plus
+> a stale `LeadCleanup*` sweep, not an MCP tool). The AI surface is 49 core + 19 full = 68
+> advertised + 8 operator-only/internal (76 registry) — unchanged, no new AI tool. Page markers
+> are 56 keys / 53 required (table version 2.2.23; the 2.2.22 rollback table is 48/45). No
+> protocol, mesh-topology, group-state or token-format change. Hub (vm2, `role: node`) and
+> 9VH/84T run 2.2.23, rollback target 2.2.22; E2a signing is **internal trust only** (E2b public
+> trust is OWNER/open). Acceptance remains the signed 2026-12-20 **accepted canary, PARTIAL /
+> WAIVED** (`R-3` NOT RUN then; the 2.2.23 rerun is evidence, not a new sign-off). See
+> [RELEASE.md](RELEASE.md), [MASTER-DESIGN.md](MASTER-DESIGN.md) and
+> `/home/zss/lf-evidence/2.2.23-release/EVIDENCE.md`.
 
 The current local page declares `approval_ui=0` and renders no pause, approval, takeover,
 handback, end, cancel or retry control; approval and stop/resume are operator actions on the
@@ -25,7 +27,7 @@ machine with an AI-client token. The page and the AI share one language: **Task 
 Call / Client / Holder**. `txn` is never shown to the AI or the page.
 
 This is the client contract for the two AI doors, shipped in the operator-directed `v2.2.1`
-canary and carried through 2.2.22. The design rationale is
+canary and carried through 2.2.23. The design rationale is
 [MASTER-DESIGN.md](MASTER-DESIGN.md); release facts and the acceptance boundary are
 [RELEASE.md](RELEASE.md); build/operations commands are [OPERATIONS.md](OPERATIONS.md); the
 quickstart is [QUICKSTART.md](QUICKSTART.md); the wire shapes are
@@ -61,7 +63,7 @@ Content-Type: application/json
 Accept: application/json, text/event-stream
 ```
 
-- **Port and token.** `<port>` is the value in `<data>\device.port` (e.g. `18080` on the 2.2.22
+- **Port and token.** `<port>` is the value in `<data>\device.port` (e.g. `18080` on the 2.2.23
   devices, `7737` on the hub; compiled fallback `7737`). `<data>/token` (on a Windows install
   `<install>\data\token`; earlier releases used
   `C:\ProgramData\Summrise\token`) is the install token: 64 hex characters, protected to the service account and administrators,
@@ -246,6 +248,21 @@ in `<data>/records.jsonl` and never sync to a group; `/mcp/all` writes a record 
 device where the call runs. A record is operation guidance, not a log of tool output: raw outputs,
 screenshots, file bodies and secrets do not belong in it.
 
+- **Linking a record to a task (operator page only).** `records.save` accepts an optional
+  `task_id` (1..=128 characters) that only an operator page holder may supply. The device
+  validates that the task exists on this machine (live or retained), stores `task_id`, fills
+  `run_ids` and `client` from the task, and keeps `author` as the operator (`source: operator`).
+  An AI caller that supplies `task_id` is refused `operator_only` (omit it; an AI save links the
+  running task automatically); an unknown or malformed task is `record_invalid` with
+  `field: "task_id"`. `records.update` and `task.end({record})` are unchanged, and `task.end`
+  with `task_id` is rejected. The local page's workbench uses this path to save a task as a
+  linked record (its chips come from `records.search({task_id})`), but the workbench is **not
+  required** for the record/loop flywheel: AI `records.save`, `task.begin` `related_records`,
+  `task.end({record})`, `records.search({task_id})` and `loops.*` work without any page
+  interaction. The page's required no-session work-transaction list covers 37 tools (records.*,
+  `records.manage`, `loops.start/stop`, memory writes, and the pre-existing page tools), so a
+  fresh page can read/write records and save the workbench record without first calling an
+  unrelated listed tool; this is a page-bridge detail and does not change the AI Task gate.
 - **Durability and limits.** The journal is append-only (one JSON line per `save`/`update`/
   `delete`/`restore`/`use`/`purge`) and replayed on boot; a corrupt line is skipped and counted
   (`usage.skipped_lines`) rather than failing the boot. When the journal exceeds
@@ -279,7 +296,7 @@ screenshots, file bodies and secrets do not belong in it.
 
 | Tool | Arguments | Answer / behavior |
 |---|---|---|
-| `records.save` | `title`, `scenario`, `steps` (required); `verification?`, `notes?`, `tags?`, `repro?`, `key?` | Creates a record; server fills provenance; answers `{saved:true, id, revision, title, redacted, created_at_ms, updated_at_ms, task_id, next}`. `key` (1..=200 characters) is an idempotency key: the same key with identical content returns the record it already saved (even after later updates); different content answers `record_key_conflict`. Keys beginning with `task-end:` are reserved for `task.end` and refused as `record_invalid`. |
+| `records.save` | `title`, `scenario`, `steps` (required); `verification?`, `notes?`, `tags?`, `repro?`, `key?`, `task_id?` (1..=128, operator page only) | Creates a record; server fills provenance; answers `{saved:true, id, revision, title, redacted, created_at_ms, updated_at_ms, task_id, next}`. `key` (1..=200 characters) is an idempotency key: the same key with identical content returns the record it already saved (even after later updates); different content answers `record_key_conflict`. Keys beginning with `task-end:` are reserved for `task.end` and refused as `record_invalid`. `task_id` links an existing task on this machine (`run_ids`/`client` filled from it, `author` operator); AI supplying `task_id` → `operator_only`; unknown task → `record_invalid` (`field: "task_id"`); an AI save without it links the running task as before. |
 | `records.update` | `id`, `revision`, at least one of `title`,`scenario`,`steps`,`verification`,`notes`,`tags`,`repro` | Replaces the fields passed (omit a field to keep it; `repro: null` clears it); `revision` must be current. Answers `{updated:true, id, revision, redacted, updated_at_ms, use_count}`; a stale revision answers `record_conflict` with `current_revision`. |
 | `records.delete` | `id`, `revision` | Moves an active record to the recycle bin (`deleted:true`, revision +1); a repeated delete naming the current revision is idempotent; stale revision → `record_conflict`. |
 | `records.restore` | `id`, `revision` | Restores a deleted record (`deleted:false`, revision +1); restoring an active record at its current revision is idempotent; the active caps apply. |
@@ -299,6 +316,7 @@ next step):
 | code | Cause | Next |
 |---|---|---|
 | `record_invalid` | a field is missing, too long, malformed, the full record exceeds 16 KiB, or an `expect` regex does not compile; `structuredContent.field` names it and `value`/`max` carry the measured number, never the content | fix the named field and retry; nothing was written |
+| `operator_only` | a non-operator holder supplied an operator-page-only argument such as `task_id` to `records.save` (or attempted another operator-only action) | omit `task_id` (an AI save links the running task automatically) or perform the action on the local page |
 | `record_not_found` | no record with that id (or a malformed id); `well_formed` says which | use `records.search` / `records.list` to find the id |
 | `record_conflict` | `update`/`delete`/`restore` used a stale revision or the wrong bucket (updating a deleted record) | `records.get` for the current revision and retry |
 | `record_key_conflict` | the same idempotency key was used with different content (or different loop start parameters) | use a new key or resend the original content |
@@ -489,7 +507,7 @@ authoritative schema of every tool the machine advertises):
 | `plugins` | `plugins.list`, `plugins.inspect`, `plugins.add`, `plugins.remove`, `plugins.restart`, `plugins.logs` | `plugins.list`/`inspect`/`logs` full; `plugins.add`/`remove`/`restart` operator/page-only (never AI; `-32602` on AI doors) | plugin host management; install only trusted (unsandboxed) code from the page |
 | `txn` | `txn.begin`, `txn.commit`, `txn.abort` | **never advertised; refused on AI doors (`-32602`)** | internal legacy machinery only; page bridge/page/old tests; no aliases into Tasks; not shown on the page |
 
-### Files listing and paging (shipped in 2.2.21; carried on 2.2.22)
+### Files listing and paging (shipped in 2.2.21; carried on 2.2.23)
 
 `files.list` lists a directory under a declared root, name-sorted. Without `offset` it keeps the
 old contract: an array of at most **1000** entries, and a directory over 1000 is refused with the
@@ -509,11 +527,11 @@ could not be read) says the machine could not read the folder/root, while only a
 failure** keeps the "check that the machine is online" sentence. The device itself can page any
 folder; 5000 is only the page's display bound.
 
-Live 2.2.22 evidence: 9VH `total=247`, 1 page, Files tab rows 247, summary `247 entries: 11
-folders, 236 files.`; 84T `total=1170`, 2 pages, Files tab rows 1170, summary `1170 entries: 39
-folders, 1131 files.`, no alert; the shared root is not configured and shows the typed missing
-refusal. See `files-live-222.log` / `files_verify_222.py` and the 2.2.22 evidence root
-`/home/zss/lf-evidence/2.2.22-release/`.
+Live 2.2.23 evidence: 9VH `total=247`, 1 page, Files tab rows 247, summary `247 entries: 11
+folders, 236 files.`; 84T `total=1171`, 2 pages, Files tab rows 1171, summary `1171 entries: 39
+folders, 1132 files.`, no alert; the shared root is not configured on both and shows the typed
+missing refusal. See `files-live-223.log` / `files_verify_223.py` and the 2.2.23 evidence root
+`/home/zss/lf-evidence/2.2.23-release/`.
 
 **Images and caps.** `browser.screenshot` and `screen.capture` return MCP **image content blocks**
 (base64 inside the protocol; no base64 JSON in model text) plus a small JSON metadata block
@@ -713,7 +731,7 @@ remote Tasks read-only and cannot act on them.
   Sessions to the AI holder and resumes the task (`task.handback`); `POST
   /api/local/operator/tasks/:task_id/end {outcome, reason?}` ends it
   (`task.ended_by_operator`). Page-only, audited.
-- **Clear test tasks (probe-only, since 2.2.19; carried on 2.2.22).** `POST /api/local/operator/tasks/clear-tests {}` removes only
+- **Clear test tasks (probe-only, since 2.2.19; carried on 2.2.23).** `POST /api/local/operator/tasks/clear-tests {}` removes only
   *ended* release/acceptance probe tasks (explicit `api` tasks with the `Summrise Release Probe…`
   client or an `R-3 … probe` title; a bare `Release…` title is not a marker, so a real task that
   starts with that word stays) from this boot's retained task list and recent call cards;
@@ -883,14 +901,17 @@ hostless store is `<data>/group-audit.jsonl` with one rotated generation (`group
 8 MiB each); local `/mcp` calls never enter it.
 
 The fanout has a **1.5 s per-peer / 5 s overall budget**, so a slow peer's target rows can be
-missing from the merged answer (it is labelled partial/unreachable). In the 2.2.22 R-3 run the
-standard `/api/group/audit` fanout missed the target's rows (`rows=21 r3=20 task_rows=0 target=0
-gaps=5`, FAIL); reading the target's local audit directly (200 rows) and merging
-target-authoritatively gave `rows=19 r3=19 task_rows=19 target=19 gaps=0`, **14/14 PASS**. Treat
-Activity as advisory; for attribution evidence read the target's local audit
-(`GET /api/group/audit?limit=500` on the target) and merge target-authoritatively. See
-[RELEASE.md](RELEASE.md) and
-`/home/zss/lf-evidence/2.2.22-release/R-3-20261231/AUDIT-NOTE.md`.
+missing from the merged answer (it is labelled partial/unreachable); that is a product limit,
+not a defect. In the 2.2.23 R-3 run attempt 1 was `partial=true` with 84T `timeout` and
+`target_rows_missing`; the R-3 evidence tooling reads `partial`/`unreachable`/`members` and
+retries a partial window up to 2 times (2 s apart), so attempt 2 was complete
+(`partial=false`, `unreachable=[]`) and the standard window passed **15/15 checks**
+(`rows=23 r3=22 task_rows=21 target=21 probe=0 gaps=0`; the 14 attribution checks plus
+`group_window_complete`), with no explicit `--extra-raw` target-authoritative merge needed. A
+partial window is never a PASS without an explicit merge; if rows remain missing after retries,
+read the target's local audit (`GET /api/group/audit?limit=500` on the target) and merge
+target-authoritatively. Treat Activity as advisory. See [RELEASE.md](RELEASE.md) and
+`/home/zss/lf-evidence/2.2.23-release/R-3-20261231/`.
 
 ## A fixed DeepSeek Harness configuration
 
@@ -931,7 +952,7 @@ token, epoch and scope directly. The same two identity headers apply to `/mcp/al
 (`allow_destructive: true`, no expiry); **高级选项 → 临时只读连接** mints one this-machine,
 core-tools, `allow_destructive: false` token with a 30-minute TTL. The page lists and
 revokes/rotates both the fleet connections and the local install credential in **AI 连接**.
-The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.22;
+The final Task API and `/mcp/all` shipped in the 2.2.1 canary and are current in 2.2.23;
 the hostless cutover was executed on 2026-12-20 and the 2026-12-20 acceptance is signed **accepted
 canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
 
@@ -957,8 +978,8 @@ canary, PARTIAL / WAIVED** (`R-3` NOT RUN on 2026-12-20).
   terminal/run ≤16 KiB; task slots 20 (8 per holder), ended retention 64; internal
   `txn.*`/`browser.cast`/`plugins.add`/`remove`/`restart` hidden and refused at call time on AI doors.
 - **Implementation and acceptance.** The final Task API, profiles, approvals, observation and page
-  shipped in the 2.2.1 canary and are carried through 2.2.22. The signed 2026-12-20 acceptance is
-  **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN then; 2.2.22 reruns are evidence, not a new
+  shipped in the 2.2.1 canary and are carried through 2.2.23. The signed 2026-12-20 acceptance is
+  **accepted canary, PARTIAL / WAIVED** (`R-3` NOT RUN then; 2.2.23 reruns are evidence, not a new
   sign-off). The signed report records **`R-6` SIGNED** (dated, with waivers/known issues);
   `R-1` visual/serial and the independent visual/a11y audit remain limited/waived, and no full
   visual/a11y PASS is claimed. E2a is internal trust only; E2b public trust is OWNER/open.
